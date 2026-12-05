@@ -5236,7 +5236,36 @@ dependencies = [
 
 [[package]]
 name = "proscenium"
-version = "0.2.63"
+version = "0.2.64"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "futures-lite",
+ "iroh-blobs",
+ "log",
+ "png",
+ "proscenium-core",
+ "proscenium-types",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-barcode-scanner",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-dialog",
+ "tauri-plugin-fs",
+ "tauri-plugin-haptics",
+ "tauri-plugin-log",
+ "tauri-plugin-notification",
+ "tauri-plugin-opener",
+ "tauri-plugin-os",
+ "tauri-plugin-single-instance",
+ "tokio",
+]
+
+[[package]]
+name = "proscenium-core"
+version = "0.2.64"
 dependencies = [
  "aec3",
  "base64 0.23.1",
@@ -5256,7 +5285,6 @@ dependencies = [
  "mime_guess",
  "ndk-context",
  "opus",
- "png",
  "proscenium-types",
  "reqwest",
  "ringbuf",
@@ -5266,19 +5294,6 @@ dependencies = [
  "sha2 0.11.1",
  "sqlx",
  "subtle",
- "tauri",
- "tauri-build",
- "tauri-plugin-barcode-scanner",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-deep-link",
- "tauri-plugin-dialog",
- "tauri-plugin-fs",
- "tauri-plugin-haptics",
- "tauri-plugin-log",
- "tauri-plugin-notification",
- "tauri-plugin-opener",
- "tauri-plugin-os",
- "tauri-plugin-single-instance",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -5289,7 +5304,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium-types"
-version = "0.2.63"
+version = "0.2.64"
 dependencies = [
  "hex",
  "iroh",

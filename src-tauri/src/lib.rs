@@ -1,28 +1,9 @@
-mod announcement;
-mod audio;
-mod call;
 mod commands;
-mod confirm;
-mod constants;
-mod device_sync;
-mod dm;
-mod error;
-mod framing;
-mod gossip;
-mod ingest;
-mod peer;
-mod preferences;
-mod push;
-mod setup;
-mod stage;
-mod state;
-mod storage;
-mod sync;
-mod tasks;
-mod util;
+mod frontend;
 
 use commands::*;
-#[cfg(not(mobile))]
+use proscenium_core::AppState;
+use std::sync::Arc;
 use tauri::Manager;
 
 /// Show, unminimize and focus the main window. Closing the window only hides it.
@@ -71,7 +52,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 // `exit` triggers `RunEvent::ExitRequested`, whose handler stops the
                 // network. The call here covers the case where `exit` cannot reach
                 // the event loop and ends the process directly.
-                setup::shutdown_for_exit(app);
+                shutdown_for_exit(app);
                 app.exit(0);
             }
             _ => {}
@@ -82,10 +63,36 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Start the node in the app data directory and manage its `AppState`.
+fn start_node(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        use tauri_plugin_deep_link::DeepLinkExt;
+        if let Err(e) = app.deep_link().register_all() {
+            log::error!("[setup] failed to register deep link schemes: {e}");
+        }
+    }
+
+    let data_dir = app.path().app_data_dir()?;
+    let frontend = Arc::new(frontend::TauriFrontend(app.handle().clone()));
+    let state = tauri::async_runtime::block_on(proscenium_core::start(data_dir, frontend))?;
+    app.manage(state);
+    Ok(())
+}
+
+/// Stop the network stack before the process exits (`proscenium_core::shutdown`).
+///
+/// Blocks the calling thread. Must not be called from a Tokio worker thread.
+fn shutdown_for_exit(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<Arc<AppState>>() else {
+        return;
+    };
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::block_on(proscenium_core::shutdown(&state));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
     let mut builder = tauri::Builder::default();
 
     #[cfg(not(mobile))]
@@ -141,7 +148,7 @@ pub fn run() {
         .setup(|app| {
             #[cfg(not(mobile))]
             setup_tray(app)?;
-            setup::initialize(app)
+            start_node(app)
         })
         .invoke_handler(tauri::generate_handler![
             get_node_id,
@@ -279,7 +286,7 @@ pub fn run() {
         .run(|app, event| {
             // Stop the network stack (at most 3 s) before the process exits or restarts.
             if let tauri::RunEvent::ExitRequested { .. } = &event {
-                setup::shutdown_for_exit(app);
+                shutdown_for_exit(app);
             }
 
             // macOS: a click on the Dock icon shows the hidden window.

@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/proscenium-types", "src-tauri"]
+members = ["crates/proscenium-core", "crates/proscenium-types", "src-tauri"]
 exclude = ["server"]
 
 [workspace.package]
 edition = "2024"
-version = "0.2.63"
+version = "0.2.64"
 
 [workspace.dependencies]
 iroh-gossip = "0.103.0"

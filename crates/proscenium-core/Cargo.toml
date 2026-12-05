@@ -1,0 +1,43 @@
+[package]
+name = "proscenium-core"
+version.workspace = true
+description = "Proscenium node: storage, networking and the operations a frontend calls"
+authors = ["iohzrd"]
+edition.workspace = true
+
+[dependencies]
+aec3 = "0.4"
+base64 = "0.23"
+bip39 = { version = "3", features = ["zeroize"] }
+bytes = "1"
+cpal = "0.18.1"
+futures-lite = "2"
+getrandom = "0.4.1"
+hex = "0.4.3"
+iroh = "1.4.1"
+iroh-blobs = { version = "0.105.0", features = ["fs-store"] }
+iroh-gossip = { workspace = true }
+iroh-mainline-address-lookup = "0.6"
+iroh-mdns-address-lookup = "0.6"
+log = "0.4"
+mime_guess = "2.0.5"
+opus = "0.4"
+proscenium-types = { path = "../proscenium-types" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
+ringbuf = "0.6"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { version = "0.9.0", features = ["runtime-tokio", "sqlite"] }
+subtle = "2.6.1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+urlencoding = "2"
+zeroize = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.4"
+ndk-context = "0.1"
+webpki-root-certs = "1.0.12"
