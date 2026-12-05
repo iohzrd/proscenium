@@ -5,8 +5,8 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, IntoElement, ParentElement, SharedString,
-    Styled, div, img, px, size,
+    AnyElement, App, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled, TestSupportExt, div, img, px, size,
 };
 use proscenium_types::{MediaAttachment, Post, short_id};
 
@@ -39,14 +39,18 @@ pub fn post_card(post: &Post, cache: &Entity<Cache>, cx: &App) -> Div {
     let header = h_flex()
         .gap_2()
         .items_center()
-        .child(avatar(data, &post.author).small())
+        .child(avatar(data, &post.author).small().flex_shrink_0())
         .child(
             div()
+                .min_w_0()
+                .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(data.display_name(&post.author)),
         )
         .child(
             div()
+                .min_w_0()
+                .truncate()
                 .text_sm()
                 .text_color(theme.muted_foreground)
                 .child(format!(
@@ -116,10 +120,22 @@ pub fn attachment_view(
         match cache.read(cx).media(&attachment.ticket) {
             Some(Media::Ready(image, natural)) => {
                 let size = fit(*natural, size(px(480.), px(360.)));
-                return img(image.clone())
-                    .w(size.width)
-                    .h(size.height)
-                    .rounded_md()
+                // The box narrows with its container and keeps the image's aspect ratio.
+                // Directly inside a shrink-to-fit parent, such as a chat bubble, the parent
+                // takes the box's height at `size.width` and ends up too tall; inside this
+                // wrapper it takes the height at the box's final width.
+                return h_flex()
+                    .min_w_0()
+                    .max_w_full()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("image-{}", attachment.hash)))
+                            .test_support()
+                            .w(size.width)
+                            .max_w_full()
+                            .aspect_ratio(natural.width as f32 / natural.height as f32)
+                            .child(img(image.clone()).size_full().rounded_md()),
+                    )
                     .into_any_element();
             }
             Some(Media::Loading) => Some("Loading image...".into()),
@@ -153,6 +169,13 @@ pub fn attachment_view(
     });
 
     v_flex()
+        .id(SharedString::from(format!(
+            "attachment-{}",
+            attachment.hash
+        )))
+        .test_support()
+        .min_w_0()
+        .max_w_full()
         .gap_1()
         .p_2()
         .rounded_md()
@@ -163,9 +186,16 @@ pub fn attachment_view(
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(div().text_sm().child(attachment.filename.clone()))
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .child(attachment.filename.clone()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(format_size(attachment.size)),
@@ -185,12 +215,17 @@ pub fn attachment_view(
 mod tests {
     use super::*;
     use crate::util::body_markdown;
+    use gpui_kit::component::bubble::Bubble;
+    use gpui_kit::component::message::MessageAlignment;
     use gpui_kit::component::text::TextViewState;
-    use gpui_kit::test::{TestSupportExt, TestWindowExt};
+    use gpui_kit::component::{h_flex, v_flex};
+    use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AppContext, Bounds, Context, InteractiveElement, Point, Render, TestAppContext, Window,
-        WindowBounds, WindowOptions, point, size,
+        AppContext, Bounds, Context, Image, ImageFormat, Pixels, Point, Render, Size,
+        TestAppContext, Window, WindowBounds, WindowOptions, point,
     };
+    use proscenium_types::MediaAttachment;
+    use std::sync::Arc;
 
     struct Body {
         cache: Entity<Cache>,
@@ -251,6 +286,119 @@ mod tests {
         cx.run_until_parked();
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("Select me *please*"));
+    }
+
+    struct Attachment {
+        cache: Entity<Cache>,
+        attachment: MediaAttachment,
+        width: Pixels,
+    }
+
+    impl Render for Attachment {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = || attachment_view(&self.attachment, &self.cache, cx);
+            v_flex()
+                .w(self.width)
+                .child(h_flex().id("row").test_support().flex_wrap().child(view()))
+                .child(
+                    div().id("bubble").test_support().child(
+                        Bubble::new()
+                            .alignment(MessageAlignment::Start)
+                            .child(view()),
+                    ),
+                )
+        }
+    }
+
+    /// The size of the element `id` inside `scope` (`row` or `bubble`), or of `scope` itself,
+    /// when `attachment_view` draws `attachment` in a column `width` wide in a wrapping row
+    /// and in a chat bubble, with ticket `t` loaded as a 900x600 image.
+    fn attachment_size_in(
+        attachment: MediaAttachment,
+        scope: &'static str,
+        id: Option<&'static str>,
+        width: Pixels,
+        cx: &mut TestAppContext,
+    ) -> Size<Pixels> {
+        let window = cx.update(|cx| {
+            let cache = cx.new(|_| {
+                let mut cache = Cache::new();
+                let image = Image::from_bytes(ImageFormat::Png, Vec::new());
+                cache.insert_media("t".into(), Media::Ready(Arc::new(image), size(900, 600)));
+                cache
+            });
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(800.), px(800.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| {
+                cx.new(|_| Attachment {
+                    cache,
+                    attachment,
+                    width,
+                })
+            })
+            .expect("open test window")
+            .0
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            match id {
+                Some(id) => window.within(scope).find(id).bounds().size,
+                None => window.find(scope).bounds().size,
+            }
+        })
+        .unwrap()
+    }
+
+    fn attachment(mime_type: &str, filename: &str) -> MediaAttachment {
+        MediaAttachment {
+            hash: "h".into(),
+            ticket: "t".into(),
+            mime_type: mime_type.into(),
+            filename: filename.into(),
+            size: 1,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn images_fit_480_by_360_and_shrink_with_a_narrow_column(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let image = || attachment("image/png", "landscape.png");
+        assert_eq!(
+            attachment_size_in(image(), "row", Some("image-h"), px(700.), cx),
+            size(px(480.), px(320.))
+        );
+        let narrow = attachment_size_in(image(), "row", Some("image-h"), px(200.), cx);
+        assert_eq!(narrow.width, px(200.));
+        assert!(
+            (narrow.height.as_f32() - 200. / 1.5).abs() < 1.,
+            "{narrow:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_chat_bubble_is_as_tall_as_its_narrowed_image(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let image = || attachment("image/png", "landscape.png");
+        let image_size = attachment_size_in(image(), "bubble", Some("image-h"), px(300.), cx);
+        let bubble = attachment_size_in(image(), "bubble", None, px(300.), cx);
+        assert!(
+            bubble.height < image_size.height + px(40.),
+            "{bubble:?} around {image_size:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_file_box_stays_within_a_narrow_column(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let video = attachment("video/mp4", &format!("{}.mp4", "long-name-".repeat(8)));
+        let size = attachment_size_in(video, "row", Some("attachment-h"), px(150.), cx);
+        assert!(size.width <= px(150.), "{size:?}");
     }
 
     /// The text a `TextView` of `body_markdown(text)` renders, as plain copy yields it.

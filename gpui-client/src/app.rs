@@ -6,14 +6,17 @@ use crate::post::avatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, PromptLevel, Render,
-    Styled, Subscription, Task, Window, div, px,
+    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Pixels, PromptLevel,
+    Render, Styled, Subscription, Task, Window, div, px,
 };
 use proscenium_core::api;
 use proscenium_core::host::AppEvent;
 use proscenium_types::short_id;
 use std::collections::BTreeSet;
 use tokio::sync::mpsc::UnboundedReceiver;
+
+/// Below this window width the navigation is a bar above the page instead of a sidebar.
+const NARROW_WIDTH: Pixels = px(600.);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -156,14 +159,12 @@ impl AppView {
         page: Page,
         cx: &mut Context<Self>,
     ) -> Button {
-        let button =
-            Button::new(id)
-                .label(label)
-                .w_full()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.page = page;
-                    cx.notify();
-                }));
+        let button = Button::new(id)
+            .label(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.page = page;
+                cx.notify();
+            }));
         if self.page == page {
             button.primary()
         } else {
@@ -173,12 +174,56 @@ impl AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let own = Node::global(cx).pubkey().to_string();
         let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
         let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
         let theme = cx.theme();
         let cache = self.cache.read(cx);
+        let page = match self.page {
+            Page::Feed => self.feed.clone().into_any_element(),
+            Page::Messages => self.messages.clone().into_any_element(),
+        };
+        let title = div()
+            .text_lg()
+            .font_weight(FontWeight::BOLD)
+            .child("Proscenium");
+        // Clear of the system bars, display cutouts and the soft keyboard on mobile.
+        let insets = window.insets().effective();
+        let root = div()
+            .size_full()
+            .pt(insets.top)
+            .pr(insets.right)
+            .pb(insets.bottom)
+            .pl(insets.left)
+            .bg(theme.background)
+            .text_color(theme.foreground);
+
+        if window.viewport_size().width < NARROW_WIDTH {
+            let bar = h_flex()
+                .w_full()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .items_center()
+                .bg(theme.sidebar)
+                .text_color(theme.sidebar_foreground)
+                .border_b_1()
+                .border_color(theme.sidebar_border)
+                .child(avatar(cache, &own).small().flex_shrink_0())
+                .child(title.flex_1().min_w_0().truncate())
+                .child(feed_button)
+                .child(messages_button);
+            return root
+                .child(
+                    v_flex()
+                        .size_full()
+                        .child(bar)
+                        .child(div().flex_1().w_full().min_h_0().child(page)),
+                )
+                .into_any_element();
+        }
+
         let sidebar = v_flex()
             .w(px(220.))
             .h_full()
@@ -188,15 +233,9 @@ impl Render for AppView {
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(
-                div()
-                    .pb_3()
-                    .text_lg()
-                    .font_weight(FontWeight::BOLD)
-                    .child("Proscenium"),
-            )
-            .child(feed_button)
-            .child(messages_button)
+            .child(title.pb_3())
+            .child(feed_button.w_full())
+            .child(messages_button.w_full())
             .child(div().flex_1())
             .child(
                 h_flex()
@@ -215,15 +254,12 @@ impl Render for AppView {
                             ),
                     ),
             );
-        let page = match self.page {
-            Page::Feed => self.feed.clone().into_any_element(),
-            Page::Messages => self.messages.clone().into_any_element(),
-        };
-        h_flex()
-            .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(sidebar)
-            .child(div().flex_1().h_full().min_w_0().child(page))
+        root.child(
+            h_flex()
+                .size_full()
+                .child(sidebar)
+                .child(div().flex_1().h_full().min_w_0().child(page)),
+        )
+        .into_any_element()
     }
 }

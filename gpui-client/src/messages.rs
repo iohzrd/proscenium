@@ -3,6 +3,7 @@ use crate::node::Node;
 use crate::post::{attachment_view, avatar, body};
 use crate::util::{AUTO_FETCH_MAX_BYTES, is_image, relative_time};
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::message::MessageAlignment;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
@@ -10,15 +11,19 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::*, px,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TestSupportExt, Window, div, prelude::*, px,
 };
 use proscenium_core::api;
 use proscenium_types::{ConversationMeta, StoredMessage, is_valid_pubkey, short_id};
 
 const PAGE_SIZE: usize = 50;
 
-/// Direct messages: the conversation list beside the open conversation.
+/// Below this window width Messages shows the conversation list or a thread, not both.
+const TWO_PANES_MIN_WIDTH: Pixels = px(900.);
+
+/// Direct messages: the conversation list beside the open conversation, or one of the two
+/// in a narrow window.
 pub struct MessagesView {
     cache: Entity<Cache>,
     conversations: Vec<ConversationMeta>,
@@ -105,6 +110,14 @@ impl MessagesView {
             Err(e) => log::warn!("loading conversations: {e}"),
         })
         .detach();
+    }
+
+    /// Leave the open conversation.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.active = None;
+        self.messages.clear();
+        self.error = None;
+        cx.notify();
     }
 
     /// Open the conversation with `peer` at its newest messages.
@@ -209,15 +222,20 @@ impl MessagesView {
         .detach();
     }
 
-    /// Append a message of the open conversation.
+    /// Add a message of the open conversation in its place by timestamp, then id, the
+    /// order storage pages them in. A reply can arrive before `send_dm` returns the
+    /// message it answers.
     fn push(&mut self, message: StoredMessage, cx: &mut Context<Self>) {
         if self.messages.iter().any(|m| m.id == message.id) {
             return;
         }
         self.load_images(std::slice::from_ref(&message), cx);
-        self.messages.push(message);
+        let ix = self
+            .messages
+            .partition_point(|m| (m.timestamp, &m.id) < (message.timestamp, &message.id));
+        self.messages.insert(ix, message);
         self.scroller.update(cx, |scroller, cx| {
-            scroller.append(1, cx);
+            scroller.splice(ix..ix, 1, cx);
         });
     }
 
@@ -279,7 +297,6 @@ impl MessagesView {
         let Some(message) = self.messages.get(ix) else {
             return div().into_any_element();
         };
-        let theme = cx.theme();
         let own = message.from_pubkey == Node::global(cx).pubkey();
         let status = if !own {
             String::new()
@@ -310,22 +327,15 @@ impl MessagesView {
         for attachment in &message.media {
             bubble = bubble.child(attachment_view(attachment, &self.cache, cx));
         }
-        v_flex()
-            .w_full()
-            .px_4()
-            .py_1()
-            .when(own, |this| this.items_end())
-            .child(bubble)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{}{status}", relative_time(message.timestamp))),
-            )
-            .into_any_element()
+        message_row(
+            bubble,
+            format!("{}{status}", relative_time(message.timestamp)),
+            own,
+            cx,
+        )
     }
 
-    fn render_conversations(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_conversations(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let cache = self.cache.read(cx);
         let rows = self.conversations.iter().enumerate().map(|(ix, convo)| {
@@ -382,12 +392,17 @@ impl MessagesView {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.open(peer.clone(), cx)))
         });
-        v_flex()
-            .w(px(300.))
-            .h_full()
-            .border_r_1()
-            .border_color(theme.border)
-            .child(div().p_3().child(Input::new(&self.peer_input)))
+        let list = if narrow {
+            v_flex().size_full()
+        } else {
+            v_flex()
+                .w(px(300.))
+                .flex_shrink_0()
+                .h_full()
+                .border_r_1()
+                .border_color(theme.border)
+        };
+        list.child(div().p_3().child(Input::new(&self.peer_input)))
             .child(
                 div()
                     .relative()
@@ -405,7 +420,7 @@ impl MessagesView {
             )
     }
 
-    fn render_thread(&self, peer: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_thread(&self, peer: &str, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let view = cx.entity();
         let thread = MessageScroller::new("dm-thread", self.scroller.clone(), move |ix, _, cx| {
@@ -432,14 +447,27 @@ impl MessagesView {
                     .items_center()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(avatar(cache, peer).small())
+                    .when(narrow, |header| {
+                        header.child(
+                            Button::new("dm-back")
+                                .label("Back")
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                        )
+                    })
+                    .child(avatar(cache, peer).small().flex_shrink_0())
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(cache.display_name(peer)),
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(short_id(peer).to_string()),
@@ -450,20 +478,54 @@ impl MessagesView {
                 this.child(div().px_3().text_sm().text_color(theme.danger).child(error))
             })
             .child(
-                div()
+                h_flex()
+                    .gap_2()
                     .p_3()
+                    .items_end()
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(Textarea::new(&self.input)),
+                    .child(div().flex_1().min_w_0().child(Textarea::new(&self.input)))
+                    .child(
+                        Button::new("dm-send")
+                            .label("Send")
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                    ),
             )
     }
 }
 
+/// A message row: the bubble above a line of `meta`, both on the right for an own message.
+fn message_row(bubble: Bubble, meta: String, own: bool, cx: &App) -> AnyElement {
+    v_flex()
+        .w_full()
+        .px_4()
+        .py_1()
+        .when(own, |this| this.items_end())
+        .child(h_flex().w_full().child(bubble))
+        .child(
+            div()
+                .id("message-meta")
+                .test_support()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(meta),
+        )
+        .into_any_element()
+}
+
 impl Render for MessagesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = window.viewport_size().width < TWO_PANES_MIN_WIDTH;
+        if narrow {
+            return match self.active.clone() {
+                Some(peer) => self.render_thread(&peer, true, cx).into_any_element(),
+                None => self.render_conversations(true, cx).into_any_element(),
+            };
+        }
         let theme = cx.theme();
         let main = match self.active.clone() {
-            Some(peer) => self.render_thread(&peer, cx).into_any_element(),
+            Some(peer) => self.render_thread(&peer, false, cx).into_any_element(),
             None => div()
                 .flex_1()
                 .p_4()
@@ -476,7 +538,88 @@ impl Render for MessagesView {
         };
         h_flex()
             .size_full()
-            .child(self.render_conversations(cx))
+            .child(self.render_conversations(false, cx))
             .child(main)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::Media;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        Bounds, Image, ImageFormat, Point, TestAppContext, WindowBounds, WindowOptions, size,
+    };
+    use proscenium_types::MediaAttachment;
+    use std::sync::Arc;
+
+    struct Row {
+        cache: Entity<Cache>,
+    }
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let attachment = MediaAttachment {
+                hash: "h".into(),
+                ticket: "t".into(),
+                mime_type: "image/png".into(),
+                filename: "landscape.png".into(),
+                size: 1,
+            };
+            let row = |own: bool| {
+                let bubble = Bubble::new()
+                    .alignment(if own {
+                        MessageAlignment::End
+                    } else {
+                        MessageAlignment::Start
+                    })
+                    .child(attachment_view(&attachment, &self.cache, cx));
+                div()
+                    .id(if own { "mine" } else { "theirs" })
+                    .test_support()
+                    .child(message_row(bubble, "1m".into(), own, cx))
+            };
+            v_flex().w(px(300.)).child(row(false)).child(row(true))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_meta_line_follows_a_bubble_with_a_narrowed_image(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.update(|cx| {
+            let cache = cx.new(|_| {
+                let mut cache = Cache::new();
+                let image = Image::from_bytes(ImageFormat::Png, Vec::new());
+                cache.insert_media("t".into(), Media::Ready(Arc::new(image), size(900, 600)));
+                cache
+            });
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(800.), px(800.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Row { cache }))
+                .expect("open test window")
+                .0
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            for (scope, own) in [("theirs", false), ("mine", true)] {
+                let image = window.within(scope).find("image-h").bounds();
+                let meta = window.within(scope).find("message-meta").bounds();
+                assert!(image.size.width < px(480.), "{scope}: {image:?}");
+                assert!(
+                    meta.top() - image.bottom() < px(30.),
+                    "{scope}: image {image:?}, meta {meta:?}"
+                );
+                assert_eq!(image.right() > px(250.), own, "{scope}: {image:?}");
+            }
+        })
+        .unwrap();
     }
 }

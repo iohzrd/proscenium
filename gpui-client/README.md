@@ -48,9 +48,10 @@ The composer and text tests run real GPUI windows on gpui-kit's headless test pl
   start node operations on that runtime and await the `JoinHandle`, which any executor can
   poll. `GpuiFrontend` implements `proscenium_core::host::Frontend` by sending events,
   confirmations and restart requests over a channel that the window's task drains.
-- `app.rs`: navigation, the node event loop, confirmations (`Window::prompt`) and restart
-  (`App::restart`). `main.rs` blocks in `on_app_quit` until the node has shut down, because
-  GPUI gives quit handlers only 200 ms.
+- `app.rs`: navigation (a sidebar, or a top bar in a window narrower than 600 px), the
+  node event loop, confirmations (`Window::prompt`) and restart (`App::restart`). The root
+  view is padded by `Window::insets()`, which is zero on desktop. `main.rs` starts in gpui-component's dark theme and blocks in
+  `on_app_quit` until the node has shut down, because GPUI gives quit handlers only 200 ms.
 - `feed.rs` / `post.rs`: a variable-height virtual list (`ListState`), newest first, that
   loads the next page as the end comes into view and inserts new posts at the top with
   `splice`. Post and message text is a selectable gpui-component `TextView`, fed Markdown
@@ -61,13 +62,15 @@ The composer and text tests run real GPUI windows on gpui-kit's headless test pl
   mention list drawn with `deferred`. Capture-phase action handlers give the arrow keys,
   Enter and Escape to the list while it is open.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
-  following, prepending older pages) with `Bubble`s.
+  following, prepending older pages) with `Bubble`s; below 900 px, one of the two with a
+  Back button. A Send button sits beside the input.
 - `cache.rs`: profiles and images, with their sizes, shared by all views.
 
 ## Findings
 
-Verified on Linux (GNOME, X11 through XWayland; native Wayland not yet tried) with
-screenshots of the running client fed by the demo peer, and with the headless tests.
+Verified on Linux (GNOME, X11 through XWayland; native Wayland not yet tried) and on an
+Android 16 emulator, with screenshots of the running client fed by the demo peer, and with
+the headless tests.
 
 What works well:
 
@@ -100,17 +103,31 @@ Problems and gaps:
   picker and a video player. It pins `gpui-pre` 0.3.12, the GPUI of gpui-kit 0.10, two
   releases behind. This client's unchanged views, plus a 60-line `android_main`, build
   against gpui-kit 0.10 and gpui-mobile with NDK r30 for `aarch64-linux-android` and
-  `x86_64-linux-android`. The `.so` exports the activity entry points and needs only system
-  libraries. gpui-mobile's example Gradle project, with the application id and library name
-  changed, packages it into an APK with AGP 9.3 (248 MB for a debug build with debug info
-  stripped). The APK installs, and its manifest names the `GpuiActivity` launcher.
-  It has not been seen running. On the test machine, Android Emulator 37.2.13 with the API
-  36.1 and 37 images aborts surfaceflinger every few seconds in the guest gralloc mapper
-  (`Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma`). This happens with
-  every GPU mode tried (`swiftshader_indirect`, `swangle_indirect`, `host`, `guest`, and
-  with the `GLDMA`/`GLAsyncSwap` features off), before the app starts, and makes
-  `screencap` abort too. The next step is a physical device or another emulator build.
-  Every gpui-kit upgrade would also have to wait for gpui-mobile to follow, or need a fork.
+  `x86_64-linux-android`. gpui-mobile's example Gradle project, with the application id and
+  library name changed, packages it into an APK with AGP 9.3 (248 MB for a debug build with
+  debug info stripped).
+  On the x86_64 Android 16 (API 36) image in Android Emulator 37.3.10 the client runs: the
+  node starts and reaches the relays, the feed shows avatars and images fetched from the
+  demo peer over iroh, CJK and Hebrew text render, touch scrolling and taps work, text typed
+  in the emulator reaches the `Textarea`, and a direct message sent with the Send button is
+  delivered and answered. What it took, and what is still missing:
+  - The API 36.1 and 37 images abort surfaceflinger every few seconds in the guest gralloc
+    mapper (`Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma`), with every
+    GPU mode and on emulator 37.2.13 and 37.3.10 alike. The API 36 image does not.
+  - A debug build crashes in the emulator's Vulkan driver (`vulkan.ranchu.so`, in
+    `vkSetDebugUtilsObjectNameEXT`). GPUI creates its wgpu instance with
+    `InstanceFlags::default()`, which turns on validation and debug labels when
+    `wgpu-types` is built with debug assertions. Building it without them
+    (`[profile.dev.package.wgpu-types] debug-assertions = false`) avoids the crash.
+  - The window spans the whole screen; the root view pads itself by `Window::insets()` to
+    stay clear of the status and navigation bars. gpui-mobile reports only the safe area on
+    Android and leaves the keyboard inset (`ime`) at zero, so the soft keyboard covers the
+    message input while it is open.
+  - gpui-mobile's input connection turns the soft keyboard's Enter key and editor action
+    into a typed newline. GPUI never sees an `enter` keystroke, so submit-on-Enter cannot
+    fire; hence the Send button.
+  - Every gpui-kit upgrade would also have to wait for gpui-mobile to follow, or need a
+    fork.
 - **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
   0.3.9. With the pin moved to 0.3.15, it fails only on a manual `IntoElement` impl that
   newer GPUI covers with a blanket impl. Deleting those 7 lines makes it build, but it is
@@ -118,11 +135,11 @@ Problems and gaps:
   player overlays a native view. The stage and call UIs would still need work of their own.
 - **Fonts.** The default UI font on Linux had no bold face on the test machine, and text in
   scripts without an installed font (CJK here) renders as boxes; the webview falls back
-  more gracefully.
+  more gracefully. On Android the system fonts cover both.
 - **Native verification is still manual.** The headless tests do not cover a real OS IME,
-  the file picker (xdg-desktop-portal on Linux), animated GIF playback, scrolling feel, native
-  Wayland, the DM screens or the image sizing, which have been built but not yet exercised
-  by hand.
+  the file picker (xdg-desktop-portal on Linux), animated GIF playback, scrolling feel or
+  native Wayland. The DM screens, the narrow layouts and the image sizing have been
+  exercised by touch on the Android emulator, not yet by hand on desktop.
 - **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the
   first build compiles the whole GPUI stack.
 - **TLS provider.** rustls 0.23.48 deprecates its ring provider because ring has no
@@ -141,6 +158,12 @@ GPUI behaviours worth knowing when writing more of this:
   borrow unless it is declared `+ use<>`.
 - `img` turns an auto width or height into the image's natural size, then applies `max_w`
   and `max_h` to each side separately, without keeping the aspect ratio. To scale an image
-  down, give it an explicit fitted size (`util::fit`).
+  down with its container, `post.rs` draws it `size_full` inside a box with the fitted
+  width (`util::fit`), `max_w_full` and the image's `aspect_ratio`.
+- A column measures a child that sizes to its content (`flex_none` and aligned to the
+  start, like gpui-component's `Bubble`) at its max-content width, where percentage maximum
+  widths do not apply. A box narrowed by `max_w_full` inside it leaves the child as tall as
+  the box would be at full width. In a row the child's width is settled first, so image
+  boxes and message bubbles sit in an `h_flex`.
 - Simulating input on a GNOME desktop with XTest triggers the Remote Desktop consent
   prompt. Use the headless test platform instead.

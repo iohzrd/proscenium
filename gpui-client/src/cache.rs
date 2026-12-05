@@ -55,6 +55,11 @@ impl Cache {
         self.media.get(ticket)
     }
 
+    #[cfg(test)]
+    pub fn insert_media(&mut self, ticket: String, media: Media) {
+        self.media.insert(ticket, media);
+    }
+
     /// Load the stored profiles of `pubkeys` that were not requested before, and their
     /// avatars.
     pub fn load_profiles(

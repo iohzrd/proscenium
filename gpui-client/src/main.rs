@@ -15,6 +15,7 @@ mod post;
 mod util;
 
 use app::AppView;
+use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use node::{GpuiFrontend, Node};
 use std::path::PathBuf;
@@ -48,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
         cx.set_global(node);
 
         // GPUI gives quit handlers a fraction of a second, and the node may need several
