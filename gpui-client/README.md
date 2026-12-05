@@ -98,12 +98,19 @@ Problems and gaps:
   [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile) implements one for Android
   and iOS: wgpu (Vulkan or GL), cosmic-text, IME through an `InputConnection`, a file
   picker and a video player. It pins `gpui-pre` 0.3.12, the GPUI of gpui-kit 0.10, two
-  releases behind. This client's unchanged views, plus a 60-line `android_main`, built
-  against gpui-kit 0.10 and gpui-mobile with NDK r30 for `aarch64-linux-android`. The
-  resulting `.so` exports the activity entry points and needs only system libraries. It has
-  not been run: that needs an APK wrapper (gpui-mobile has a Gradle example) and a device or
-  emulator. Every gpui-kit upgrade would then wait for gpui-mobile to follow, or need a
-  fork.
+  releases behind. This client's unchanged views, plus a 60-line `android_main`, build
+  against gpui-kit 0.10 and gpui-mobile with NDK r30 for `aarch64-linux-android` and
+  `x86_64-linux-android`. The `.so` exports the activity entry points and needs only system
+  libraries. gpui-mobile's example Gradle project, with the application id and library name
+  changed, packages it into an APK with AGP 9.3 (248 MB for a debug build with debug info
+  stripped). The APK installs, and its manifest names the `GpuiActivity` launcher.
+  It has not been seen running. On the test machine, Android Emulator 37.2.13 with the API
+  36.1 and 37 images aborts surfaceflinger every few seconds in the guest gralloc mapper
+  (`Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma`). This happens with
+  every GPU mode tried (`swiftshader_indirect`, `swangle_indirect`, `host`, `guest`, and
+  with the `GLDMA`/`GLAsyncSwap` features off), before the app starts, and makes
+  `screencap` abort too. The next step is a physical device or another emulator build.
+  Every gpui-kit upgrade would also have to wait for gpui-mobile to follow, or need a fork.
 - **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
   0.3.9. With the pin moved to 0.3.15, it fails only on a manual `IntoElement` impl that
   newer GPUI covers with a blanket impl. Deleting those 7 lines makes it build, but it is
