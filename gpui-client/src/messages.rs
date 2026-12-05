@@ -15,14 +15,18 @@ use gpui_kit::{
     Subscription, Task, TestSupportExt, Window, div, prelude::*, px,
 };
 use proscenium_core::api;
-use proscenium_types::{ConversationMeta, StoredMessage, is_valid_pubkey, short_id};
-use std::collections::HashSet;
+use proscenium_types::{ConversationMeta, StoredMessage, is_valid_pubkey, now_millis, short_id};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const PAGE_SIZE: usize = 50;
 
 /// Bound on remembered delivery notices whose message is not in the list yet.
 const MAX_DELIVERED_EARLY: usize = 200;
+
+/// An own message without a delivery acknowledgement this long after it was sent is shown
+/// as failed, with a retry, as in the Svelte view.
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The shortest time between two typing signals to the peer, as in the Svelte view.
 const TYPING_SIGNAL_INTERVAL: Duration = Duration::from_secs(3);
@@ -56,6 +60,11 @@ pub struct MessagesView {
     window_active: bool,
     /// Whether the open conversation was marked read since it was opened.
     marked_read: bool,
+    /// Own messages waiting for an acknowledgement, each with the timer that marks it
+    /// failed.
+    unacknowledged: HashMap<String, Task<()>>,
+    /// Own messages without an acknowledgement after `SEND_TIMEOUT`.
+    failed: HashSet<String>,
     last_typing_sent: Option<Instant>,
     /// Set while the peer is shown typing; ends the display when it completes.
     peer_typing: Option<Task<()>>,
@@ -121,6 +130,8 @@ impl MessagesView {
             shown: false,
             window_active: window.is_window_active(),
             marked_read: false,
+            unacknowledged: HashMap::new(),
+            failed: HashSet::new(),
             last_typing_sent: None,
             peer_typing: None,
             _subscriptions: subscriptions,
@@ -151,6 +162,8 @@ impl MessagesView {
     fn close(&mut self, cx: &mut Context<Self>) {
         self.active = None;
         self.messages.clear();
+        self.unacknowledged.clear();
+        self.failed.clear();
         self.peer_typing = None;
         self.error = None;
         cx.notify();
@@ -163,6 +176,8 @@ impl MessagesView {
         self.older_exhausted = true;
         self.loading_older = false;
         self.marked_read = false;
+        self.unacknowledged.clear();
+        self.failed.clear();
         self.last_typing_sent = None;
         self.peer_typing = None;
         self.error = None;
@@ -184,6 +199,13 @@ impl MessagesView {
                     Ok(messages) => {
                         this.older_exhausted = messages.len() < PAGE_SIZE;
                         this.load_images(&messages, cx);
+                        // Own messages still queued, such as ones from an earlier session.
+                        let own = Node::global(cx).pubkey().to_string();
+                        for message in &messages {
+                            if message.from_pubkey == own && !message.delivered && !message.read {
+                                this.await_acknowledgement(&message.id, message.timestamp, cx);
+                            }
+                        }
                         this.messages = messages;
                         let count = this.messages.len();
                         this.scroller
@@ -255,6 +277,9 @@ impl MessagesView {
                 match result {
                     Ok(mut message) => {
                         message.delivered |= this.delivered_early.remove(&message.id);
+                        if !message.delivered {
+                            this.await_acknowledgement(&message.id, message.timestamp, cx);
+                        }
                         this.push(message, cx);
                     }
                     Err(e) => this.error = Some(e.to_string().into()),
@@ -386,9 +411,53 @@ impl MessagesView {
         cx.notify();
     }
 
+    /// Mark the own message `id`, sent at `sent_at` (Unix milliseconds), failed unless it
+    /// is acknowledged within `SEND_TIMEOUT` of that time.
+    fn await_acknowledgement(&mut self, id: &str, sent_at: u64, cx: &mut Context<Self>) {
+        let waited = Duration::from_millis(now_millis().saturating_sub(sent_at));
+        let timer = cx
+            .background_executor()
+            .timer(SEND_TIMEOUT.saturating_sub(waited));
+        let message_id = id.to_string();
+        let task = cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.unacknowledged.remove(&message_id);
+                this.failed.insert(message_id);
+                cx.notify();
+            });
+        });
+        self.unacknowledged.insert(id.to_string(), task);
+    }
+
+    fn acknowledged(&mut self, id: &str) {
+        self.unacknowledged.remove(id);
+        self.failed.remove(id);
+    }
+
+    /// Ask the node to try again to deliver its queued messages, after the user chose to
+    /// retry the failed message `id`.
+    fn retry(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.failed.remove(id);
+        self.await_acknowledgement(id, now_millis(), cx);
+        let flush =
+            Node::global(cx).call(|state| async move { api::flush_dm_outbox(&state).await });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = flush.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(format!("Retry failed: {e}").into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn on_delivered(&mut self, message_id: &str, cx: &mut Context<Self>) {
         if let Some(message) = self.messages.iter_mut().find(|m| m.id == message_id) {
             message.delivered = true;
+            self.acknowledged(message_id);
             cx.notify();
         } else {
             if self.delivered_early.len() >= MAX_DELIVERED_EARLY {
@@ -401,6 +470,16 @@ impl MessagesView {
     pub fn on_read(&mut self, message_id: &str, cx: &mut Context<Self>) {
         let own = Node::global(cx).pubkey().to_string();
         if mark_read(&mut self.messages, &own, message_id) {
+            let read: Vec<String> = self
+                .unacknowledged
+                .keys()
+                .chain(&self.failed)
+                .filter(|id| self.messages.iter().any(|m| &m.id == *id && m.read))
+                .cloned()
+                .collect();
+            for id in read {
+                self.acknowledged(&id);
+            }
             cx.notify();
         }
     }
@@ -428,20 +507,40 @@ impl MessagesView {
         });
     }
 
-    fn render_message(&self, ix: usize, cx: &App) -> AnyElement {
+    fn render_message(&self, ix: usize, view: &Entity<Self>, cx: &App) -> AnyElement {
         let Some(message) = self.messages.get(ix) else {
             return div().into_any_element();
         };
         let own = message.from_pubkey == Node::global(cx).pubkey();
-        let status = if !own {
-            String::new()
+        let failed =
+            own && !message.read && !message.delivered && self.failed.contains(&message.id);
+        let status = if !own || failed {
+            ""
         } else if message.read {
-            " - read".into()
+            " - read"
         } else if message.delivered {
-            " - delivered".into()
+            " - delivered"
         } else {
-            " - sending".into()
+            " - sending"
         };
+        let meta = h_flex()
+            .gap_1()
+            .child(format!("{}{status}", relative_time(message.timestamp)))
+            .when(failed, |meta| {
+                let view = view.downgrade();
+                let id = message.id.clone();
+                meta.child("-").child(
+                    div()
+                        .id(SharedString::from(format!("retry-{id}")))
+                        .test_support()
+                        .cursor_pointer()
+                        .text_color(cx.theme().danger)
+                        .child("failed, retry")
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| this.retry(&id, cx));
+                        }),
+                )
+            });
         let alignment = if own {
             MessageAlignment::End
         } else {
@@ -462,12 +561,7 @@ impl MessagesView {
         for attachment in &message.media {
             bubble = bubble.child(attachment_view(attachment, &self.cache, cx));
         }
-        message_row(
-            bubble,
-            format!("{}{status}", relative_time(message.timestamp)),
-            own,
-            cx,
-        )
+        message_row(bubble, meta, own, cx)
     }
 
     fn render_conversations(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -566,7 +660,7 @@ impl MessagesView {
                     let _ = view.update(cx, |this, cx| this.load_older(cx));
                 });
             }
-            view.read(cx).render_message(ix, cx)
+            view.read(cx).render_message(ix, &view, cx)
         })
         .flex_1()
         .min_h_0();
@@ -652,7 +746,7 @@ fn mark_read(messages: &mut [StoredMessage], own: &str, message_id: &str) -> boo
 }
 
 /// A message row: the bubble above a line of `meta`, both on the right for an own message.
-fn message_row(bubble: Bubble, meta: String, own: bool, cx: &App) -> AnyElement {
+fn message_row(bubble: Bubble, meta: impl IntoElement, own: bool, cx: &App) -> AnyElement {
     v_flex()
         .w_full()
         .px_4()
@@ -703,7 +797,7 @@ impl Render for MessagesView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::{open, shows};
+    use crate::app::tests::{click, open, shows};
     use crate::cache::Media;
     use crate::node::UiMessage;
     use crate::test_node::{TestNode, wait_until};
@@ -740,7 +834,7 @@ mod tests {
                 div()
                     .id(if own { "mine" } else { "theirs" })
                     .test_support()
-                    .child(message_row(bubble, "1m".into(), own, cx))
+                    .child(message_row(bubble, "1m", own, cx))
             };
             v_flex().w(px(300.)).child(row(false)).child(row(true))
         }
@@ -942,5 +1036,44 @@ mod tests {
         );
         wait_until(cx, |cx| thread(&view, cx).len() == 1);
         assert!(!shows(window, "dm-typing", cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_unacknowledged_message_fails_after_a_while_and_can_be_retried(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let (window, app) = open(cx, node.take_events());
+        let view = app.update(cx, |app, cx| app.show_messages(cx));
+        // No device of this user is known, so the message stays queued.
+        let stranger = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
+        view.update(cx, |view, cx| view.open(stranger.into(), cx));
+        wait_until(cx, |cx| shows(window, "dm-peer", cx));
+        let input: ElementId = ("input", view.read_with(cx, |v, _| v.input.entity_id())).into();
+        act(cx, window, |window, cx| window.click(input, cx));
+        act(cx, window, |window, cx| window.input("Anyone there?", cx));
+        act(cx, window, |window, cx| window.press("enter", cx));
+        wait_until(cx, |cx| thread(&view, cx).len() == 1);
+        let id = view.read_with(cx, |view, _| view.messages[0].id.clone());
+        let retry = format!("retry-{id}");
+        assert!(!shows(window, &retry, cx));
+
+        cx.executor().advance_clock(SEND_TIMEOUT);
+        cx.run_until_parked();
+        assert!(shows(window, &retry, cx));
+
+        // Retrying waits for an acknowledgement again.
+        click(window, &retry, cx);
+        cx.run_until_parked();
+        assert!(!shows(window, &retry, cx));
+        cx.executor().advance_clock(SEND_TIMEOUT);
+        cx.run_until_parked();
+        assert!(shows(window, &retry, cx));
+
+        // A delivery notice ends the failure.
+        view.update(cx, |view, cx| view.on_delivered(&id, cx));
+        assert!(!shows(window, &retry, cx));
+        cx.executor().advance_clock(SEND_TIMEOUT);
+        cx.run_until_parked();
+        assert!(!shows(window, &retry, cx));
     }
 }

@@ -74,7 +74,9 @@ other over loopback, with each endpoint told the other's address, so no network 
   page is shown in the active window (`Window::is_window_active`, kept current with
   `observe_window_activation`). Typing sends the peer a typing signal at most every 3
   seconds; the peer's signal shows "is typing..." for 4 seconds, or until their message
-  arrives.
+  arrives. An own message with no delivery acknowledgement 30 seconds after it was sent
+  shows "failed, retry", which asks the node to flush its outbox (one GPUI timer per
+  waiting message).
 - `profile.rs`: a user's avatar, name and bio, follow and unfollow (confirmed with
   `Window::prompt`), and their stored posts; once storage runs out, the user's device is
   asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
@@ -164,7 +166,8 @@ Problems and gaps:
   against a peer or by hand. Direct messages are tested headlessly between two real nodes:
   a message typed and sent with Enter is delivered, the peer's read receipt, reply and
   later message arrive, a read receipt goes back only while the window is active, and
-  typing signals travel both ways (the display timeout runs on the test clock).
+  typing signals travel both ways. A message to a user with no known device shows as
+  failed after the timeout and can be retried. The timeouts run on the test clock.
 - **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the
   first build compiles the whole GPUI stack.
 - **TLS provider.** rustls 0.23.48 deprecates its ring provider because ring has no
