@@ -849,6 +849,12 @@ fn http_client_builder() -> Result<reqwest::ClientBuilder, AppError> {
     }
 }
 
+/// Install iroh's rustls crypto provider as the process default, for `reqwest`, which is
+/// built without one. Does nothing if a provider is already installed.
+pub(crate) fn install_crypto_provider() {
+    let _ = Arc::unwrap_or_clone(iroh::tls::default_provider()).install_default();
+}
+
 /// Open the data in `data_dir`, creating a new identity there if it holds none, start the
 /// network stack and the background services, and return the state of the node.
 ///
@@ -857,9 +863,7 @@ pub async fn start(
     data_dir: PathBuf,
     frontend: Arc<dyn Frontend>,
 ) -> Result<Arc<AppState>, AppError> {
-    // `reqwest` and iroh use rustls without a built-in provider. An error means a provider
-    // is already installed.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    install_crypto_provider();
 
     create_data_dir(&data_dir).map_err(|e| {
         format!(
