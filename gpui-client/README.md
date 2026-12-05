@@ -122,7 +122,12 @@ Problems and gaps:
   - The window spans the whole screen; the root view pads itself by `Window::insets()` to
     stay clear of the status and navigation bars. gpui-mobile reports only the safe area on
     Android and leaves the keyboard inset (`ime`) at zero, so the soft keyboard covers the
-    message input while it is open.
+    message input while it is open. With edge-to-edge (target SDK 35 and up) the window is
+    not resized for the keyboard either. `android/gpui-mobile-ime-insets.patch` passes
+    `WindowInsets.Type.ime()` from a window-insets listener in `GpuiInputActivity` to the
+    native side, which reports it as GPUI's `ime` inset and `keyboard_height()`; the
+    client's padding already includes it. The patch type-checks for Android but has not
+    yet run on a device.
   - gpui-mobile's input connection turns the soft keyboard's Enter key and editor action
     into a typed newline. GPUI never sees an `enter` keystroke, so submit-on-Enter cannot
     fire; hence the Send button.
