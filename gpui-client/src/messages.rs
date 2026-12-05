@@ -16,8 +16,12 @@ use gpui_kit::{
 };
 use proscenium_core::api;
 use proscenium_types::{ConversationMeta, StoredMessage, is_valid_pubkey, short_id};
+use std::collections::HashSet;
 
 const PAGE_SIZE: usize = 50;
+
+/// Bound on remembered delivery notices whose message is not in the list yet.
+const MAX_DELIVERED_EARLY: usize = 200;
 
 /// Below this window width Messages shows the conversation list or a thread, not both.
 const TWO_PANES_MIN_WIDTH: Pixels = px(900.);
@@ -38,6 +42,8 @@ pub struct MessagesView {
     loading_older: bool,
     older_exhausted: bool,
     error: Option<SharedString>,
+    /// Ids of delivery notices that arrived before `send_dm` returned their message.
+    delivered_early: HashSet<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -88,6 +94,7 @@ impl MessagesView {
             loading_older: false,
             older_exhausted: true,
             error: None,
+            delivered_early: HashSet::new(),
             _subscriptions: subscriptions,
         };
         this.reload_conversations(cx);
@@ -212,7 +219,10 @@ impl MessagesView {
             let result = send.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(message) => this.push(message, cx),
+                    Ok(mut message) => {
+                        message.delivered |= this.delivered_early.remove(&message.id);
+                        this.push(message, cx);
+                    }
                     Err(e) => this.error = Some(e.to_string().into()),
                 }
                 this.reload_conversations(cx);
@@ -259,13 +269,17 @@ impl MessagesView {
         if let Some(message) = self.messages.iter_mut().find(|m| m.id == message_id) {
             message.delivered = true;
             cx.notify();
+        } else {
+            if self.delivered_early.len() >= MAX_DELIVERED_EARLY {
+                self.delivered_early.clear();
+            }
+            self.delivered_early.insert(message_id.to_string());
         }
     }
 
     pub fn on_read(&mut self, message_id: &str, cx: &mut Context<Self>) {
-        if let Some(message) = self.messages.iter_mut().find(|m| m.id == message_id) {
-            message.delivered = true;
-            message.read = true;
+        let own = Node::global(cx).pubkey().to_string();
+        if mark_read(&mut self.messages, &own, message_id) {
             cx.notify();
         }
     }
@@ -495,6 +509,22 @@ impl MessagesView {
     }
 }
 
+/// Mark every own message up to and including `message_id` read and delivered: a read
+/// receipt covers them all. `messages` is in order. Returns whether `message_id` is among
+/// them.
+fn mark_read(messages: &mut [StoredMessage], own: &str, message_id: &str) -> bool {
+    let Some(reference) = messages.iter().position(|m| m.id == message_id) else {
+        return false;
+    };
+    for message in &mut messages[..=reference] {
+        if message.from_pubkey == own {
+            message.delivered = true;
+            message.read = true;
+        }
+    }
+    true
+}
+
 /// A message row: the bubble above a line of `meta`, both on the right for an own message.
 fn message_row(bubble: Bubble, meta: String, own: bool, cx: &App) -> AnyElement {
     v_flex()
@@ -621,5 +651,38 @@ mod tests {
             }
         })
         .unwrap();
+    }
+
+    fn message(id: &str, from: &str, timestamp: u64) -> StoredMessage {
+        StoredMessage {
+            id: id.into(),
+            conversation_id: "c".into(),
+            from_pubkey: from.into(),
+            to_pubkey: String::new(),
+            content: String::new(),
+            timestamp,
+            media: Vec::new(),
+            read: false,
+            delivered: false,
+            reply_to: None,
+        }
+    }
+
+    #[test]
+    fn a_read_receipt_covers_earlier_own_messages() {
+        let mut messages = vec![
+            message("a", "me", 1),
+            message("b", "peer", 2),
+            message("c", "me", 3),
+            message("d", "me", 4),
+        ];
+        assert!(!mark_read(&mut messages, "me", "x"));
+        assert!(messages.iter().all(|m| !m.read));
+        assert!(mark_read(&mut messages, "me", "c"));
+        let read: Vec<_> = messages.iter().map(|m| (m.read, m.delivered)).collect();
+        assert_eq!(
+            read,
+            [(true, true), (false, false), (true, true), (false, false)]
+        );
     }
 }
