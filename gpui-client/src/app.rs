@@ -112,13 +112,27 @@ impl AppView {
         }
         if self.page != Page::Profile {
             self.previous = self.page;
-            self.page = Page::Profile;
+            self.set_page(Page::Profile, cx);
         }
         cx.notify();
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
-        self.page = self.previous;
+        self.set_page(self.previous, cx);
+    }
+
+    /// Show the Messages page and return its view.
+    #[cfg(test)]
+    pub fn show_messages(&mut self, cx: &mut Context<Self>) -> Entity<MessagesView> {
+        self.set_page(Page::Messages, cx);
+        self.messages.clone()
+    }
+
+    fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.messages.update(cx, |messages, cx| {
+            messages.set_shown(page == Page::Messages, cx)
+        });
         cx.notify();
     }
 
@@ -218,10 +232,7 @@ impl AppView {
     ) -> Button {
         let button = Button::new(id)
             .label(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.page = page;
-                cx.notify();
-            }));
+            .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)));
         if self.page == page {
             button.primary()
         } else {
@@ -339,7 +350,7 @@ impl Render for AppView {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
@@ -348,9 +359,12 @@ mod tests {
         size,
     };
 
-    fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<AppView>) {
+    /// Open the app's window, fed by `node_messages`.
+    pub fn open(
+        cx: &mut TestAppContext,
+        node_messages: UnboundedReceiver<UiMessage>,
+    ) -> (AnyWindowHandle, Entity<AppView>) {
         cx.update(|cx| {
-            let (_, node_messages) = tokio::sync::mpsc::unbounded_channel();
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -366,7 +380,7 @@ mod tests {
     }
 
     /// Whether the next frame of `window` shows the element `id`.
-    fn shows(window: AnyWindowHandle, id: &str, cx: &mut TestAppContext) -> bool {
+    pub fn shows(window: AnyWindowHandle, id: &str, cx: &mut TestAppContext) -> bool {
         let id = SharedString::from(id.to_string());
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -375,7 +389,7 @@ mod tests {
         .expect("app window")
     }
 
-    fn click(window: AnyWindowHandle, id: &str, cx: &mut TestAppContext) {
+    pub fn click(window: AnyWindowHandle, id: &str, cx: &mut TestAppContext) {
         let id = SharedString::from(id.to_string());
         cx.update_window(window, |_, window, cx| window.click(id, cx))
             .expect("app window");
@@ -384,11 +398,11 @@ mod tests {
     #[gpui_kit::test]
     fn authors_and_the_own_avatar_open_profiles_and_back_returns(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let node = TestNode::start(cx);
+        let mut node = TestNode::start(cx);
         let post = node.run(|state| async move {
             api::create_post(&state, "hello".into(), None, None, None, None, None).await
         });
-        let (window, app) = open(cx);
+        let (window, app) = open(cx, node.take_events());
         let author = format!("author-{}", post.id);
         wait_until(cx, |cx| shows(window, &author, cx));
 
@@ -406,10 +420,7 @@ mod tests {
         cx.run_until_parked();
         app.read_with(cx, |app, _| assert!(app.page == Page::Feed));
 
-        app.update(cx, |app, cx| {
-            app.page = Page::Messages;
-            cx.notify();
-        });
+        app.update(cx, |app, cx| app.set_page(Page::Messages, cx));
         click(window, "own-profile", cx);
         wait_until(cx, |cx| shows(window, "profile-name", cx));
         cx.update(go_back);

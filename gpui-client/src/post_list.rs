@@ -51,8 +51,8 @@ impl PostList {
     }
 
     #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.posts.len()
+    pub fn posts(&self) -> &[Post] {
+        &self.posts
     }
 
     pub fn last(&self) -> Option<&Post> {

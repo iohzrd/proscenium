@@ -2,8 +2,12 @@
 
 use crate::node::{GpuiFrontend, Node, UiMessage};
 use gpui_kit::TestAppContext;
+use iroh::address_lookup::memory::MemoryLookup;
+use iroh::{EndpointAddr, TransportAddr};
 use proscenium_core::AppState;
+use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::CmdResult;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
@@ -15,7 +19,7 @@ const WAIT_LIMIT: Duration = Duration::from_secs(30);
 pub struct TestNode {
     node: Node,
     runtime: Runtime,
-    _events: UnboundedReceiver<UiMessage>,
+    events: Option<UnboundedReceiver<UiMessage>>,
     _dir: tempfile::TempDir,
 }
 
@@ -23,6 +27,14 @@ impl TestNode {
     /// Start a node with a new identity and make it the app's `Node`. The test executor
     /// may then wait for work that finishes on the node's runtime.
     pub fn start(cx: &mut TestAppContext) -> Self {
+        let this = Self::start_peer();
+        cx.update(|cx| cx.set_global(this.node.clone()));
+        cx.executor().allow_parking();
+        this
+    }
+
+    /// Start a node with a new identity that the app does not use: another user.
+    pub fn start_peer() -> Self {
         let dir = tempfile::tempdir().expect("temporary directory");
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -38,19 +50,55 @@ impl TestNode {
         let pubkey = runtime
             .block_on(proscenium_core::api::get_pubkey(&state))
             .expect("pubkey");
-        let node = Node::new(state, runtime.handle().clone(), pubkey);
-        cx.update(|cx| cx.set_global(node.clone()));
-        cx.executor().allow_parking();
         Self {
-            node,
+            node: Node::new(state, runtime.handle().clone(), pubkey),
             runtime,
-            _events: events,
+            events: Some(events),
             _dir: dir,
         }
     }
 
     pub fn pubkey(&self) -> String {
         self.node.pubkey().to_string()
+    }
+
+    /// The node's events and requests to the UI, for an `AppView`. Panics when taken twice.
+    pub fn take_events(&mut self) -> UnboundedReceiver<UiMessage> {
+        self.events.take().expect("events not yet taken")
+    }
+
+    /// Publish a public profile named `name`.
+    pub fn set_profile(&self, name: &str) {
+        let name = name.to_string();
+        self.run(move |state| async move {
+            api::save_my_profile(&state, name, String::new(), None, None, "public".into()).await
+        });
+    }
+
+    /// Tell each of the two nodes the other's loopback address, so that they reach each
+    /// other without relays or address lookup services, then make each follow the
+    /// other. Both need a public profile first; otherwise following waits for approval.
+    pub fn befriend(&self, other: &TestNode) {
+        for (from, to) in [(self, other), (other, self)] {
+            let addr = loopback_addr(to);
+            from.run(move |state| async move {
+                let lookup = MemoryLookup::new();
+                lookup.add_endpoint_info(addr);
+                state
+                    .endpoint()
+                    .address_lookup()
+                    .map_err(|e| e.to_string())?
+                    .add(lookup);
+                Ok(())
+            });
+        }
+        for (from, to) in [(self, other), (other, self)] {
+            let (node_id, pubkey) = (loopback_addr(to).id.to_string(), to.pubkey());
+            let outcome = from.run(move |state| async move {
+                api::follow_user(&state, node_id, Some(pubkey)).await
+            });
+            assert!(matches!(outcome, FollowOutcome::Followed));
+        }
     }
 
     /// Run `op` on the node and wait for its result.
@@ -69,6 +117,22 @@ impl TestNode {
 impl Drop for TestNode {
     fn drop(&mut self) {
         self.node.shutdown_blocking();
+    }
+}
+
+/// The node's endpoint at the loopback addresses of its sockets.
+fn loopback_addr(node: &TestNode) -> EndpointAddr {
+    let endpoint = node.run(|state| async move { Ok(state.endpoint()) });
+    let addrs = endpoint.bound_sockets().into_iter().map(|socket| {
+        let ip = match socket {
+            SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+            SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+        };
+        TransportAddr::Ip(SocketAddr::new(ip, socket.port()))
+    });
+    EndpointAddr {
+        id: endpoint.id(),
+        addrs: addrs.collect(),
     }
 }
 

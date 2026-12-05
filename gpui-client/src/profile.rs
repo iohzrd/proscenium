@@ -415,7 +415,7 @@ mod tests {
         wait_until(cx, |cx| {
             view.read_with(cx, |view, cx| {
                 settled(view)
-                    && view.posts.len() == PAGE_SIZE
+                    && view.posts.posts().len() == PAGE_SIZE
                     && view.cache.read(cx).display_name(&view.pubkey) == "Tess"
             })
         });
@@ -424,11 +424,15 @@ mod tests {
             view.read_with(cx, |view, _| settled(view) && view.exhausted)
         });
         view.read_with(cx, |view, cx| {
-            assert_eq!(view.posts.len(), PAGE_SIZE + 5);
-            assert_eq!(
-                view.posts.last().map(|p| p.content.as_str()),
-                Some("post 0")
-            );
+            // Posts made in the same millisecond are ordered by id, not by creation.
+            let posts = view.posts.posts();
+            assert!(posts.is_sorted_by(|a, b| (a.timestamp, &a.id) > (b.timestamp, &b.id)));
+            let mut shown: Vec<&str> = posts.iter().map(|p| p.content.as_str()).collect();
+            shown.sort_unstable();
+            let made: Vec<String> = (0..PAGE_SIZE + 5).map(|i| format!("post {i}")).collect();
+            let mut made: Vec<&str> = made.iter().map(String::as_str).collect();
+            made.sort_unstable();
+            assert_eq!(shown, made);
             // The user's own posts are all stored; their device is not asked.
             assert!(!view.synced);
             assert_eq!(view.following, None);

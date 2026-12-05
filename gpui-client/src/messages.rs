@@ -44,6 +44,11 @@ pub struct MessagesView {
     error: Option<SharedString>,
     /// Ids of delivery notices that arrived before `send_dm` returned their message.
     delivered_early: HashSet<String>,
+    /// Whether the app shows the Messages page.
+    shown: bool,
+    window_active: bool,
+    /// Whether the open conversation was marked read since it was opened.
+    marked_read: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -60,6 +65,10 @@ impl MessagesView {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let subscriptions = vec![
             cx.observe(&cache, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.window_active = window.is_window_active();
+                this.report_read(cx);
+            }),
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { shift: false, .. } = event {
                     this.send(window, cx);
@@ -95,6 +104,9 @@ impl MessagesView {
             older_exhausted: true,
             error: None,
             delivered_early: HashSet::new(),
+            shown: false,
+            window_active: window.is_window_active(),
+            marked_read: false,
             _subscriptions: subscriptions,
         };
         this.reload_conversations(cx);
@@ -133,20 +145,22 @@ impl MessagesView {
         self.messages.clear();
         self.older_exhausted = true;
         self.loading_older = false;
+        self.marked_read = false;
         self.error = None;
         self.scroller
             .update(cx, |scroller, cx| scroller.reset(0, cx));
         self.cache
             .update(cx, |cache, cx| cache.load_profiles([peer.clone()], cx));
         let fetch = Node::global(cx).call(move |state| async move {
-            let messages =
-                api::get_dm_messages(&state, peer.clone(), Some(PAGE_SIZE), None, None).await?;
-            api::mark_dm_read(&state, peer).await?;
-            Ok(messages)
+            api::get_dm_messages(&state, peer, Some(PAGE_SIZE), None, None).await
         });
+        let peer = self.active.clone();
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
             let _ = this.update(cx, |this, cx| {
+                if this.active != peer {
+                    return;
+                }
                 match result {
                     Ok(messages) => {
                         this.older_exhausted = messages.len() < PAGE_SIZE;
@@ -155,6 +169,7 @@ impl MessagesView {
                         let count = this.messages.len();
                         this.scroller
                             .update(cx, |scroller, cx| scroller.reset(count, cx));
+                        this.report_read(cx);
                     }
                     Err(e) => this.error = Some(e.to_string().into()),
                 }
@@ -252,16 +267,61 @@ impl MessagesView {
     pub fn on_received(&mut self, from: String, message: StoredMessage, cx: &mut Context<Self>) {
         if self.active.as_deref() == Some(from.as_str()) {
             self.push(message, cx);
-            let mark = Node::global(cx)
-                .call(move |state| async move { api::mark_dm_read(&state, from).await });
-            cx.background_spawn(async move {
-                if let Err(e) = mark.await {
-                    log::warn!("marking messages read: {e}");
-                }
-            })
-            .detach();
+            self.report_read(cx);
         }
         self.reload_conversations(cx);
+        cx.notify();
+    }
+
+    /// Whether the app shows the Messages page.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.shown = shown;
+        self.report_read(cx);
+    }
+
+    /// While the open conversation is on screen in the active window, mark it read and
+    /// send the peer a read receipt for the newest of their messages that was unread, as
+    /// the Svelte conversation view does.
+    fn report_read(&mut self, cx: &mut Context<Self>) {
+        let Some(peer) = self.active.clone() else {
+            return;
+        };
+        if !self.shown || !self.window_active {
+            return;
+        }
+        let own = Node::global(cx).pubkey().to_string();
+        let newest_unread = self
+            .messages
+            .iter()
+            .rfind(|m| m.from_pubkey != own && !m.read)
+            .map(|m| m.id.clone());
+        if newest_unread.is_none() && self.marked_read {
+            return;
+        }
+        self.marked_read = true;
+        for message in &mut self.messages {
+            if message.from_pubkey != own {
+                message.read = true;
+            }
+        }
+        let mark = Node::global(cx).call(move |state| async move {
+            api::mark_dm_read(&state, peer.clone()).await?;
+            if let Some(id) = newest_unread {
+                api::send_dm_signal(&state, peer, "read".into(), Some(id)).await?;
+            }
+            Ok(())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = mark.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(e) = result {
+                    log::warn!("marking messages read: {e}");
+                    this.marked_read = false;
+                }
+                this.reload_conversations(cx);
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -570,10 +630,13 @@ impl Render for MessagesView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::tests::{open, shows};
     use crate::cache::Media;
+    use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        Bounds, Image, ImageFormat, Point, TestAppContext, WindowBounds, WindowOptions, size,
+        AnyWindowHandle, Bounds, ElementId, Image, ImageFormat, Point, TestAppContext,
+        VisualTestContext, WindowBounds, WindowOptions, size,
     };
     use proscenium_types::MediaAttachment;
     use std::sync::Arc;
@@ -677,5 +740,90 @@ mod tests {
             read,
             [(true, true), (false, false), (true, true), (false, false)]
         );
+    }
+
+    /// Run one user action in its own window update, as a platform event would be.
+    fn act(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        action: impl FnOnce(&mut Window, &mut App),
+    ) {
+        cx.update_window(window, |_, window, cx| action(window, cx))
+            .expect("app window");
+        cx.run_until_parked();
+    }
+
+    /// The open conversation as (content, read) pairs, oldest first.
+    fn thread(view: &Entity<MessagesView>, cx: &TestAppContext) -> Vec<(String, bool)> {
+        view.read_with(cx, |view, _| {
+            view.messages
+                .iter()
+                .map(|m| (m.content.clone(), m.read))
+                .collect()
+        })
+    }
+
+    /// Whether `peer` stores its message `content` to the user `to` as read.
+    fn read_by_recipient(peer: &TestNode, to: &str, content: &str) -> bool {
+        let to = to.to_string();
+        let messages = peer.run(move |state| async move {
+            api::get_dm_messages(&state, to, None, None, None).await
+        });
+        messages.iter().any(|m| m.content == content && m.read)
+    }
+
+    #[gpui_kit::test]
+    fn messages_reach_a_peer_and_replies_and_read_receipts_come_back(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        node.befriend(&peer);
+        let (tess, bea) = (node.pubkey(), peer.pubkey());
+        let (window, app) = open(cx, node.take_events());
+        // The test platform leaves a new window inactive until something activates it.
+        act(cx, window, |window, _| window.activate_window());
+        let view = app.update(cx, |app, cx| app.show_messages(cx));
+        view.update(cx, |view, cx| view.open(bea.clone(), cx));
+        wait_until(cx, |cx| shows(window, "dm-peer", cx));
+
+        let input: ElementId = ("input", view.read_with(cx, |v, _| v.input.entity_id())).into();
+        act(cx, window, |window, cx| window.click(input, cx));
+        act(cx, window, |window, cx| window.input("Hello Bea", cx));
+        act(cx, window, |window, cx| window.press("enter", cx));
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| view.messages.iter().any(|m| m.delivered))
+        });
+        let sent = view.read_with(cx, |view, _| view.messages[0].clone());
+        assert_eq!(sent.content, "Hello Bea");
+        assert!(!sent.read);
+
+        let to = tess.clone();
+        peer.run(move |state| async move {
+            api::send_dm_signal(&state, to, "read".into(), Some(sent.id)).await
+        });
+        wait_until(cx, |cx| thread(&view, cx) == [("Hello Bea".into(), true)]);
+
+        // The conversation is on screen in the active window: a reply is read at once.
+        let to = tess.clone();
+        peer.run(move |state| async move {
+            api::send_dm(&state, to, "Hi Tess".into(), None, None).await
+        });
+        wait_until(cx, |cx| thread(&view, cx).len() == 2);
+        assert_eq!(thread(&view, cx)[1], ("Hi Tess".into(), true));
+        wait_until(cx, |_| read_by_recipient(&peer, &tess, "Hi Tess"));
+
+        // In an inactive window a message stays unread until the window is active again.
+        VisualTestContext::from_window(window, cx).deactivate_window();
+        let to = tess.clone();
+        peer.run(move |state| async move {
+            api::send_dm(&state, to, "Still there?".into(), None, None).await
+        });
+        wait_until(cx, |cx| thread(&view, cx).len() == 3);
+        assert_eq!(thread(&view, cx)[2], ("Still there?".into(), false));
+        act(cx, window, |window, _| window.activate_window());
+        wait_until(cx, |_| read_by_recipient(&peer, &tess, "Still there?"));
+        assert_eq!(thread(&view, cx)[2], ("Still there?".into(), true));
     }
 }

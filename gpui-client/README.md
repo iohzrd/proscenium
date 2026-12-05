@@ -40,9 +40,10 @@ cargo test
 ```
 
 The tests run real GPUI windows on gpui-kit's headless test platform (`test-support`),
-with simulated keystrokes, clicks and mouse drags, so they need no display. The profile
-and navigation tests also start a real node in a temporary directory (`test_node.rs`)
-and wait for its answers, about a second each.
+with simulated keystrokes, clicks and mouse drags, so they need no display. The profile,
+navigation and direct message tests also start real nodes in temporary directories
+(`test_node.rs`) and wait for their answers, a second or two each. Two nodes reach each
+other over loopback, with each endpoint told the other's address, so no network is needed.
 
 ## How it is built
 
@@ -68,7 +69,10 @@ and wait for its answers, about a second each.
   Enter and Escape to the list while it is open.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
   following, prepending older pages) with `Bubble`s; below 900 px, one of the two with a
-  Back button. A Send button sits beside the input.
+  Back button. A Send button sits beside the input. As in the Svelte view, an open
+  conversation is marked read, and the peer sent a read receipt, only while the Messages
+  page is shown in the active window (`Window::is_window_active`, kept current with
+  `observe_window_activation`). Typing indicators are neither sent nor shown yet.
 - `profile.rs`: a user's avatar, name and bio, follow and unfollow (confirmed with
   `Window::prompt`), and their stored posts; once storage runs out, the user's device is
   asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
@@ -101,7 +105,7 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 3,400 lines of Rust, tests included.
+- **Size of the code.** The client is about 3,900 lines of Rust, tests included.
 
 Problems and gaps:
 
@@ -155,7 +159,9 @@ Problems and gaps:
   exercised by touch on the Android emulator, not yet by hand on desktop. The profile page
   is tested headlessly against a real node (paging the own posts, an unreachable user,
   following without a known device, clicking an author and the own avatar), but not yet
-  against a peer or by hand.
+  against a peer or by hand. Direct messages are tested headlessly between two real nodes:
+  a message typed and sent with Enter is delivered, the peer's read receipt, reply and
+  later message arrive, and a read receipt goes back only while the window is active.
 - **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the
   first build compiles the whole GPUI stack.
 - **TLS provider.** rustls 0.23.48 deprecates its ring provider because ring has no
@@ -171,6 +177,8 @@ GPUI behaviours worth knowing when writing more of this:
   against the node, whose work finishes on its Tokio runtime, call
   `executor().allow_parking()` and alternate `run_until_parked` with short sleeps until
   the expected state appears (`test_node::wait_until`).
+- A new window on the test platform stays inactive until `Window::activate_window`; on
+  desktop and Android the platform reports activation.
 - `gpui_kit::open_window` wraps the view in a `Root` and returns the view's entity beside
   the window handle; the handle does not downcast to the view.
 - Events a view emits are delivered when the outermost update ends. In tests, run each
