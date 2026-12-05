@@ -1,5 +1,8 @@
-use gpui_kit::ImageFormat;
+use gpui_kit::{ImageFormat, Pixels, Size, px, size};
+use image::metadata::Orientation;
+use image::{ImageDecoder, ImageReader};
 use proscenium_types::now_millis;
+use std::io::Cursor;
 use std::ops::Range;
 
 /// Attachments up to this size are downloaded without the user asking, as in the Tauri
@@ -13,32 +16,55 @@ pub fn is_image(mime_type: &str) -> bool {
     mime_type.starts_with("image/")
 }
 
-/// The format of an image from its MIME type, or else from its first bytes.
-pub fn image_format(mime_type: Option<&str>, bytes: &[u8]) -> Option<ImageFormat> {
-    if let Some(format) = mime_type.and_then(ImageFormat::from_mime_type) {
-        return Some(format);
+/// The format of an encoded image and its size in pixels as GPUI draws it, read from its
+/// headers; `None` unless GPUI can decode the format. The size accounts for an EXIF
+/// orientation that turns the image by 90 degrees, which GPUI applies when it decodes.
+pub fn probe_image(bytes: &[u8]) -> Option<(ImageFormat, Size<u32>)> {
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let format = match reader.format()? {
+        image::ImageFormat::Png => ImageFormat::Png,
+        image::ImageFormat::Jpeg => ImageFormat::Jpeg,
+        image::ImageFormat::WebP => ImageFormat::Webp,
+        image::ImageFormat::Gif => ImageFormat::Gif,
+        image::ImageFormat::Bmp => ImageFormat::Bmp,
+        image::ImageFormat::Tiff => ImageFormat::Tiff,
+        image::ImageFormat::Ico => ImageFormat::Ico,
+        image::ImageFormat::Pnm => ImageFormat::Pnm,
+        _ => return None,
+    };
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 {
+        return None;
     }
-    match bytes {
-        [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
-        [0xFF, 0xD8, 0xFF, ..] => Some(ImageFormat::Jpeg),
-        [b'G', b'I', b'F', b'8', ..] => Some(ImageFormat::Gif),
-        [
-            b'R',
-            b'I',
-            b'F',
-            b'F',
-            _,
-            _,
-            _,
-            _,
-            b'W',
-            b'E',
-            b'B',
-            b'P',
-            ..,
-        ] => Some(ImageFormat::Webp),
-        [b'B', b'M', ..] => Some(ImageFormat::Bmp),
-        _ => None,
+    let turned = matches!(
+        decoder.orientation().ok()?,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    let size = if turned {
+        size(height, width)
+    } else {
+        size(width, height)
+    };
+    Some((format, size))
+}
+
+/// The largest size with the aspect ratio of `natural` that fits in `max` and is no larger
+/// than `natural`.
+pub fn fit(natural: Size<u32>, max: Size<Pixels>) -> Size<Pixels> {
+    let (width, height) = (natural.width as f32, natural.height as f32);
+    let (max_width, max_height) = (max.width.as_f32(), max.height.as_f32());
+    if width <= max_width && height <= max_height {
+        size(px(width), px(height))
+    } else if max_width / width <= max_height / height {
+        size(max.width, px(height * max_width / width))
+    } else {
+        size(px(width * max_height / height), max.height)
     }
 }
 
@@ -101,25 +127,93 @@ pub fn mentions(text: &str) -> Vec<Mention<'_>> {
     found
 }
 
-/// Replace each mention in `text` with `@` and the name `name_of` gives for its pubkey.
-/// Returns the new text and the byte ranges of the replaced mentions in it.
-pub fn resolve_mentions(
-    text: &str,
-    name_of: impl Fn(&str) -> String,
-) -> (String, Vec<Range<usize>>) {
-    let mut out = String::with_capacity(text.len());
-    let mut ranges = Vec::new();
-    let mut last = 0;
-    for mention in mentions(text) {
-        out.push_str(&text[last..mention.range.start]);
-        let start = out.len();
-        out.push('@');
-        out.push_str(&name_of(mention.pubkey));
-        ranges.push(start..out.len());
-        last = mention.range.end;
+/// The URL scheme of mention links in `body_markdown`: `mention:<pubkey>`.
+const MENTION_SCHEME: &str = "mention:";
+
+/// CommonMark (0.31.2) that renders the post or message `text` literally:
+/// - ASCII punctuation is backslash-escaped, so it has no Markdown meaning (§2.4);
+/// - a line break inside a paragraph is a backslash hard break (§6.7) and an empty line
+///   separates paragraphs;
+/// - leading spaces and tabs are dropped, so a line cannot open an indented code block
+///   (§4.4); a paragraph drops them anyway (§4.8);
+/// - `http://` and `https://` URLs are autolinks (§6.5), with trailing sentence
+///   punctuation left outside;
+/// - a mention becomes a link to `mention:<pubkey>` labelled `@` and the name `name_of`
+///   gives.
+pub fn body_markdown(text: &str, name_of: impl Fn(&str) -> String) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::with_capacity(text.len() * 2);
+    let blank = |line: &str| line.trim().is_empty();
+    for (ix, line) in lines.iter().enumerate() {
+        if !blank(line) {
+            push_line(&mut out, line.trim_start_matches([' ', '\t']), &name_of);
+        }
+        if let Some(next) = lines.get(ix + 1) {
+            if !blank(line) && !blank(next) {
+                out.push('\\');
+            }
+            out.push('\n');
+        }
     }
-    out.push_str(&text[last..]);
-    (out, ranges)
+    out
+}
+
+fn push_escaped(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        if ch.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+}
+
+/// The length of the `http://` or `https://` URL at the start of `text`, without the
+/// sentence punctuation that may follow it, or `None` if `text` does not start with one.
+fn url_len(text: &str) -> Option<usize> {
+    if !(text.starts_with("https://") || text.starts_with("http://")) {
+        return None;
+    }
+    let end = text
+        .find(|c: char| c.is_whitespace() || c.is_control() || c == '<' || c == '>')
+        .unwrap_or(text.len());
+    let url = text[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
+    (url.len() > "https://".len()).then_some(url.len())
+}
+
+fn push_line(out: &mut String, line: &str, name_of: &impl Fn(&str) -> String) {
+    let mentions = mentions(line);
+    let mut mentions = mentions.iter().peekable();
+    let mut plain_start = 0;
+    let mut i = 0;
+    while i < line.len() {
+        if let Some(mention) = mentions.next_if(|m| m.range.start == i) {
+            push_escaped(out, &line[plain_start..i]);
+            out.push_str("[@");
+            push_escaped(out, &name_of(mention.pubkey));
+            out.push_str("](");
+            out.push_str(MENTION_SCHEME);
+            out.push_str(mention.pubkey);
+            out.push(')');
+            i = mention.range.end;
+            plain_start = i;
+            continue;
+        }
+        let at_word_start = line[..i]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace);
+        if at_word_start && let Some(len) = url_len(&line[i..]) {
+            push_escaped(out, &line[plain_start..i]);
+            out.push('<');
+            out.push_str(&line[i..i + len]);
+            out.push('>');
+            i += len;
+            plain_start = i;
+            continue;
+        }
+        i += line[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    push_escaped(out, &line[plain_start..]);
 }
 
 /// The `@` query being typed at `cursor`: the byte range from the `@` to the cursor and
@@ -158,10 +252,15 @@ mod tests {
     }
 
     #[test]
-    fn resolve_mentions_reports_ranges_in_the_new_text() {
-        let (text, ranges) = resolve_mentions(&format!("hey @{PK}!"), |_| "Alice".into());
-        assert_eq!(text, "hey @Alice!");
-        assert_eq!(ranges, vec![4..10]);
+    fn body_markdown_escapes_breaks_and_links() {
+        let text = format!("# hi *you*\n  1. x\n\nsee https://a.b/c_d. @{PK}!");
+        assert_eq!(
+            body_markdown(&text, |_| "Al_ice".into()),
+            format!(
+                "\\# hi \\*you\\*\\\n1\\. x\n\nsee <https://a.b/c_d>\\. \
+                 [@Al\\_ice](mention:{PK})\\!"
+            )
+        );
     }
 
     #[test]
@@ -174,12 +273,40 @@ mod tests {
     }
 
     #[test]
-    fn image_format_falls_back_to_magic_bytes() {
-        assert_eq!(image_format(None, b"\x89PNG\r\n"), Some(ImageFormat::Png));
-        assert_eq!(
-            image_format(Some("image/jpg"), b""),
-            Some(ImageFormat::Jpeg)
-        );
-        assert_eq!(image_format(None, b"text"), None);
+    fn probe_image_reads_the_format_and_size_from_the_bytes() {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 3, 2);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[0; 18])
+            .unwrap();
+        assert_eq!(probe_image(&png), Some((ImageFormat::Png, size(3, 2))));
+        assert_eq!(probe_image(&png[..8]), None);
+        assert_eq!(probe_image(b"<svg></svg>"), None);
+        assert_eq!(probe_image(b"text"), None);
+    }
+
+    #[test]
+    fn probe_image_swaps_the_size_of_a_jpeg_turned_by_exif() {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode(&[0; 3 * 16 * 8], 16, 8, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        assert_eq!(probe_image(&jpeg), Some((ImageFormat::Jpeg, size(16, 8))));
+        // An APP1 segment with a big-endian TIFF IFD holding Orientation (0x0112) = 6.
+        let exif: &[u8] = b"\xFF\xE1\x00\x22Exif\0\0MM\0\x2A\0\0\0\x08\0\x01\
+                            \x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        jpeg.splice(2..2, exif.iter().copied());
+        assert_eq!(probe_image(&jpeg), Some((ImageFormat::Jpeg, size(8, 16))));
+    }
+
+    #[test]
+    fn fit_keeps_the_aspect_ratio_and_never_enlarges() {
+        let max = size(px(480.), px(360.));
+        assert_eq!(fit(size(900, 600), max), size(px(480.), px(320.)));
+        assert_eq!(fit(size(400, 1000), max), size(px(144.), px(360.)));
+        assert_eq!(fit(size(100, 50), max), size(px(100.), px(50.)));
     }
 }

@@ -39,8 +39,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The composer tests run real GPUI windows on gpui-kit's headless test platform
-(`test-support`), with simulated keystrokes, so they need no display.
+The composer and text tests run real GPUI windows on gpui-kit's headless test platform
+(`test-support`), with simulated keystrokes and mouse drags, so they need no display.
 
 ## How it is built
 
@@ -53,14 +53,16 @@ The composer tests run real GPUI windows on gpui-kit's headless test platform
   GPUI gives quit handlers only 200 ms.
 - `feed.rs` / `post.rs`: a variable-height virtual list (`ListState`), newest first, that
   loads the next page as the end comes into view and inserts new posts at the top with
-  `splice`. Mentions become `@Name` with `StyledText` highlights. Images are decoded from
-  blob bytes into `gpui::Image`.
+  `splice`. Post and message text is a selectable gpui-component `TextView`, fed Markdown
+  that `util::body_markdown` escapes so that the text renders literally; mentions become
+  `@Name` links and web addresses become links that open in the browser. Images are
+  `gpui::Image`s from blob bytes, sized from their headers (`util::probe_image`).
 - `composer.rs`: a `Textarea` that submits on Enter (Shift+Enter adds a line), with a
   mention list drawn with `deferred`. Capture-phase action handlers give the arrow keys,
   Enter and Escape to the list while it is open.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
   following, prepending older pages) with `Bubble`s.
-- `cache.rs`: profiles and decoded images shared by all views.
+- `cache.rs`: profiles and images, with their sizes, shared by all views.
 
 ## Findings
 
@@ -81,29 +83,47 @@ What works well:
 - **Components.** gpui-kit supplies most of what the app needs: inputs, buttons, avatars,
   popovers, chat bubbles, a message scroller, themes, and a headless UI test harness.
   Switching the engine to `gpui-fast` is a single Cargo feature.
-- **Size of the code.** The client is about 2,100 lines of Rust, tests included.
+- **Selectable text.** Dragging over post or message text selects it and the copy shortcut
+  copies it (headless test). The text view parses Markdown, so `util::body_markdown`
+  escapes the text per CommonMark 0.31.2: ASCII punctuation is backslash-escaped (§2.4),
+  line breaks become hard breaks (§6.7) and web addresses become autolinks (§6.5). A test
+  passes Markdown-looking input through the real parser and checks the rendered text.
+  Leading indentation is not kept, and a blank line between paragraphs copies as a single
+  line break.
+- **Size of the code.** The client is about 2,400 lines of Rust, tests included.
 
 Problems and gaps:
 
-- **Android.** GPUI has no Android platform. gpui-kit only leaves a hook
-  (`Application::with_platform`) for one supplied by the application. This alone decides
-  whether GPUI can replace Tauri for the whole app.
-- **Video.** No GPUI video player works with gpui-kit 0.12 (`gpui-video-player` 0.1.3 pins
-  `gpui-pre` 0.3.9). Video, and the stage and call UIs, would need a player built on GPUI's
-  image surfaces.
-- **Selectable text.** Post and message text is drawn as plain text, which the user cannot
-  select or copy. That needs gpui-component's text views or custom work.
+- **Android.** Neither GPUI nor gpui-kit ships an Android platform. The third-party
+  [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile) implements one for Android
+  and iOS: wgpu (Vulkan or GL), cosmic-text, IME through an `InputConnection`, a file
+  picker and a video player. It pins `gpui-pre` 0.3.12, the GPUI of gpui-kit 0.10, two
+  releases behind. This client's unchanged views, plus a 60-line `android_main`, built
+  against gpui-kit 0.10 and gpui-mobile with NDK r30 for `aarch64-linux-android`. The
+  resulting `.so` exports the activity entry points and needs only system libraries. It has
+  not been run: that needs an APK wrapper (gpui-mobile has a Gradle example) and a device or
+  emulator. Every gpui-kit upgrade would then wait for gpui-mobile to follow, or need a
+  fork.
+- **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
+  0.3.9. With the pin moved to 0.3.15, it fails only on a manual `IntoElement` impl that
+  newer GPUI covers with a blanket impl. Deleting those 7 lines makes it build, but it is
+  not vendored here. On desktop it needs GStreamer at run time. On mobile, gpui-mobile's
+  player overlays a native view. The stage and call UIs would still need work of their own.
 - **Fonts.** The default UI font on Linux had no bold face on the test machine, and text in
   scripts without an installed font (CJK here) renders as boxes; the webview falls back
   more gracefully.
 - **Native verification is still manual.** The headless tests do not cover a real OS IME,
   the file picker (xdg-desktop-portal on Linux), animated GIF playback, scrolling feel, native
-  Wayland, or the DM screens, which have been built but not yet exercised by hand.
+  Wayland, the DM screens or the image sizing, which have been built but not yet exercised
+  by hand.
 - **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the
   first build compiles the whole GPUI stack.
-- **Core dependency.** rustls 0.23.48 deprecates `rustls::crypto::ring::default_provider`,
-  which `proscenium-core` calls; the workspace will warn once its lockfile moves past
-  0.23.46.
+- **TLS provider.** rustls 0.23.48 deprecates its ring provider because ring has no
+  post-quantum key exchange. iroh, even at 1.6, still defaults to ring for QUIC and relays.
+  `proscenium-core` now installs iroh's provider (`iroh::tls::default_provider`) for
+  reqwest as well, so the whole node uses one provider. Post-quantum key exchange would mean
+  iroh's `tls-aws-lc-rs` feature, which brings aws-lc-sys's C build into the desktop and
+  Android builds.
 
 GPUI behaviours worth knowing when writing more of this:
 
@@ -112,5 +132,8 @@ GPUI behaviours worth knowing when writing more of this:
 - A capture-phase action handler swallows the action only with `cx.stop_propagation()`.
 - With edition 2024, a helper returning `impl IntoElement` captures the `&mut Context`
   borrow unless it is declared `+ use<>`.
+- `img` turns an auto width or height into the image's natural size, then applies `max_w`
+  and `max_h` to each side separately, without keeping the aspect ratio. To scale an image
+  down, give it an explicit fitted size (`util::fit`).
 - Simulating input on a GNOME desktop with XTest triggers the Remote Desktop consent
   prompt. Use the headless test platform instead.

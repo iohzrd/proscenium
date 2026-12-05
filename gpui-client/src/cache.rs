@@ -1,6 +1,6 @@
 use crate::node::Node;
-use crate::util::image_format;
-use gpui_kit::{Context, Image, SharedString};
+use crate::util::probe_image;
+use gpui_kit::{Context, Image, SharedString, Size};
 use proscenium_core::api;
 use proscenium_types::{Profile, short_id};
 use std::collections::{HashMap, HashSet};
@@ -9,7 +9,8 @@ use std::sync::Arc;
 /// The state of an image blob.
 pub enum Media {
     Loading,
-    Ready(Arc<Image>),
+    /// The image and its size in pixels as drawn.
+    Ready(Arc<Image>, Size<u32>),
     Failed(SharedString),
 }
 
@@ -45,7 +46,7 @@ impl Cache {
     pub fn avatar(&self, pubkey: &str) -> Option<Arc<Image>> {
         let ticket = self.profiles.get(pubkey)?.avatar_ticket.as_ref()?;
         match self.media.get(ticket)? {
-            Media::Ready(image) => Some(image.clone()),
+            Media::Ready(image, _) => Some(image.clone()),
             _ => None,
         }
     }
@@ -100,7 +101,7 @@ impl Cache {
     /// Store the profile of `pubkey` and start loading its avatar.
     pub fn insert_profile(&mut self, pubkey: String, profile: Profile, cx: &mut Context<Self>) {
         if let Some(ticket) = &profile.avatar_ticket {
-            self.load_image(ticket.clone(), None, None, cx);
+            self.load_image(ticket.clone(), None, cx);
         }
         self.requested_profiles.insert(pubkey.clone());
         self.profiles.insert(pubkey, profile);
@@ -116,16 +117,10 @@ impl Cache {
     /// Fetch and decode the image blob named by `ticket` unless it is loaded or loading.
     /// `max_size` is passed to `api::fetch_blob_bytes`: `None` for a download the user
     /// asked for.
-    pub fn load_image(
-        &mut self,
-        ticket: String,
-        mime_type: Option<String>,
-        max_size: Option<u64>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn load_image(&mut self, ticket: String, max_size: Option<u64>, cx: &mut Context<Self>) {
         if matches!(
             self.media.get(&ticket),
-            Some(Media::Loading | Media::Ready(_))
+            Some(Media::Loading | Media::Ready(..))
         ) {
             return;
         }
@@ -136,8 +131,10 @@ impl Cache {
         });
         cx.spawn(async move |this, cx| {
             let media = match fetch.await {
-                Ok(bytes) => match image_format(mime_type.as_deref(), &bytes) {
-                    Some(format) => Media::Ready(Arc::new(Image::from_bytes(format, bytes))),
+                Ok(bytes) => match probe_image(&bytes) {
+                    Some((format, size)) => {
+                        Media::Ready(Arc::new(Image::from_bytes(format, bytes)), size)
+                    }
                     None => Media::Failed("unsupported image format".into()),
                 },
                 Err(e) => Media::Failed(e.to_string().into()),

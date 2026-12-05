@@ -159,13 +159,13 @@ impl FeedView {
                 post.media
                     .iter()
                     .filter(|m| is_image(&m.mime_type) && m.size <= AUTO_FETCH_MAX_BYTES)
-                    .map(|m| (m.ticket.clone(), m.mime_type.clone())),
+                    .map(|m| m.ticket.clone()),
             );
         }
         self.cache.update(cx, |cache, cx| {
             cache.load_profiles(pubkeys, cx);
-            for (ticket, mime_type) in images {
-                cache.load_image(ticket, Some(mime_type), Some(AUTO_FETCH_MAX_BYTES), cx);
+            for ticket in images {
+                cache.load_image(ticket, Some(AUTO_FETCH_MAX_BYTES), cx);
             }
         });
     }

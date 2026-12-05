@@ -1,6 +1,6 @@
 use crate::cache::Cache;
 use crate::node::Node;
-use crate::post::{attachment_view, avatar, rich_text};
+use crate::post::{attachment_view, avatar, body};
 use crate::util::{AUTO_FETCH_MAX_BYTES, is_image, relative_time};
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -266,11 +266,11 @@ impl MessagesView {
             .iter()
             .flat_map(|m| &m.media)
             .filter(|m| is_image(&m.mime_type) && m.size <= AUTO_FETCH_MAX_BYTES)
-            .map(|m| (m.ticket.clone(), m.mime_type.clone()))
+            .map(|m| m.ticket.clone())
             .collect();
         self.cache.update(cx, |cache, cx| {
-            for (ticket, mime_type) in images {
-                cache.load_image(ticket, Some(mime_type), Some(AUTO_FETCH_MAX_BYTES), cx);
+            for ticket in images {
+                cache.load_image(ticket, Some(AUTO_FETCH_MAX_BYTES), cx);
             }
         });
     }
@@ -301,7 +301,11 @@ impl MessagesView {
             BubbleVariant::Secondary
         });
         if !message.content.is_empty() {
-            bubble = bubble.child(rich_text(&message.content, self.cache.read(cx), cx));
+            bubble = bubble.child(body(
+                SharedString::from(format!("dm-{}", message.id)),
+                &message.content,
+                self.cache.read(cx),
+            ));
         }
         for attachment in &message.media {
             bubble = bubble.child(attachment_view(attachment, &self.cache, cx));

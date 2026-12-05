@@ -1,7 +1,7 @@
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::{attachment_view, avatar};
-use crate::util::mention_query;
+use crate::util::{is_image, mention_query};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
     Enter, Escape, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
@@ -172,11 +172,11 @@ impl Composer {
                 let _ = this.update(cx, |this, cx| {
                     match added {
                         Ok(attachment) => {
-                            let (ticket, mime_type) =
-                                (attachment.ticket.clone(), attachment.mime_type.clone());
-                            this.cache.update(cx, |cache, cx| {
-                                cache.load_image(ticket, Some(mime_type), None, cx)
-                            });
+                            if is_image(&attachment.mime_type) {
+                                let ticket = attachment.ticket.clone();
+                                this.cache
+                                    .update(cx, |cache, cx| cache.load_image(ticket, None, cx));
+                            }
                             this.attachments.push(attachment);
                         }
                         Err(e) => this.error = Some(e.to_string().into()),
