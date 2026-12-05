@@ -14,6 +14,8 @@ mod node;
 mod post;
 mod post_list;
 mod profile;
+#[cfg(test)]
+mod test_node;
 mod util;
 
 use app::AppView;

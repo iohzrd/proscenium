@@ -7,7 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
     Context, Entity, FontWeight, IntoElement, ParentElement, PromptLevel, Render, SharedString,
-    Styled, Subscription, Window, div, prelude::*,
+    Styled, Subscription, TestSupportExt, Window, div, prelude::*,
 };
 use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::AppError;
@@ -318,6 +318,7 @@ impl Render for ProfileView {
                             .child(
                                 div()
                                     .id("profile-name")
+                                    .test_support()
                                     .text_lg()
                                     .font_weight(FontWeight::BOLD)
                                     .truncate()
@@ -357,5 +358,117 @@ impl Render for ProfileView {
                 .element(&self.cache, |this: &Self| &this.posts, cx)
         };
         v_flex().size_full().child(header).child(posts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_node::{TestNode, wait_until};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext, Bounds, Point, TestAppContext, WindowBounds, WindowOptions,
+        px, size,
+    };
+
+    fn open(pubkey: String, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ProfileView>) {
+        cx.update(|cx| {
+            let cache = cx.new(|_| Cache::new());
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(600.), px(800.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| {
+                cx.new(|cx| ProfileView::new(pubkey, cache, cx))
+            })
+            .expect("open test window")
+        })
+    }
+
+    fn settled(view: &ProfileView) -> bool {
+        !view.loading && !view.syncing
+    }
+
+    #[gpui_kit::test]
+    fn the_own_profile_pages_through_stored_posts(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let node = TestNode::start(cx);
+        node.run(|state| async move {
+            api::save_my_profile(
+                &state,
+                "Tess".into(),
+                "Testing things".into(),
+                None,
+                None,
+                "public".into(),
+            )
+            .await?;
+            for i in 0..PAGE_SIZE + 5 {
+                api::create_post(&state, format!("post {i}"), None, None, None, None, None).await?;
+            }
+            Ok(())
+        });
+        let (window, view) = open(node.pubkey(), cx);
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, cx| {
+                settled(view)
+                    && view.posts.len() == PAGE_SIZE
+                    && view.cache.read(cx).display_name(&view.pubkey) == "Tess"
+            })
+        });
+        view.update(cx, |view, cx| view.load_more(cx));
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| settled(view) && view.exhausted)
+        });
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.posts.len(), PAGE_SIZE + 5);
+            assert_eq!(
+                view.posts.last().map(|p| p.content.as_str()),
+                Some("post 0")
+            );
+            // The user's own posts are all stored; their device is not asked.
+            assert!(!view.synced);
+            assert_eq!(view.following, None);
+            let bio = view
+                .cache
+                .read(cx)
+                .profile(&view.pubkey)
+                .map(|p| p.bio.clone());
+            assert_eq!(bio.as_deref(), Some("Testing things"));
+        });
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .expect("render the profile");
+    }
+
+    #[gpui_kit::test]
+    fn an_unknown_users_profile_asks_their_device_once_and_cannot_follow(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let _node = TestNode::start(cx);
+        let other = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
+        let (_, view) = open(other.into(), cx);
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| {
+                settled(view) && view.exhausted && view.following.is_some()
+            })
+        });
+        view.read_with(cx, |view, _| {
+            assert!(view.posts.is_empty());
+            assert!(view.synced);
+            assert_eq!(view.following, Some(false));
+            assert_eq!(
+                view.notice.as_deref(),
+                Some("This user's device could not be reached.")
+            );
+        });
+        view.update(cx, |view, cx| view.follow(cx));
+        wait_until(cx, |cx| view.read_with(cx, |view, _| !view.toggling));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.following, Some(false));
+            let notice = view.notice.as_deref().unwrap_or_default();
+            assert!(notice.starts_with("Following failed"), "{notice}");
+        });
     }
 }

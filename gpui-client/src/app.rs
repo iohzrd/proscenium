@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement,
     ParentElement, Pixels, PromptLevel, Render, StatefulInteractiveElement, Styled, Subscription,
-    Task, WeakEntity, Window, div, px,
+    Task, TestSupportExt, WeakEntity, Window, div, px,
 };
 use proscenium_core::api;
 use proscenium_core::host::AppEvent;
@@ -275,6 +275,7 @@ impl Render for AppView {
                 .child(
                     div()
                         .id("own-profile")
+                        .test_support()
                         .flex_shrink_0()
                         .cursor_pointer()
                         .on_click(own_profile)
@@ -309,6 +310,7 @@ impl Render for AppView {
             .child(
                 h_flex()
                     .id("own-profile")
+                    .test_support()
                     .gap_2()
                     .items_center()
                     .cursor_pointer()
@@ -333,5 +335,85 @@ impl Render for AppView {
                 .child(div().flex_1().h_full().min_w_0().child(page)),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_node::{TestNode, wait_until};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AnyWindowHandle, Bounds, Point, SharedString, TestAppContext, WindowBounds, WindowOptions,
+        size,
+    };
+
+    fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<AppView>) {
+        cx.update(|cx| {
+            let (_, node_messages) = tokio::sync::mpsc::unbounded_channel();
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(1000.), px(800.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| AppView::new(node_messages, window, cx))
+            })
+            .expect("open test window")
+        })
+    }
+
+    /// Whether the next frame of `window` shows the element `id`.
+    fn shows(window: AnyWindowHandle, id: &str, cx: &mut TestAppContext) -> bool {
+        let id = SharedString::from(id.to_string());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .expect("app window")
+    }
+
+    fn click(window: AnyWindowHandle, id: &str, cx: &mut TestAppContext) {
+        let id = SharedString::from(id.to_string());
+        cx.update_window(window, |_, window, cx| window.click(id, cx))
+            .expect("app window");
+    }
+
+    #[gpui_kit::test]
+    fn authors_and_the_own_avatar_open_profiles_and_back_returns(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let node = TestNode::start(cx);
+        let post = node.run(|state| async move {
+            api::create_post(&state, "hello".into(), None, None, None, None, None).await
+        });
+        let (window, app) = open(cx);
+        let author = format!("author-{}", post.id);
+        wait_until(cx, |cx| shows(window, &author, cx));
+
+        click(window, &author, cx);
+        wait_until(cx, |cx| shows(window, "profile-name", cx));
+        app.read_with(cx, |app, cx| {
+            assert!(app.page == Page::Profile);
+            let shown = app
+                .profile
+                .as_ref()
+                .map(|p| p.read(cx).pubkey().to_string());
+            assert_eq!(shown, Some(node.pubkey()));
+        });
+        cx.update(go_back);
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| assert!(app.page == Page::Feed));
+
+        app.update(cx, |app, cx| {
+            app.page = Page::Messages;
+            cx.notify();
+        });
+        click(window, "own-profile", cx);
+        wait_until(cx, |cx| shows(window, "profile-name", cx));
+        cx.update(go_back);
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| assert!(app.page == Page::Messages));
     }
 }

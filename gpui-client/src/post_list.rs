@@ -50,6 +50,11 @@ impl PostList {
         self.posts.is_empty()
     }
 
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.posts.len()
+    }
+
     pub fn last(&self) -> Option<&Post> {
         self.posts.last()
     }

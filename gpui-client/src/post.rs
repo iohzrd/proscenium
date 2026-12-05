@@ -10,8 +10,8 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, div,
-    img, px, size,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, div, img, px,
+    size,
 };
 use proscenium_types::{MediaAttachment, Post, short_id};
 
@@ -24,10 +24,11 @@ pub fn avatar(cache: &Cache, pubkey: &str) -> Avatar {
 }
 
 /// The avatar and name of `pubkey`, which open their profile when clicked.
-pub fn author(id: impl Into<ElementId>, pubkey: &str, cache: &Cache) -> Stateful<Div> {
+pub fn author(id: impl Into<ElementId>, pubkey: &str, cache: &Cache) -> impl IntoElement {
     let target = pubkey.to_string();
     h_flex()
         .id(id)
+        .test_support()
         .gap_2()
         .items_center()
         .min_w_0()

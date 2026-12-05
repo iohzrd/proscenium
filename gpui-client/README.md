@@ -39,8 +39,10 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The composer and text tests run real GPUI windows on gpui-kit's headless test platform
-(`test-support`), with simulated keystrokes and mouse drags, so they need no display.
+The tests run real GPUI windows on gpui-kit's headless test platform (`test-support`),
+with simulated keystrokes, clicks and mouse drags, so they need no display. The profile
+and navigation tests also start a real node in a temporary directory (`test_node.rs`)
+and wait for its answers, about a second each.
 
 ## How it is built
 
@@ -151,8 +153,9 @@ Problems and gaps:
   the file picker (xdg-desktop-portal on Linux), animated GIF playback, scrolling feel or
   native Wayland. The DM screens, the narrow layouts and the image sizing have been
   exercised by touch on the Android emulator, not yet by hand on desktop. The profile page
-  has only been built and type-checked: its tests cover the shared post list, not the
-  page against a running node.
+  is tested headlessly against a real node (paging the own posts, an unreachable user,
+  following without a known device, clicking an author and the own avatar), but not yet
+  against a peer or by hand.
 - **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the
   first build compiles the whole GPUI stack.
 - **TLS provider.** rustls 0.23.48 deprecates its ring provider because ring has no
@@ -164,6 +167,12 @@ Problems and gaps:
 
 GPUI behaviours worth knowing when writing more of this:
 
+- The test executor is deterministic and does not wait for other threads. To test views
+  against the node, whose work finishes on its Tokio runtime, call
+  `executor().allow_parking()` and alternate `run_until_parked` with short sleeps until
+  the expected state appears (`test_node::wait_until`).
+- `gpui_kit::open_window` wraps the view in a `Root` and returns the view's entity beside
+  the window handle; the handle does not downcast to the view.
 - Events a view emits are delivered when the outermost update ends. In tests, run each
   user action in its own `update_window` (see `act` in `composer.rs`).
 - A capture-phase action handler swallows the action only with `cx.stop_propagation()`.
