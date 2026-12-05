@@ -43,6 +43,10 @@ impl Cache {
         }
     }
 
+    pub fn profile(&self, pubkey: &str) -> Option<&Profile> {
+        self.profiles.get(pubkey)
+    }
+
     pub fn avatar(&self, pubkey: &str) -> Option<Arc<Image>> {
         let ticket = self.profiles.get(pubkey)?.avatar_ticket.as_ref()?;
         match self.media.get(ticket)? {

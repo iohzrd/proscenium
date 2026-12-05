@@ -3,7 +3,7 @@
 A desktop test client for the Proscenium node, built on [GPUI](https://www.gpui.rs) through
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
 to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
-home feed, the post composer and direct messages, and nothing else.
+home feed, the post composer, direct messages and profiles, and nothing else.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
 GPUI dependency tree does not reach the Tauri app.
@@ -50,13 +50,16 @@ The composer and text tests run real GPUI windows on gpui-kit's headless test pl
   confirmations and restart requests over a channel that the window's task drains.
 - `app.rs`: navigation (a sidebar, or a top bar in a window narrower than 600 px), the
   node event loop, confirmations (`Window::prompt`) and restart (`App::restart`). The root
-  view is padded by `Window::insets()`, which is zero on desktop. `main.rs` starts in gpui-component's dark theme and blocks in
+  view is padded by `Window::insets()`, which is zero on desktop. Views anywhere in the
+  window open a profile through `app::open_profile`, which reaches the app view through a
+  GPUI `Global`. `main.rs` starts in gpui-component's dark theme and blocks in
   `on_app_quit` until the node has shut down, because GPUI gives quit handlers only 200 ms.
-- `feed.rs` / `post.rs`: a variable-height virtual list (`ListState`), newest first, that
-  loads the next page as the end comes into view and inserts new posts at the top with
-  `splice`. Post and message text is a selectable gpui-component `TextView`, fed Markdown
+- `post_list.rs` / `feed.rs` / `post.rs`: a variable-height virtual list (`ListState`),
+  newest first, that asks for the next page as the end comes into view and inserts new
+  posts at the top with `splice`; the feed and the profile page share it. Clicking an
+  author opens their profile. Post and message text is a selectable gpui-component `TextView`, fed Markdown
   that `util::body_markdown` escapes so that the text renders literally; mentions become
-  `@Name` links and web addresses become links that open in the browser. Images are
+  `@Name` links to the profile and web addresses become links that open in the browser. Images are
   `gpui::Image`s from blob bytes, sized from their headers (`util::probe_image`).
 - `composer.rs`: a `Textarea` that submits on Enter (Shift+Enter adds a line), with a
   mention list drawn with `deferred`. Capture-phase action handlers give the arrow keys,
@@ -64,6 +67,9 @@ The composer and text tests run real GPUI windows on gpui-kit's headless test pl
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
   following, prepending older pages) with `Bubble`s; below 900 px, one of the two with a
   Back button. A Send button sits beside the input.
+- `profile.rs`: a user's avatar, name and bio, follow and unfollow (confirmed with
+  `Window::prompt`), and their stored posts; once storage runs out, the user's device is
+  asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
 - `cache.rs`: profiles and images, with their sizes, shared by all views.
 
 ## Findings
@@ -93,7 +99,7 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 2,400 lines of Rust, tests included.
+- **Size of the code.** The client is about 3,400 lines of Rust, tests included.
 
 Problems and gaps:
 
@@ -144,7 +150,9 @@ Problems and gaps:
 - **Native verification is still manual.** The headless tests do not cover a real OS IME,
   the file picker (xdg-desktop-portal on Linux), animated GIF playback, scrolling feel or
   native Wayland. The DM screens, the narrow layouts and the image sizing have been
-  exercised by touch on the Android emulator, not yet by hand on desktop.
+  exercised by touch on the Android emulator, not yet by hand on desktop. The profile page
+  has only been built and type-checked: its tests cover the shared post list, not the
+  page against a running node.
 - **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the
   first build compiles the whole GPUI stack.
 - **TLS provider.** rustls 0.23.48 deprecates its ring provider because ring has no

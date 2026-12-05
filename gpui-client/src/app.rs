@@ -3,11 +3,13 @@ use crate::feed::FeedView;
 use crate::messages::MessagesView;
 use crate::node::{Node, UiMessage};
 use crate::post::avatar;
+use crate::profile::ProfileView;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Pixels, PromptLevel,
-    Render, Styled, Subscription, Task, Window, div, px,
+    App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement,
+    ParentElement, Pixels, PromptLevel, Render, StatefulInteractiveElement, Styled, Subscription,
+    Task, WeakEntity, Window, div, px,
 };
 use proscenium_core::api;
 use proscenium_core::host::AppEvent;
@@ -22,15 +24,42 @@ const NARROW_WIDTH: Pixels = px(600.);
 enum Page {
     Feed,
     Messages,
+    Profile,
+}
+
+/// The app view, for navigation started outside it, such as by a link in post text.
+struct Navigator(WeakEntity<AppView>);
+
+impl Global for Navigator {}
+
+/// Show the profile of `pubkey`.
+pub fn open_profile(pubkey: String, cx: &mut App) {
+    navigate(cx, move |app, cx| app.show_profile(pubkey, cx));
+}
+
+/// Return from a profile to the page it was opened from.
+pub fn go_back(cx: &mut App) {
+    navigate(cx, AppView::back);
+}
+
+fn navigate(cx: &mut App, go: impl FnOnce(&mut AppView, &mut Context<AppView>) + 'static) {
+    let Some(app) = cx.try_global::<Navigator>().and_then(|n| n.0.upgrade()) else {
+        return;
+    };
+    // The caller may be running inside an update of a view that the app view contains.
+    cx.defer(move |cx| app.update(cx, go));
 }
 
 /// The window: navigation on the left, the selected page on the right. Owns the loop that
 /// applies the node's events and answers its confirmation requests.
 pub struct AppView {
     page: Page,
+    /// The page a profile was opened from.
+    previous: Page,
     cache: Entity<Cache>,
     feed: Entity<FeedView>,
     messages: Entity<MessagesView>,
+    profile: Option<Entity<ProfileView>>,
     _events: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -56,16 +85,41 @@ impl AppView {
                 }
             }
         });
+        let navigator = Navigator(cx.weak_entity());
+        cx.set_global(navigator);
         let this = Self {
             page: Page::Feed,
+            previous: Page::Feed,
             _subscriptions: vec![cx.observe(&cache, |_, _, cx| cx.notify())],
             cache,
             feed,
             messages,
+            profile: None,
             _events: events,
         };
         this.load_mention_users(cx);
         this
+    }
+
+    fn show_profile(&mut self, pubkey: String, cx: &mut Context<Self>) {
+        if self
+            .profile
+            .as_ref()
+            .is_none_or(|profile| profile.read(cx).pubkey() != pubkey)
+        {
+            let cache = self.cache.clone();
+            self.profile = Some(cx.new(|cx| ProfileView::new(pubkey, cache, cx)));
+        }
+        if self.page != Page::Profile {
+            self.previous = self.page;
+            self.page = Page::Profile;
+        }
+        cx.notify();
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.page = self.previous;
+        cx.notify();
     }
 
     /// Offer the user's follows and followers, sorted by pubkey, for mentions in the
@@ -124,6 +178,9 @@ impl AppView {
         match event {
             AppEvent::FeedUpdated | AppEvent::MentionedInPost(_) => {
                 self.feed.update(cx, |feed, cx| feed.refresh(cx));
+                if let Some(profile) = &self.profile {
+                    profile.update(cx, |profile, cx| profile.refresh(cx));
+                }
             }
             AppEvent::ProfileUpdated(pubkey) => {
                 self.cache
@@ -180,9 +237,14 @@ impl Render for AppView {
         let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
         let theme = cx.theme();
         let cache = self.cache.read(cx);
-        let page = match self.page {
-            Page::Feed => self.feed.clone().into_any_element(),
-            Page::Messages => self.messages.clone().into_any_element(),
+        let page = match (self.page, &self.profile) {
+            (Page::Messages, _) => self.messages.clone().into_any_element(),
+            (Page::Profile, Some(profile)) => profile.clone().into_any_element(),
+            _ => self.feed.clone().into_any_element(),
+        };
+        let own_profile = {
+            let own = own.clone();
+            cx.listener(move |this, _, _, cx| this.show_profile(own.clone(), cx))
         };
         let title = div()
             .text_lg()
@@ -210,7 +272,14 @@ impl Render for AppView {
                 .text_color(theme.sidebar_foreground)
                 .border_b_1()
                 .border_color(theme.sidebar_border)
-                .child(avatar(cache, &own).small().flex_shrink_0())
+                .child(
+                    div()
+                        .id("own-profile")
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .on_click(own_profile)
+                        .child(avatar(cache, &own).small()),
+                )
                 .child(title.flex_1().min_w_0().truncate())
                 .child(feed_button)
                 .child(messages_button);
@@ -239,8 +308,11 @@ impl Render for AppView {
             .child(div().flex_1())
             .child(
                 h_flex()
+                    .id("own-profile")
                     .gap_2()
                     .items_center()
+                    .cursor_pointer()
+                    .on_click(own_profile)
                     .child(avatar(cache, &own).small())
                     .child(
                         v_flex()

@@ -1,6 +1,6 @@
 use crate::cache::Cache;
 use crate::node::Node;
-use crate::post::{attachment_view, avatar, body};
+use crate::post::{attachment_view, author, avatar, body};
 use crate::util::{AUTO_FETCH_MAX_BYTES, is_image, relative_time};
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -470,14 +470,7 @@ impl MessagesView {
                                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                         )
                     })
-                    .child(avatar(cache, peer).small().flex_shrink_0())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(cache.display_name(peer)),
-                    )
+                    .child(author("dm-peer", peer, cache))
                     .child(
                         div()
                             .min_w_0()

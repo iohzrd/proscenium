@@ -12,6 +12,8 @@ mod feed;
 mod messages;
 mod node;
 mod post;
+mod post_list;
+mod profile;
 mod util;
 
 use app::AppView;

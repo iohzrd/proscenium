@@ -1,12 +1,17 @@
+use crate::app::open_profile;
 use crate::cache::{Cache, Media};
-use crate::util::{AUTO_FETCH_MAX_BYTES, body_markdown, fit, format_size, is_image, relative_time};
+use crate::util::{
+    AUTO_FETCH_MAX_BYTES, body_markdown, fit, format_size, is_image, mention_link_pubkey,
+    relative_time,
+};
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled, TestSupportExt, div, img, px, size,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, div,
+    img, px, size,
 };
 use proscenium_types::{MediaAttachment, Post, short_id};
 
@@ -18,14 +23,36 @@ pub fn avatar(cache: &Cache, pubkey: &str) -> Avatar {
     }
 }
 
+/// The avatar and name of `pubkey`, which open their profile when clicked.
+pub fn author(id: impl Into<ElementId>, pubkey: &str, cache: &Cache) -> Stateful<Div> {
+    let target = pubkey.to_string();
+    h_flex()
+        .id(id)
+        .gap_2()
+        .items_center()
+        .min_w_0()
+        .cursor_pointer()
+        .on_click(move |_, _, cx| open_profile(target.clone(), cx))
+        .child(avatar(cache, pubkey).small().flex_shrink_0())
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(cache.display_name(pubkey)),
+        )
+}
+
 /// Selectable post or message text, keyed by `id`. Mentions show the mentioned user's
-/// name as a link; web links open in the browser.
+/// name as a link to their profile; web links open in the browser.
 pub fn body(id: impl Into<ElementId>, text: &str, cache: &Cache) -> TextView {
     let markdown = body_markdown(text, |pubkey| cache.display_name(pubkey).to_string());
     TextView::markdown(id, markdown)
         .selectable(true)
         .on_link_click(|url, _, _, cx| {
-            if url.starts_with("https://") || url.starts_with("http://") {
+            if let Some(pubkey) = mention_link_pubkey(url) {
+                open_profile(pubkey.to_string(), cx);
+            } else if url.starts_with("https://") || url.starts_with("http://") {
                 cx.open_url(url);
             }
         })
@@ -39,14 +66,11 @@ pub fn post_card(post: &Post, cache: &Entity<Cache>, cx: &App) -> Div {
     let header = h_flex()
         .gap_2()
         .items_center()
-        .child(avatar(data, &post.author).small().flex_shrink_0())
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(data.display_name(&post.author)),
-        )
+        .child(author(
+            SharedString::from(format!("author-{}", post.id)),
+            &post.author,
+            data,
+        ))
         .child(
             div()
                 .min_w_0()

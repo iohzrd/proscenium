@@ -130,6 +130,11 @@ pub fn mentions(text: &str) -> Vec<Mention<'_>> {
 /// The URL scheme of mention links in `body_markdown`: `mention:<pubkey>`.
 const MENTION_SCHEME: &str = "mention:";
 
+/// The pubkey a mention link of `body_markdown` points to; `None` for any other URL.
+pub fn mention_link_pubkey(url: &str) -> Option<&str> {
+    url.strip_prefix(MENTION_SCHEME)
+}
+
 /// CommonMark (0.31.2) that renders the post or message `text` literally:
 /// - ASCII punctuation is backslash-escaped, so it has no Markdown meaning (§2.4);
 /// - a line break inside a paragraph is a backslash hard break (§6.7) and an empty line
@@ -261,6 +266,12 @@ mod tests {
                  [@Al\\_ice](mention:{PK})\\!"
             )
         );
+    }
+
+    #[test]
+    fn mention_links_name_the_pubkey() {
+        assert_eq!(mention_link_pubkey(&format!("mention:{PK}")), Some(PK));
+        assert_eq!(mention_link_pubkey("https://example.com"), None);
     }
 
     #[test]
