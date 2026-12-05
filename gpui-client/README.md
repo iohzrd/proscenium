@@ -72,7 +72,9 @@ other over loopback, with each endpoint told the other's address, so no network 
   Back button. A Send button sits beside the input. As in the Svelte view, an open
   conversation is marked read, and the peer sent a read receipt, only while the Messages
   page is shown in the active window (`Window::is_window_active`, kept current with
-  `observe_window_activation`). Typing indicators are neither sent nor shown yet.
+  `observe_window_activation`). Typing sends the peer a typing signal at most every 3
+  seconds; the peer's signal shows "is typing..." for 4 seconds, or until their message
+  arrives.
 - `profile.rs`: a user's avatar, name and bio, follow and unfollow (confirmed with
   `Window::prompt`), and their stored posts; once storage runs out, the user's device is
   asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
@@ -161,7 +163,8 @@ Problems and gaps:
   following without a known device, clicking an author and the own avatar), but not yet
   against a peer or by hand. Direct messages are tested headlessly between two real nodes:
   a message typed and sent with Enter is delivered, the peer's read receipt, reply and
-  later message arrive, and a read receipt goes back only while the window is active.
+  later message arrive, a read receipt goes back only while the window is active, and
+  typing signals travel both ways (the display timeout runs on the test clock).
 - **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the
   first build compiles the whole GPUI stack.
 - **TLS provider.** rustls 0.23.48 deprecates its ring provider because ring has no

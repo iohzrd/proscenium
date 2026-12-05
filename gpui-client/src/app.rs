@@ -208,6 +208,10 @@ impl AppView {
                 self.messages
                     .update(cx, |messages, cx| messages.on_delivered(&message_id, cx));
             }
+            AppEvent::TypingIndicator { peer } => {
+                self.messages
+                    .update(cx, |messages, cx| messages.on_typing(&peer, cx));
+            }
             AppEvent::DmRead { message_id } => {
                 self.messages
                     .update(cx, |messages, cx| messages.on_read(&message_id, cx));

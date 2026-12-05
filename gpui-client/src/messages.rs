@@ -12,16 +12,23 @@ use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, TestSupportExt, Window, div, prelude::*, px,
+    Subscription, Task, TestSupportExt, Window, div, prelude::*, px,
 };
 use proscenium_core::api;
 use proscenium_types::{ConversationMeta, StoredMessage, is_valid_pubkey, short_id};
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 const PAGE_SIZE: usize = 50;
 
 /// Bound on remembered delivery notices whose message is not in the list yet.
 const MAX_DELIVERED_EARLY: usize = 200;
+
+/// The shortest time between two typing signals to the peer, as in the Svelte view.
+const TYPING_SIGNAL_INTERVAL: Duration = Duration::from_secs(3);
+
+/// How long the peer is shown typing after their last typing signal.
+const TYPING_DISPLAY: Duration = Duration::from_secs(4);
 
 /// Below this window width Messages shows the conversation list or a thread, not both.
 const TWO_PANES_MIN_WIDTH: Pixels = px(900.);
@@ -49,6 +56,9 @@ pub struct MessagesView {
     window_active: bool,
     /// Whether the open conversation was marked read since it was opened.
     marked_read: bool,
+    last_typing_sent: Option<Instant>,
+    /// Set while the peer is shown typing; ends the display when it completes.
+    peer_typing: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -69,11 +79,15 @@ impl MessagesView {
                 this.window_active = window.is_window_active();
                 this.report_read(cx);
             }),
-            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { shift: false, .. } = event {
-                    this.send(window, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                    InputEvent::Change => this.send_typing(cx),
+                    _ => {}
+                },
+            ),
             cx.subscribe_in(
                 &peer_input,
                 window,
@@ -107,6 +121,8 @@ impl MessagesView {
             shown: false,
             window_active: window.is_window_active(),
             marked_read: false,
+            last_typing_sent: None,
+            peer_typing: None,
             _subscriptions: subscriptions,
         };
         this.reload_conversations(cx);
@@ -135,6 +151,7 @@ impl MessagesView {
     fn close(&mut self, cx: &mut Context<Self>) {
         self.active = None;
         self.messages.clear();
+        self.peer_typing = None;
         self.error = None;
         cx.notify();
     }
@@ -146,6 +163,8 @@ impl MessagesView {
         self.older_exhausted = true;
         self.loading_older = false;
         self.marked_read = false;
+        self.last_typing_sent = None;
+        self.peer_typing = None;
         self.error = None;
         self.scroller
             .update(cx, |scroller, cx| scroller.reset(0, cx));
@@ -266,11 +285,53 @@ impl MessagesView {
 
     pub fn on_received(&mut self, from: String, message: StoredMessage, cx: &mut Context<Self>) {
         if self.active.as_deref() == Some(from.as_str()) {
+            self.peer_typing = None;
             self.push(message, cx);
             self.report_read(cx);
         }
         self.reload_conversations(cx);
         cx.notify();
+    }
+
+    /// Show the peer of the open conversation typing for a few seconds.
+    pub fn on_typing(&mut self, peer: &str, cx: &mut Context<Self>) {
+        if self.active.as_deref() != Some(peer) {
+            return;
+        }
+        let timer = cx.background_executor().timer(TYPING_DISPLAY);
+        self.peer_typing = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.peer_typing = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Tell the peer that the user is typing, at most once per `TYPING_SIGNAL_INTERVAL`.
+    fn send_typing(&mut self, cx: &mut Context<Self>) {
+        let Some(peer) = self.active.clone() else {
+            return;
+        };
+        // Clearing the input after sending is not typing.
+        if self.input.read(cx).value().is_empty()
+            || self
+                .last_typing_sent
+                .is_some_and(|sent| sent.elapsed() < TYPING_SIGNAL_INTERVAL)
+        {
+            return;
+        }
+        self.last_typing_sent = Some(Instant::now());
+        let signal = Node::global(cx).call(move |state| async move {
+            api::send_dm_signal(&state, peer, "typing".into(), None).await
+        });
+        cx.background_spawn(async move {
+            if let Err(e) = signal.await {
+                log::debug!("sending a typing signal: {e}");
+            }
+        })
+        .detach();
     }
 
     /// Whether the app shows the Messages page.
@@ -541,6 +602,18 @@ impl MessagesView {
                     ),
             )
             .child(thread)
+            .when(self.peer_typing.is_some(), |this| {
+                this.child(
+                    div()
+                        .id("dm-typing")
+                        .test_support()
+                        .px_3()
+                        .text_sm()
+                        .italic()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{} is typing...", cache.display_name(peer))),
+                )
+            })
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().px_3().text_sm().text_color(theme.danger).child(error))
             })
@@ -632,12 +705,14 @@ mod tests {
     use super::*;
     use crate::app::tests::{open, shows};
     use crate::cache::Media;
+    use crate::node::UiMessage;
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         AnyWindowHandle, Bounds, ElementId, Image, ImageFormat, Point, TestAppContext,
         VisualTestContext, WindowBounds, WindowOptions, size,
     };
+    use proscenium_core::host::AppEvent;
     use proscenium_types::MediaAttachment;
     use std::sync::Arc;
 
@@ -772,24 +847,33 @@ mod tests {
         messages.iter().any(|m| m.content == content && m.read)
     }
 
-    #[gpui_kit::test]
-    fn messages_reach_a_peer_and_replies_and_read_receipts_come_back(cx: &mut TestAppContext) {
+    /// The user "Tess" (the app's node) and "Bea", who follow each other, and the app's
+    /// active window with the conversation with Bea open and the input focused.
+    fn conversation(
+        cx: &mut TestAppContext,
+    ) -> (TestNode, TestNode, AnyWindowHandle, Entity<MessagesView>) {
         cx.update(gpui_kit::init);
         let mut node = TestNode::start(cx);
         let peer = TestNode::start_peer();
         node.set_profile("Tess");
         peer.set_profile("Bea");
         node.befriend(&peer);
-        let (tess, bea) = (node.pubkey(), peer.pubkey());
         let (window, app) = open(cx, node.take_events());
         // The test platform leaves a new window inactive until something activates it.
         act(cx, window, |window, _| window.activate_window());
         let view = app.update(cx, |app, cx| app.show_messages(cx));
-        view.update(cx, |view, cx| view.open(bea.clone(), cx));
+        let bea = peer.pubkey();
+        view.update(cx, |view, cx| view.open(bea, cx));
         wait_until(cx, |cx| shows(window, "dm-peer", cx));
-
         let input: ElementId = ("input", view.read_with(cx, |v, _| v.input.entity_id())).into();
         act(cx, window, |window, cx| window.click(input, cx));
+        (node, peer, window, view)
+    }
+
+    #[gpui_kit::test]
+    fn messages_reach_a_peer_and_replies_and_read_receipts_come_back(cx: &mut TestAppContext) {
+        let (node, peer, window, view) = conversation(cx);
+        let tess = node.pubkey();
         act(cx, window, |window, cx| window.input("Hello Bea", cx));
         act(cx, window, |window, cx| window.press("enter", cx));
         wait_until(cx, |cx| {
@@ -825,5 +909,38 @@ mod tests {
         act(cx, window, |window, _| window.activate_window());
         wait_until(cx, |_| read_by_recipient(&peer, &tess, "Still there?"));
         assert_eq!(thread(&view, cx)[2], ("Still there?".into(), true));
+    }
+
+    #[gpui_kit::test]
+    fn typing_is_signalled_and_shown_until_it_stops_or_a_message_arrives(cx: &mut TestAppContext) {
+        let (node, mut peer, window, view) = conversation(cx);
+        let tess = node.pubkey();
+        let mut peer_events = peer.take_events();
+        act(cx, window, |window, cx| window.input("Hel", cx));
+        wait_until(cx, |_| {
+            std::iter::from_fn(|| peer_events.try_recv().ok()).any(|message| {
+                matches!(message, UiMessage::Event(AppEvent::TypingIndicator { peer }) if peer == tess)
+            })
+        });
+
+        let typing = |peer: &TestNode| {
+            let to = tess.clone();
+            peer.run(move |state| async move {
+                api::send_dm_signal(&state, to, "typing".into(), None).await
+            });
+        };
+        typing(&peer);
+        wait_until(cx, |cx| shows(window, "dm-typing", cx));
+        cx.executor().advance_clock(TYPING_DISPLAY);
+        assert!(!shows(window, "dm-typing", cx));
+
+        typing(&peer);
+        wait_until(cx, |cx| shows(window, "dm-typing", cx));
+        let to = tess.clone();
+        peer.run(
+            move |state| async move { api::send_dm(&state, to, "Done".into(), None, None).await },
+        );
+        wait_until(cx, |cx| thread(&view, cx).len() == 1);
+        assert!(!shows(window, "dm-typing", cx));
     }
 }
