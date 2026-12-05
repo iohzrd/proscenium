@@ -1,6 +1,7 @@
 use proscenium_core::AppState;
 use proscenium_core::api;
 use proscenium_core::error::{AppError, CmdResult};
+use proscenium_types::MediaAttachment;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -58,13 +59,12 @@ pub fn record_dropped_paths(window: &tauri::Window, event: &tauri::WindowEvent) 
 ///
 /// `path` must equal a path delivered by a native drag-and-drop event (see
 /// `DroppedPaths`); any other path is rejected without touching the file system.
-/// Returns `{ hash, ticket, filename, size, mime_type }`.
 #[tauri::command]
 pub async fn add_blob_from_path(
     state: State<'_, Arc<AppState>>,
     dropped: State<'_, DroppedPaths>,
     path: String,
-) -> CmdResult<serde_json::Value> {
+) -> CmdResult<MediaAttachment> {
     let file_path = Path::new(&path);
     if !dropped.contains(file_path) {
         return Err("path was not delivered by a drag-and-drop event".into());

@@ -1,0 +1,229 @@
+use crate::cache::Cache;
+use crate::feed::FeedView;
+use crate::messages::MessagesView;
+use crate::node::{Node, UiMessage};
+use crate::post::avatar;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::{
+    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, PromptLevel, Render,
+    Styled, Subscription, Task, Window, div, px,
+};
+use proscenium_core::api;
+use proscenium_core::host::AppEvent;
+use proscenium_types::short_id;
+use std::collections::BTreeSet;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Feed,
+    Messages,
+}
+
+/// The window: navigation on the left, the selected page on the right. Owns the loop that
+/// applies the node's events and answers its confirmation requests.
+pub struct AppView {
+    page: Page,
+    cache: Entity<Cache>,
+    feed: Entity<FeedView>,
+    messages: Entity<MessagesView>,
+    _events: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AppView {
+    pub fn new(
+        mut node_messages: UnboundedReceiver<UiMessage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let cache = cx.new(|_| Cache::new());
+        let own = Node::global(cx).pubkey().to_string();
+        cache.update(cx, |cache, cx| cache.load_profiles([own], cx));
+        let feed = cx.new(|cx| FeedView::new(cache.clone(), window, cx));
+        let messages = cx.new(|cx| MessagesView::new(cache.clone(), window, cx));
+        let events = cx.spawn_in(window, async move |this, cx| {
+            while let Some(message) = node_messages.recv().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.handle(message, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let this = Self {
+            page: Page::Feed,
+            _subscriptions: vec![cx.observe(&cache, |_, _, cx| cx.notify())],
+            cache,
+            feed,
+            messages,
+            _events: events,
+        };
+        this.load_mention_users(cx);
+        this
+    }
+
+    /// Offer the user's follows and followers, sorted by pubkey, for mentions in the
+    /// composer.
+    fn load_mention_users(&self, cx: &mut Context<Self>) {
+        let node = Node::global(cx);
+        let own = node.pubkey().to_string();
+        let lookup = node.call(|state| async move {
+            let follows = api::get_follows(&state).await?;
+            let followers = api::get_followers(&state).await?;
+            Ok(follows
+                .into_iter()
+                .chain(followers)
+                .map(|entry| entry.pubkey)
+                .collect::<BTreeSet<_>>())
+        });
+        let composer = self.feed.read(cx).composer().clone();
+        let cache = self.cache.clone();
+        cx.spawn(async move |_, cx| {
+            let users: Vec<String> = match lookup.await {
+                Ok(users) => users.into_iter().filter(|pubkey| *pubkey != own).collect(),
+                Err(e) => {
+                    log::warn!("loading mention candidates: {e}");
+                    return;
+                }
+            };
+            cx.update(|cx| {
+                cache.update(cx, |cache, cx| cache.load_profiles(users.clone(), cx));
+                composer.update(cx, |composer, cx| composer.set_users(users, cx));
+            });
+        })
+        .detach();
+    }
+
+    fn handle(&mut self, message: UiMessage, window: &mut Window, cx: &mut Context<Self>) {
+        match message {
+            UiMessage::Event(event) => self.apply(event, cx),
+            UiMessage::Confirm(request, reply) => {
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    &request.title,
+                    Some(&request.message),
+                    &[request.confirm_label.as_str(), "Cancel"],
+                    cx,
+                );
+                cx.background_spawn(async move {
+                    let _ = reply.send(answer.await == Ok(0));
+                })
+                .detach();
+            }
+            UiMessage::Restart => cx.restart(),
+        }
+    }
+
+    fn apply(&mut self, event: AppEvent, cx: &mut Context<Self>) {
+        match event {
+            AppEvent::FeedUpdated | AppEvent::MentionedInPost(_) => {
+                self.feed.update(cx, |feed, cx| feed.refresh(cx));
+            }
+            AppEvent::ProfileUpdated(pubkey) => {
+                self.cache
+                    .update(cx, |cache, cx| cache.reload_profile(pubkey, cx));
+            }
+            AppEvent::DmReceived { from, message, .. } => {
+                self.messages
+                    .update(cx, |messages, cx| messages.on_received(from, message, cx));
+            }
+            AppEvent::DmDelivered { message_id } => {
+                self.messages
+                    .update(cx, |messages, cx| messages.on_delivered(&message_id, cx));
+            }
+            AppEvent::DmRead { message_id } => {
+                self.messages
+                    .update(cx, |messages, cx| messages.on_read(&message_id, cx));
+            }
+            AppEvent::FollowerChanged(_) | AppEvent::NewFollower(_) => {
+                self.load_mention_users(cx);
+            }
+            AppEvent::DmSynced { peer, .. } => {
+                self.messages
+                    .update(cx, |messages, cx| messages.on_synced(peer, cx));
+            }
+            other => log::debug!("unhandled node event {}", other.name()),
+        }
+    }
+
+    fn nav_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        page: Page,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let button =
+            Button::new(id)
+                .label(label)
+                .w_full()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = page;
+                    cx.notify();
+                }));
+        if self.page == page {
+            button.primary()
+        } else {
+            button.ghost()
+        }
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let own = Node::global(cx).pubkey().to_string();
+        let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
+        let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
+        let theme = cx.theme();
+        let cache = self.cache.read(cx);
+        let sidebar = v_flex()
+            .w(px(220.))
+            .h_full()
+            .gap_1()
+            .p_3()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                div()
+                    .pb_3()
+                    .text_lg()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Proscenium"),
+            )
+            .child(feed_button)
+            .child(messages_button)
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(avatar(cache, &own).small())
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(div().text_sm().truncate().child(cache.display_name(&own)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(short_id(&own).to_string()),
+                            ),
+                    ),
+            );
+        let page = match self.page {
+            Page::Feed => self.feed.clone().into_any_element(),
+            Page::Messages => self.messages.clone().into_any_element(),
+        };
+        h_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(sidebar)
+            .child(div().flex_1().h_full().min_w_0().child(page))
+    }
+}

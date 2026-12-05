@@ -7,7 +7,7 @@ use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::api::remote::{GetProgressItem, Remote};
 use iroh_blobs::get::request::{get_blob, get_verified_size};
 use iroh_blobs::{BlobFormat, Hash, HashAndFormat, store::fs::FsStore, ticket::BlobTicket};
-use proscenium_types::{MAX_BLOB_SIZE, MAX_BLOB_TICKET_LEN};
+use proscenium_types::{MAX_BLOB_SIZE, MAX_BLOB_TICKET_LEN, MediaAttachment};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -73,38 +73,25 @@ pub fn ticket_addr(endpoint: &Endpoint) -> EndpointAddr {
     }
 }
 
-/// Add `data` to the blob store. Returns `{ hash, ticket }`.
-async fn add_blob_data(
-    blob_store: &FsStore,
-    endpoint: &Endpoint,
-    data: Vec<u8>,
-) -> CmdResult<serde_json::Value> {
-    let size = data.len();
-    check_blob_size(size as u64)?;
-    let tag = blob_store.add_bytes(data).await?;
-    let ticket = BlobTicket::new(ticket_addr(endpoint), tag.hash, tag.format);
-    log::info!("[blob] added blob {} ({size} bytes)", tag.hash);
-    Ok(serde_json::json!({
-        "hash": tag.hash.to_string(),
-        "ticket": ticket.to_string(),
-    }))
-}
-
-/// Add `data` to the blob store. Returns `{ hash, ticket, filename, size, mime_type }`.
+/// Add `data` to the blob store as the attachment `filename` of type `mime_type`.
 async fn add_named_blob(
     state: &AppState,
     data: Vec<u8>,
     filename: &str,
     mime_type: &str,
-) -> CmdResult<serde_json::Value> {
-    let size = data.len();
-    let mut result = add_blob_data(&state.blob_store(), &state.endpoint(), data).await?;
-    if let Some(fields) = result.as_object_mut() {
-        fields.insert("filename".into(), filename.into());
-        fields.insert("size".into(), size.into());
-        fields.insert("mime_type".into(), mime_type.into());
-    }
-    Ok(result)
+) -> CmdResult<MediaAttachment> {
+    let size = data.len() as u64;
+    check_blob_size(size)?;
+    let tag = state.blob_store().add_bytes(data).await?;
+    let ticket = BlobTicket::new(ticket_addr(&state.endpoint()), tag.hash, tag.format);
+    log::info!("[blob] added blob {} ({size} bytes)", tag.hash);
+    Ok(MediaAttachment {
+        hash: tag.hash.to_string(),
+        ticket: ticket.to_string(),
+        mime_type: mime_type.to_string(),
+        filename: filename.to_string(),
+        size,
+    })
 }
 
 /// Read the blob from the local store. Returns `None` unless the store holds all of it.
@@ -201,12 +188,12 @@ async fn download_to_memory(conn: Connection, hash: Hash, size: u64) -> CmdResul
 /// Add a blob from the file at `file_path`, which the user chose. The caller makes sure
 /// the user chose it: content the node received must not name a file to publish.
 ///
-/// The file size is checked against `MAX_BLOB_SIZE` before the file is read.
-/// Returns `{ hash, ticket, filename, size, mime_type }`.
+/// The file size is checked against `MAX_BLOB_SIZE` before the file is read. The
+/// attachment is named after the file, with the MIME type its extension implies.
 pub async fn add_blob_from_file(
     state: &Arc<AppState>,
     file_path: &Path,
-) -> CmdResult<serde_json::Value> {
+) -> CmdResult<MediaAttachment> {
     let path = file_path.display();
     let read_error = |e: std::io::Error| AppError::Other(format!("failed to read {path}: {e}"));
 

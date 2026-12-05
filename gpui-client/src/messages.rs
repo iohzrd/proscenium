@@ -1,0 +1,478 @@
+use crate::cache::Cache;
+use crate::node::Node;
+use crate::post::{attachment_view, avatar, rich_text};
+use crate::util::{AUTO_FETCH_MAX_BYTES, is_image, relative_time};
+use gpui_kit::component::bubble::{Bubble, BubbleVariant};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::message::MessageAlignment;
+use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::*, px,
+};
+use proscenium_core::api;
+use proscenium_types::{ConversationMeta, StoredMessage, is_valid_pubkey, short_id};
+
+const PAGE_SIZE: usize = 50;
+
+/// Direct messages: the conversation list beside the open conversation.
+pub struct MessagesView {
+    cache: Entity<Cache>,
+    conversations: Vec<ConversationMeta>,
+    conversations_scroll: ScrollHandle,
+    /// The pubkey of the peer whose conversation is open.
+    active: Option<String>,
+    /// The open conversation, oldest first.
+    messages: Vec<StoredMessage>,
+    scroller: Entity<MessageScrollerState>,
+    input: Entity<TextareaState>,
+    peer_input: Entity<InputState>,
+    loading_older: bool,
+    older_exhausted: bool,
+    error: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MessagesView {
+    pub fn new(cache: Entity<Cache>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder("Message")
+        });
+        let peer_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Open a chat: pubkey"));
+        let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let subscriptions = vec![
+            cx.observe(&cache, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { shift: false, .. } = event {
+                    this.send(window, cx);
+                }
+            }),
+            cx.subscribe_in(
+                &peer_input,
+                window,
+                |this, input, event: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        let pubkey = input.read(cx).value().trim().to_lowercase();
+                        if is_valid_pubkey(&pubkey) && pubkey != Node::global(cx).pubkey() {
+                            input.update(cx, |input, cx| input.clean(window, cx));
+                            this.open(pubkey, cx);
+                        } else {
+                            this.error = Some("Enter another user's 64-digit hex pubkey.".into());
+                            cx.notify();
+                        }
+                    }
+                },
+            ),
+        ];
+        let mut this = Self {
+            cache,
+            conversations: Vec::new(),
+            conversations_scroll: ScrollHandle::new(),
+            active: None,
+            messages: Vec::new(),
+            scroller,
+            input,
+            peer_input,
+            loading_older: false,
+            older_exhausted: true,
+            error: None,
+            _subscriptions: subscriptions,
+        };
+        this.reload_conversations(cx);
+        this
+    }
+
+    pub fn reload_conversations(&mut self, cx: &mut Context<Self>) {
+        let fetch =
+            Node::global(cx).call(|state| async move { api::get_conversations(&state).await });
+        cx.spawn(async move |this, cx| match fetch.await {
+            Ok(conversations) => {
+                let _ = this.update(cx, |this, cx| {
+                    let peers = conversations.iter().map(|c| c.peer_pubkey.clone());
+                    this.cache
+                        .update(cx, |cache, cx| cache.load_profiles(peers, cx));
+                    this.conversations = conversations;
+                    cx.notify();
+                });
+            }
+            Err(e) => log::warn!("loading conversations: {e}"),
+        })
+        .detach();
+    }
+
+    /// Open the conversation with `peer` at its newest messages.
+    pub fn open(&mut self, peer: String, cx: &mut Context<Self>) {
+        self.active = Some(peer.clone());
+        self.messages.clear();
+        self.older_exhausted = true;
+        self.loading_older = false;
+        self.error = None;
+        self.scroller
+            .update(cx, |scroller, cx| scroller.reset(0, cx));
+        self.cache
+            .update(cx, |cache, cx| cache.load_profiles([peer.clone()], cx));
+        let fetch = Node::global(cx).call(move |state| async move {
+            let messages =
+                api::get_dm_messages(&state, peer.clone(), Some(PAGE_SIZE), None, None).await?;
+            api::mark_dm_read(&state, peer).await?;
+            Ok(messages)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(messages) => {
+                        this.older_exhausted = messages.len() < PAGE_SIZE;
+                        this.load_images(&messages, cx);
+                        this.messages = messages;
+                        let count = this.messages.len();
+                        this.scroller
+                            .update(cx, |scroller, cx| scroller.reset(count, cx));
+                    }
+                    Err(e) => this.error = Some(e.to_string().into()),
+                }
+                this.reload_conversations(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn load_older(&mut self, cx: &mut Context<Self>) {
+        if self.loading_older || self.older_exhausted {
+            return;
+        }
+        let (Some(peer), Some(oldest)) = (self.active.clone(), self.messages.first()) else {
+            return;
+        };
+        self.loading_older = true;
+        let (before, before_id) = (oldest.timestamp, oldest.id.clone());
+        let fetch = Node::global(cx).call(move |state| async move {
+            api::get_dm_messages(&state, peer, Some(PAGE_SIZE), Some(before), Some(before_id)).await
+        });
+        let peer = self.active.clone();
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading_older = false;
+                if this.active != peer {
+                    return;
+                }
+                match result {
+                    Ok(older) => {
+                        this.older_exhausted = older.len() < PAGE_SIZE;
+                        this.load_images(&older, cx);
+                        let count = older.len();
+                        this.messages.splice(0..0, older);
+                        this.scroller
+                            .update(cx, |scroller, cx| scroller.prepend(count, cx));
+                    }
+                    Err(e) => log::warn!("loading older messages: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(peer) = self.active.clone() else {
+            return;
+        };
+        let content = self.input.read(cx).value().trim().to_string();
+        if content.is_empty() {
+            return;
+        }
+        self.input.update(cx, |input, cx| input.clean(window, cx));
+        let send = Node::global(cx).call(move |state| async move {
+            api::send_dm(&state, peer, content, None, None).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = send.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(message) => this.push(message, cx),
+                    Err(e) => this.error = Some(e.to_string().into()),
+                }
+                this.reload_conversations(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Append a message of the open conversation.
+    fn push(&mut self, message: StoredMessage, cx: &mut Context<Self>) {
+        if self.messages.iter().any(|m| m.id == message.id) {
+            return;
+        }
+        self.load_images(std::slice::from_ref(&message), cx);
+        self.messages.push(message);
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.append(1, cx);
+        });
+    }
+
+    pub fn on_received(&mut self, from: String, message: StoredMessage, cx: &mut Context<Self>) {
+        if self.active.as_deref() == Some(from.as_str()) {
+            self.push(message, cx);
+            let mark = Node::global(cx)
+                .call(move |state| async move { api::mark_dm_read(&state, from).await });
+            cx.background_spawn(async move {
+                if let Err(e) = mark.await {
+                    log::warn!("marking messages read: {e}");
+                }
+            })
+            .detach();
+        }
+        self.reload_conversations(cx);
+        cx.notify();
+    }
+
+    pub fn on_delivered(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        if let Some(message) = self.messages.iter_mut().find(|m| m.id == message_id) {
+            message.delivered = true;
+            cx.notify();
+        }
+    }
+
+    pub fn on_read(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        if let Some(message) = self.messages.iter_mut().find(|m| m.id == message_id) {
+            message.delivered = true;
+            message.read = true;
+            cx.notify();
+        }
+    }
+
+    /// Messages of a conversation arrived from another of the user's devices.
+    pub fn on_synced(&mut self, peer: String, cx: &mut Context<Self>) {
+        if self.active.as_deref() == Some(peer.as_str()) {
+            self.open(peer, cx);
+        } else {
+            self.reload_conversations(cx);
+        }
+    }
+
+    fn load_images(&self, messages: &[StoredMessage], cx: &mut Context<Self>) {
+        let images: Vec<_> = messages
+            .iter()
+            .flat_map(|m| &m.media)
+            .filter(|m| is_image(&m.mime_type) && m.size <= AUTO_FETCH_MAX_BYTES)
+            .map(|m| (m.ticket.clone(), m.mime_type.clone()))
+            .collect();
+        self.cache.update(cx, |cache, cx| {
+            for (ticket, mime_type) in images {
+                cache.load_image(ticket, Some(mime_type), Some(AUTO_FETCH_MAX_BYTES), cx);
+            }
+        });
+    }
+
+    fn render_message(&self, ix: usize, cx: &App) -> AnyElement {
+        let Some(message) = self.messages.get(ix) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let own = message.from_pubkey == Node::global(cx).pubkey();
+        let status = if !own {
+            String::new()
+        } else if message.read {
+            " - read".into()
+        } else if message.delivered {
+            " - delivered".into()
+        } else {
+            " - sending".into()
+        };
+        let alignment = if own {
+            MessageAlignment::End
+        } else {
+            MessageAlignment::Start
+        };
+        let mut bubble = Bubble::new().alignment(alignment).with_variant(if own {
+            BubbleVariant::Filled
+        } else {
+            BubbleVariant::Secondary
+        });
+        if !message.content.is_empty() {
+            bubble = bubble.child(rich_text(&message.content, self.cache.read(cx), cx));
+        }
+        for attachment in &message.media {
+            bubble = bubble.child(attachment_view(attachment, &self.cache, cx));
+        }
+        v_flex()
+            .w_full()
+            .px_4()
+            .py_1()
+            .when(own, |this| this.items_end())
+            .child(bubble)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{}{status}", relative_time(message.timestamp))),
+            )
+            .into_any_element()
+    }
+
+    fn render_conversations(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let cache = self.cache.read(cx);
+        let rows = self.conversations.iter().enumerate().map(|(ix, convo)| {
+            let peer = convo.peer_pubkey.clone();
+            let active = self.active.as_deref() == Some(peer.as_str());
+            h_flex()
+                .id(("conversation", ix))
+                .gap_2()
+                .px_3()
+                .py_2()
+                .items_center()
+                .cursor_pointer()
+                .when(active, |row| row.bg(theme.accent))
+                .hover(|row| row.bg(theme.accent))
+                .child(avatar(cache, &peer).small())
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .truncate()
+                                        .child(cache.display_name(&peer)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(relative_time(convo.last_message_at)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(convo.last_message_preview.clone()),
+                        ),
+                )
+                .when(convo.unread_count > 0, |row| {
+                    row.child(
+                        div()
+                            .px_2()
+                            .rounded_full()
+                            .bg(theme.primary)
+                            .text_color(theme.primary_foreground)
+                            .text_xs()
+                            .child(convo.unread_count.to_string()),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.open(peer.clone(), cx)))
+        });
+        v_flex()
+            .w(px(300.))
+            .h_full()
+            .border_r_1()
+            .border_color(theme.border)
+            .child(div().p_3().child(Input::new(&self.peer_input)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .id("conversations")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.conversations_scroll)
+                            .children(rows),
+                    )
+                    .vertical_scrollbar(&self.conversations_scroll),
+            )
+    }
+
+    fn render_thread(&self, peer: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let view = cx.entity();
+        let thread = MessageScroller::new("dm-thread", self.scroller.clone(), move |ix, _, cx| {
+            if ix == 0 {
+                // The oldest loaded message is on screen: load the page before it.
+                let view = view.downgrade();
+                cx.defer(move |cx| {
+                    let _ = view.update(cx, |this, cx| this.load_older(cx));
+                });
+            }
+            view.read(cx).render_message(ix, cx)
+        })
+        .flex_1()
+        .min_h_0();
+        let cache = self.cache.read(cx);
+        v_flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .p_3()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(avatar(cache, peer).small())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(cache.display_name(peer)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(short_id(peer).to_string()),
+                    ),
+            )
+            .child(thread)
+            .when_some(self.error.clone(), |this, error| {
+                this.child(div().px_3().text_sm().text_color(theme.danger).child(error))
+            })
+            .child(
+                div()
+                    .p_3()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(Textarea::new(&self.input)),
+            )
+    }
+}
+
+impl Render for MessagesView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let main = match self.active.clone() {
+            Some(peer) => self.render_thread(&peer, cx).into_any_element(),
+            None => div()
+                .flex_1()
+                .p_4()
+                .text_color(theme.muted_foreground)
+                .when_some(self.error.clone(), |this, error| {
+                    this.child(div().text_color(theme.danger).child(error))
+                })
+                .child("Choose a conversation, or open one by pubkey.")
+                .into_any_element(),
+        };
+        h_flex()
+            .size_full()
+            .child(self.render_conversations(cx))
+            .child(main)
+    }
+}
