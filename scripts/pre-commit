@@ -24,7 +24,8 @@ NON_VERSION=$(echo "$STAGED" | grep -vxF \
     -e "src-tauri/tauri.conf.json" \
     -e "Cargo.toml" \
     -e "Cargo.lock" \
-    -e "server/Cargo.lock" || true)
+    -e "server/Cargo.lock" \
+    -e "gpui-client/Cargo.lock" || true)
 
 if [ -z "$NON_VERSION" ]; then
     exit 0
@@ -38,10 +39,11 @@ replace_first package.json "\"version\": \"$current\"" "\"version\": \"$new\""
 replace_first src-tauri/tauri.conf.json "\"version\": \"$current\"" "\"version\": \"$new\""
 replace_first Cargo.toml "version = \"$current\"" "version = \"$new\""
 
-# Write the new version of the workspace members into both lockfiles.
+# Write the new version of the workspace members into every lockfile.
 # `--workspace` leaves every third-party dependency at its locked version.
 cargo update --workspace --offline --quiet
 cargo update --manifest-path server/Cargo.toml --package proscenium-types --offline --quiet
+cargo update --manifest-path gpui-client/Cargo.toml --package proscenium-core --package proscenium-types --offline --quiet
 
-git add package.json src-tauri/tauri.conf.json Cargo.toml Cargo.lock server/Cargo.lock
+git add package.json src-tauri/tauri.conf.json Cargo.toml Cargo.lock server/Cargo.lock gpui-client/Cargo.lock
 echo "version: $current -> $new"
