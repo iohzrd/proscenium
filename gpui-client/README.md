@@ -256,6 +256,27 @@ Problems and gaps:
     to `Application::with_platform`. The video player is not built for Android (its
     dependency is under `cfg(not(any(target_os = "android", target_os = "ios")))`), so
     GStreamer stays out of the Android dependency tree.
+  - What the Tauri app takes from Tauri on Android, and where gpui-mobile (commit
+    `5f6afdb`) offers it. Read from gpui-mobile's source, not yet run:
+    - Local notifications (`tauri-plugin-notification`, sent from the layout): its
+      `notifications` package.
+    - `proscenium://` links (`tauri-plugin-deep-link` and the manifest's intent filter):
+      `deeplink`, with `set_deep_link_handler` and `get_initial_link`; the intent filter
+      would move to its activity's manifest.
+    - The microphone permission. The Tauri app gets `RECORD_AUDIO` granted by calling the
+      webview's `getUserMedia` (`src/lib/microphone.ts`), because the Rust side cannot ask.
+      gpui-mobile's `permission_handler` asks directly
+      (`Permission::Microphone` is `android.permission.RECORD_AUDIO`).
+    - The core's own JNI code (`audio/android.rs`, through `ndk_context`): android-activity
+      0.6.1, which gpui-mobile runs on, initializes `ndk-context` (`src/init.rs`).
+    - Haptics (`tauri-plugin-haptics`): `vibration`, with `haptic_feedback`.
+    - Opening links (`tauri-plugin-opener`): `url_launcher`.
+    - Picking and saving files (`tauri-plugin-dialog`): `file_selector`, with `open_files`
+      and `get_save_path`.
+    - The QR scanner (`tauri-plugin-barcode-scanner`, used to follow a profile and to link
+      a device): no equivalent. `camera` gives a preview and `take_picture`; decoding
+      would be done in Rust, such as with `rqrr`, which this client's QR test already
+      uses.
 - **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
   0.3.9, so it is vendored in `vendor/gpui-video-player`, moved to 0.3.15 (its README
   lists the changes). GStreamer decodes into NV12 in an appsink on a worker thread; on
@@ -268,9 +289,12 @@ Problems and gaps:
   playback on a real desktop and real sound output are untried. A video scrolled out of
   view keeps playing, as one in a web page does, until paused, closed or the page
   changes. There is no fullscreen, and nothing streams: each file plays from a complete
-  copy of its blob on disk. On mobile, gpui-mobile's
-  player overlays a native view. The stage and call UIs would still need work of their
-  own.
+  copy of its blob on disk. On mobile, gpui-mobile's player overlays a native view.
+- **Stage and calls.** Their audio needs nothing from the webview: the core captures,
+  encodes and plays it itself (cpal and Opus, `audio/` and `stage/`), so a GPUI client
+  would only add their UI. This client has none, because creating or joining a stage
+  opens the system's default microphone and speakers at once, and the core has no
+  stand-in device that would let a headless test run them.
 - **Fonts.** The default UI font on Linux had no bold face on the test machine, and text in
   scripts without an installed font (CJK here) renders as boxes; the webview falls back
   more gracefully. On Android the system fonts cover both.
