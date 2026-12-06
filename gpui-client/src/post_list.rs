@@ -168,6 +168,23 @@ impl PostList {
         &self.posts[..count]
     }
 
+    /// Remove the post `id`. Returns whether it was shown.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let Some(ix) = self.posts.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        if self
+            .composing
+            .as_ref()
+            .is_some_and(|inline| inline.card == id)
+        {
+            self.composing = None;
+        }
+        self.posts.remove(ix);
+        self.list.splice(ix..ix + 1, 0);
+        true
+    }
+
     /// Remove the reposts of `target` by `author`. Returns whether any was shown.
     pub fn drop_reposts(&mut self, author: &str, target: &str) -> bool {
         let mut dropped = false;

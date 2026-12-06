@@ -1,5 +1,6 @@
-use crate::app::open_profile;
+use crate::app::{open_profile, post_deleted};
 use crate::cache::{Cache, Media, PostAction};
+use crate::node::Node;
 use crate::util::{
     AUTO_FETCH_MAX_BYTES, body_markdown, fit, format_size, is_image, mention_link_pubkey, preview,
     relative_time,
@@ -10,9 +11,10 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt,
-    Window, div, img, prelude::*, px, size,
+    IntoElement, ParentElement, PromptLevel, SharedString, StatefulInteractiveElement, Styled,
+    TestSupportExt, Window, div, img, prelude::*, px, size,
 };
+use proscenium_core::api;
 use proscenium_types::{MediaAttachment, Post, short_id};
 
 /// Characters of a quoted post shown under the quote, as in the Svelte embed.
@@ -166,7 +168,35 @@ pub fn post_card(post: &Post, cache: &Entity<Cache>, actions: CardActions, cx: &
     if let Some(quoted) = quoted.filter(|_| !repost) {
         card = card.child(quoted_post(&post.id, quoted, data, cx));
     }
-    card.children(post_actions(&post.id, shown, cache, actions, cx))
+    card.children(post_actions(post, shown, cache, actions, cx))
+}
+
+/// Delete the user's post `id` once the user confirms. A failure is shown under the post.
+fn delete(id: String, cache: Entity<Cache>, window: &mut Window, cx: &mut App) {
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        "Delete this post?",
+        Some("This cannot be undone."),
+        &["Delete", "Cancel"],
+        cx,
+    );
+    let node = Node::global(cx);
+    cx.spawn(async move |cx| {
+        if answer.await != Ok(0) {
+            return;
+        }
+        let target = id.clone();
+        let result = node
+            .call(move |state| async move { api::delete_post(&state, target).await })
+            .await;
+        cx.update(|cx| match result {
+            Ok(()) => post_deleted(id, cx),
+            Err(e) => cache.update(cx, |cache, cx| {
+                cache.set_error(&id, format!("Deleting failed: {e}").into(), cx)
+            }),
+        });
+    })
+    .detach();
 }
 
 /// The post quoted by the list entry `card`: its author and the start of its text.
@@ -209,11 +239,12 @@ fn quoted_post(card: &str, post: &Post, cache: &Cache, cx: &App) -> impl IntoEle
         }))
 }
 
-/// Like, Reply with the reply count, Repost, Quote and Bookmark, once the post's counts are
-/// loaded. Like, Repost and Bookmark do the opposite of the current state (Like or
-/// Unlike); Reply and Quote run `composing`.
+/// Like, Reply with the reply count, Repost, Quote and Bookmark for `post`, once its
+/// counts are loaded, and Delete for the list entry `entry` if it is the user's own. Like,
+/// Repost and Bookmark do the opposite of the current state (Like or Unlike); Reply and
+/// Quote run `composing`.
 fn post_actions(
-    card: &str,
+    entry: &Post,
     post: &Post,
     cache: &Entity<Cache>,
     composing: CardActions,
@@ -223,6 +254,7 @@ fn post_actions(
     let data = cache.read(cx);
     let engagement = data.engagement(&post.id)?;
     let counts = &engagement.counts;
+    let card = entry.id.as_str();
     let action = |action: PostAction, label: &str, count: u32, active: bool| {
         let name = match action {
             PostAction::Like => "like",
@@ -297,7 +329,19 @@ fn post_actions(
             },
             0,
             engagement.bookmarked,
-        ));
+        ))
+        .when(entry.author == Node::global(cx).pubkey(), |row| {
+            let (id, cache) = (entry.id.clone(), cache.clone());
+            row.child(
+                div()
+                    .id(SharedString::from(format!("delete-{card}")))
+                    .test_support()
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(theme.danger))
+                    .child("Delete")
+                    .on_click(move |_, window, cx| delete(id.clone(), cache.clone(), window, cx)),
+            )
+        });
     Some(
         v_flex()
             .gap_1()

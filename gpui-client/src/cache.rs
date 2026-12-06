@@ -209,6 +209,14 @@ impl Cache {
         .detach();
     }
 
+    /// Show `error` under the post `post_id`.
+    pub fn set_error(&mut self, post_id: &str, error: SharedString, cx: &mut Context<Self>) {
+        if let Some(engagement) = self.engagement.get_mut(post_id) {
+            engagement.error = Some(error);
+            cx.notify();
+        }
+    }
+
     /// Load the engagement of every post loaded before again, after an event that does not
     /// name the post. Reloads requested within `ENGAGEMENT_RELOAD_DELAY` of each other
     /// run once.

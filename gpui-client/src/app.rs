@@ -3,6 +3,7 @@ use crate::feed::FeedView;
 use crate::messages::MessagesView;
 use crate::node::{Node, UiMessage};
 use crate::post::avatar;
+use crate::post_list::PostListOwner;
 use crate::profile::{ProfileEvent, ProfileView};
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -52,6 +53,24 @@ pub fn reposts_changed(target: String, reposted: bool, cx: &mut App) {
         if let Some(profile) = &app.profile {
             profile.update(cx, |profile, cx| {
                 profile.reposts_changed(&target, reposted, cx)
+            });
+        }
+    });
+}
+
+/// The user deleted their post `id`: take it out of the lists.
+pub fn post_deleted(id: String, cx: &mut App) {
+    navigate(cx, move |app, cx| {
+        app.feed.update(cx, |feed, cx| {
+            if feed.posts_mut().remove(&id) {
+                cx.notify();
+            }
+        });
+        if let Some(profile) = &app.profile {
+            profile.update(cx, |profile, cx| {
+                if profile.posts_mut().remove(&id) {
+                    cx.notify();
+                }
             });
         }
     });
@@ -578,6 +597,7 @@ pub mod tests {
         );
         wait_until(cx, |cx| shows(window, &like, cx));
         assert_eq!(state(cx), Some((0, 0, false, false)));
+        assert!(!shows(window, &format!("delete-{}", post.id), cx));
 
         click(window, &like, cx);
         wait_until(cx, |cx| state(cx) == Some((1, 0, false, false)));
@@ -718,5 +738,32 @@ pub mod tests {
             .expect("the repost");
         wait_until(cx, |cx| shows(window, &format!("text-{}", repost.id), cx));
         assert!(!shows(window, &format!("quoted-{}", repost.id), cx));
+    }
+
+    #[gpui_kit::test]
+    fn deleting_an_own_post_asks_first(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let post = node.run(|state| async move {
+            api::create_post(&state, "Oops".into(), None, None, None, None, None).await
+        });
+        let (window, _app) = open(cx, node.take_events());
+        let (author, delete) = (format!("author-{}", post.id), format!("delete-{}", post.id));
+        wait_until(cx, |cx| shows(window, &delete, cx));
+
+        click(window, &delete, cx);
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(shows(window, &author, cx));
+
+        click(window, &delete, cx);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Delete");
+        wait_until(cx, |cx| !shows(window, &author, cx));
+        let id = post.id.clone();
+        let stored = node.run(move |state| async move { api::get_post(&state, id).await });
+        assert!(stored.is_none());
     }
 }

@@ -62,7 +62,8 @@ other over loopback, with each endpoint told the other's address, so no network 
   newest first, that asks for the next page as the end comes into view and inserts new
   posts at the top with `splice`; the feed and the profile page share it. Clicking an
   author opens their profile. Below each post: Like, Reply with the reply count, Repost,
-  Quote and Bookmark as text labels (Svelte's symbols may have no glyph in GPUI's fonts), with counts read
+  Quote and Bookmark, and Delete on the user's own posts (confirmed with `Window::prompt`),
+  as text labels (Svelte's symbols may have no glyph in GPUI's fonts), with counts read
   from storage again after each action and interaction event, as in the Svelte post
   actions. Reply and Quote open a composer inside the post's list row, as Svelte's
   `PostFeed` does; `ListState::remeasure_items` makes the list measure that row again.
