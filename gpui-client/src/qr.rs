@@ -96,7 +96,7 @@ impl QrMatrix {
 
 /// The code drawn black on white, each module a whole number of pixels so that none
 /// blur.
-fn code_element(matrix: Arc<QrMatrix>) -> impl IntoElement {
+pub fn code_element(matrix: Arc<QrMatrix>) -> impl IntoElement {
     let module = (MAX_SIDE / matrix.side() as f32).floor().max(1.);
     let side = px(module * matrix.side() as f32);
     let module = px(module);
@@ -227,7 +227,7 @@ pub fn open_profile_qr(pubkey: &str, node_id: Option<&str>, window: &mut Window,
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -257,7 +257,7 @@ mod tests {
     }
 
     /// Draw `matrix` as `runs` paints it, four pixels a module, and read it back.
-    fn decode(matrix: &QrMatrix) -> String {
+    pub fn decode(matrix: &QrMatrix) -> String {
         let scale = 4;
         let side = matrix.side() * scale;
         let mut pixels = vec![255u8; side * side];

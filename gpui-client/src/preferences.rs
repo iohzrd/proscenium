@@ -3,7 +3,7 @@
 //! and deleting all data.
 
 use crate::accent::{self, ACCENTS};
-use crate::app::open_servers;
+use crate::app::{open_devices, open_servers};
 use crate::node::Node;
 use crate::recovery::{Verification, VerificationEvent, word_grid};
 use gpui_kit::component::WindowExt;
@@ -824,28 +824,41 @@ impl PreferencesView {
 impl Render for PreferencesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let sections = vec![
-            self.identity(cx),
-            self.servers(cx),
-            self.audio(cx),
-            self.accents(cx),
-            self.privacy(cx),
-            self.security(cx),
-            Self::section("Application", cx)
-                .child(div().text_sm().text_color(muted).child(
-                    "Closing the window quits Proscenium; messages and calls arrive while it \
+        let sections =
+            vec![
+                self.identity(cx),
+                self.servers(cx),
+                Self::section("Devices", cx)
+                    .child(div().text_sm().text_color(muted).child(
+                        "Link multiple devices to share your identity, follows, and messages.",
+                    ))
+                    .child(
+                        Button::new("manage-devices")
+                            .label("Manage devices")
+                            .small()
+                            .outline()
+                            .on_click(|_, _, cx| open_devices(cx)),
+                    )
+                    .into_any_element(),
+                self.audio(cx),
+                self.accents(cx),
+                self.privacy(cx),
+                self.security(cx),
+                Self::section("Application", cx)
+                    .child(div().text_sm().text_color(muted).child(
+                        "Closing the window quits Proscenium; messages and calls arrive while it \
                      runs.",
-                ))
-                .child(
-                    Button::new("quit-app")
-                        .label("Quit Proscenium")
-                        .small()
-                        .outline()
-                        .on_click(|_, _, cx| cx.quit()),
-                )
-                .into_any_element(),
-            self.danger_zone(cx),
-        ];
+                    ))
+                    .child(
+                        Button::new("quit-app")
+                            .label("Quit Proscenium")
+                            .small()
+                            .outline()
+                            .on_click(|_, _, cx| cx.quit()),
+                    )
+                    .into_any_element(),
+                self.danger_zone(cx),
+            ];
         let theme = cx.theme();
         v_flex()
             .size_full()

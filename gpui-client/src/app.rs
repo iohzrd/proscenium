@@ -1,6 +1,7 @@
 use crate::accent;
 use crate::activity::ActivityView;
 use crate::cache::Cache;
+use crate::devices::DevicesView;
 use crate::discover::DiscoverView;
 use crate::feed::FeedView;
 use crate::follows::{FollowsTab, FollowsView};
@@ -42,6 +43,7 @@ enum Page {
     Servers,
     Follows,
     Preferences,
+    Devices,
     Profile(Entity<ProfileView>),
     Thread(Entity<ThreadView>),
 }
@@ -165,6 +167,15 @@ pub fn open_servers(cx: &mut App) {
     });
 }
 
+/// Show the devices of the identity, keeping the page to go back to.
+pub fn open_devices(cx: &mut App) {
+    navigate(cx, |app, cx| {
+        if !matches!(app.page, Page::Devices) {
+            app.go(Page::Devices, cx);
+        }
+    });
+}
+
 /// Show the Follows page with its follow requests.
 pub fn open_follow_requests(cx: &mut App) {
     navigate(cx, |app, cx| {
@@ -201,6 +212,7 @@ pub struct AppView {
     servers: Entity<ServersView>,
     follows: Entity<FollowsView>,
     preferences: Entity<PreferencesView>,
+    devices: Entity<DevicesView>,
     /// A picture shown over the window.
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
     /// The lightbox opened and is to take the keyboard focus.
@@ -225,6 +237,7 @@ impl AppView {
         let servers = cx.new(|cx| ServersView::new(window, cx));
         let follows = cx.new(|cx| FollowsView::new(cache.clone(), window, cx));
         let preferences = cx.new(|_| PreferencesView::new());
+        let devices = cx.new(|_| DevicesView::new());
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(message) = node_messages.recv().await {
                 if this
@@ -256,6 +269,7 @@ impl AppView {
             servers,
             follows,
             preferences,
+            devices,
             _events: events,
         };
         this.load_mention_users(cx);
@@ -386,6 +400,11 @@ impl AppView {
         &self.preferences
     }
 
+    #[cfg(test)]
+    pub fn devices(&self) -> &Entity<DevicesView> {
+        &self.devices
+    }
+
     /// The thread shown.
     #[cfg(test)]
     pub fn thread(&self) -> Option<Entity<ThreadView>> {
@@ -426,6 +445,7 @@ impl AppView {
             Page::Preferences => self
                 .preferences
                 .update(cx, |preferences, cx| preferences.reload(cx)),
+            Page::Devices => self.devices.update(cx, |devices, cx| devices.reload(cx)),
             _ => {}
         }
         cx.notify();
@@ -466,7 +486,7 @@ impl AppView {
 
     fn handle(&mut self, message: UiMessage, window: &mut Window, cx: &mut Context<Self>) {
         match message {
-            UiMessage::Event(event) => self.apply(event, cx),
+            UiMessage::Event(event) => self.apply(event, window, cx),
             UiMessage::Confirm(request, reply) => {
                 let answer = window.prompt(
                     PromptLevel::Warning,
@@ -484,7 +504,7 @@ impl AppView {
         }
     }
 
-    fn apply(&mut self, event: AppEvent, cx: &mut Context<Self>) {
+    fn apply(&mut self, event: AppEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             AppEvent::NotificationReceived => {
                 self.activity
@@ -545,6 +565,18 @@ impl AppView {
                 self.messages
                     .update(cx, |messages, cx| messages.on_synced(peer, cx));
             }
+            AppEvent::LinkedDevicesChanged => {
+                self.devices.update(cx, |devices, cx| devices.reload(cx));
+            }
+            AppEvent::DeviceLinkProgress(progress) => {
+                self.devices.update(cx, |devices, cx| {
+                    devices.on_link_progress(progress, window, cx)
+                });
+            }
+            AppEvent::DeviceLinkCode(code) => {
+                self.devices
+                    .update(cx, |devices, cx| devices.on_link_code(code, cx));
+            }
             other => log::debug!("unhandled node event {}", other.name()),
         }
     }
@@ -596,6 +628,7 @@ impl Render for AppView {
             Page::Servers => self.servers.clone().into_any_element(),
             Page::Follows => self.follows.clone().into_any_element(),
             Page::Preferences => self.preferences.clone().into_any_element(),
+            Page::Devices => self.devices.clone().into_any_element(),
             Page::Profile(profile) => profile.clone().into_any_element(),
             Page::Thread(thread) => thread.clone().into_any_element(),
         };

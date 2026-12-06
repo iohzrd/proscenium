@@ -10,6 +10,7 @@ mod app;
 mod attachments;
 mod cache;
 mod composer;
+mod devices;
 mod discover;
 mod feed;
 mod follows;

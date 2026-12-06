@@ -111,6 +111,34 @@ impl TestNode {
         }
     }
 
+    /// Start `op` on the node; `finish` waits for its result.
+    pub fn begin<T, F, Fut>(&self, op: F) -> impl Future<Output = CmdResult<T>> + use<T, F, Fut>
+    where
+        F: FnOnce(Arc<AppState>) -> Fut,
+        Fut: Future<Output = CmdResult<T>> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.node.call(op)
+    }
+
+    /// Wait for an operation started with `begin`.
+    pub fn finish<T>(&self, operation: impl Future<Output = CmdResult<T>>) -> CmdResult<T> {
+        self.runtime.block_on(operation)
+    }
+
+    /// Answer yes to each of the node's questions, as a user would; for a node that no
+    /// window shows.
+    pub fn accept_questions(&mut self) {
+        let mut events = self.take_events();
+        std::thread::spawn(move || {
+            while let Some(message) = events.blocking_recv() {
+                if let UiMessage::Confirm(_, reply) = message {
+                    let _ = reply.send(true);
+                }
+            }
+        });
+    }
+
     /// Run `op` on the node and wait for its result.
     pub fn run<T, F, Fut>(&self, op: F) -> T
     where

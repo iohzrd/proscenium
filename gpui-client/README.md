@@ -4,8 +4,9 @@ A desktop test client for the Proscenium node, built on [GPUI](https://www.gpui.
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
 to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
 home feed, the post composer, notifications, direct messages, discovery servers (their
-users, posts and tags, and registering with them), follows, preferences, profiles (with
-editing one's own), post threads and video and audio attachments, and nothing else.
+users, posts and tags, and registering with them), follows, preferences, linked devices,
+profiles (with editing one's own), post threads and video and audio attachments, and
+nothing else.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
 GPUI dependency tree does not reach the Tauri app.
@@ -52,6 +53,8 @@ navigation and direct message tests also start real nodes in temporary directori
 other over loopback, with each endpoint told the other's address, so no network is needed.
 Discovery servers are stood in for by `test_server.rs`, a local HTTP listener that answers
 each request with what the test routes it to, as the core's server client tests do.
+The devices tests link a second node to the window's node, and the window's node to a
+second node's identity, answering the second node's questions from a thread.
 No test opens an audio device: none presses "Choose devices" in Preferences, and audio
 plays through a fakesink.
 
@@ -166,7 +169,7 @@ plays through a fakesink.
   longer shown are dropped.
 - `preferences.rs`: the Svelte Preferences page: the device's Node ID and the public key
   with Copy buttons, a summary of the discovery servers with a button to the Servers
-  page, the privacy switches (mDNS discovery, DHT discovery, sharing whom one follows and
+  page, a button to the devices page, the privacy switches (mDNS discovery, DHT discovery, sharing whom one follows and
   who follows one), the accent color, the audio input and output device, the recovery
   phrase, Quit and "Delete all data". The audio devices are listed only once "Choose devices" is pressed,
   since listing them opens each one (cpal's `supported_input_configs` opens the PCM).
@@ -179,6 +182,15 @@ plays through a fakesink.
   word grid and the check that asks for three words at random positions (`rand`),
   ignoring spaces and case, and marks the phrase as backed up once the node finds them
   right.
+- `devices.rs`: the Svelte devices page (`/preferences/devices`), opened from
+  Preferences: the devices of the identity, with Remove (confirmed by the node);
+  "Generate link code", which shows the node's link code as a QR code (`qr.rs`) with
+  its countdown and a button that copies it as text (the clipboard is cleared when the
+  dialog closes), and follows the link's progress events; and "Paste link code", which
+  checks a pasted code as the Svelte scanner does, asks to acknowledge losing an
+  identity whose phrase is not backed up, and once the node has replaced the identity
+  starts the app again, as every view holds the old one. The camera scanner is left
+  out.
 - `accent.rs`: the Svelte accent presets (`src/lib/accent.ts`), applied to
   gpui-component's theme: primary buttons, focus rings and links. The stored accent is
   applied at startup.
@@ -275,7 +287,7 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 14,900 lines of Rust, tests included, plus
+- **Size of the code.** The client is about 16,600 lines of Rust, tests included, plus
   the 230-line demo peer and the 1,400-line vendored video player.
 
 Problems and gaps:
