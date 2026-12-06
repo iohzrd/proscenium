@@ -51,7 +51,8 @@ other over loopback, with each endpoint told the other's address, so no network 
   start node operations on that runtime and await the `JoinHandle`, which any executor can
   poll. `GpuiFrontend` implements `proscenium_core::host::Frontend` by sending events,
   confirmations and restart requests over a channel that the window's task drains.
-- `app.rs`: navigation (a sidebar, or a top bar in a window narrower than 600 px), the
+- `app.rs`: navigation (a sidebar, or a top bar in a window narrower than 600 px, with
+  gpui-component's `Badge` counting unread messages on the Messages button), the
   node event loop, confirmations (`Window::prompt`) and restart (`App::restart`). The root
   view is padded by `Window::insets()`, which is zero on desktop. Views anywhere in the
   window open a profile through `app::open_profile`, which reaches the app view through a

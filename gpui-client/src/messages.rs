@@ -166,6 +166,14 @@ impl MessagesView {
         .detach();
     }
 
+    /// The number of unread messages in all conversations.
+    pub fn unread(&self) -> usize {
+        self.conversations
+            .iter()
+            .map(|c| c.unread_count as usize)
+            .sum()
+    }
+
     /// The pubkey of the peer whose conversation is open.
     pub fn active(&self) -> Option<&str> {
         self.active.as_deref()

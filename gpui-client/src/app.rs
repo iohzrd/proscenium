@@ -4,6 +4,7 @@ use crate::messages::MessagesView;
 use crate::node::{Node, UiMessage};
 use crate::post::avatar;
 use crate::profile::ProfileView;
+use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
@@ -95,7 +96,11 @@ impl AppView {
         let this = Self {
             page: Page::Feed,
             previous: Page::Feed,
-            _subscriptions: vec![cx.observe(&cache, |_, _, cx| cx.notify())],
+            _subscriptions: vec![
+                cx.observe(&cache, |_, _, cx| cx.notify()),
+                // For the unread count on the Messages button.
+                cx.observe(&messages, |_, _, cx| cx.notify()),
+            ],
             cache,
             feed,
             messages,
@@ -264,6 +269,7 @@ impl Render for AppView {
         let own = Node::global(cx).pubkey().to_string();
         let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
         let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
+        let unread = self.messages.read(cx).unread();
         let theme = cx.theme();
         let cache = self.cache.read(cx);
         let page = match (self.page, &self.profile) {
@@ -312,7 +318,7 @@ impl Render for AppView {
                 )
                 .child(title.flex_1().min_w_0().truncate())
                 .child(feed_button)
-                .child(messages_button);
+                .child(Badge::new().count(unread).child(messages_button));
             return root
                 .child(
                     v_flex()
@@ -334,7 +340,7 @@ impl Render for AppView {
             .border_color(theme.sidebar_border)
             .child(title.pb_3())
             .child(feed_button.w_full())
-            .child(messages_button.w_full())
+            .child(Badge::new().count(unread).child(messages_button.w_full()))
             .child(div().flex_1())
             .child(
                 h_flex()
@@ -461,5 +467,34 @@ pub mod tests {
             assert!(app.page == Page::Messages);
             assert_eq!(app.messages.read(cx).active(), Some(stranger));
         });
+    }
+
+    #[gpui_kit::test]
+    fn messages_received_elsewhere_count_as_unread_until_the_conversation_is_shown(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        node.befriend(&peer);
+        let (window, app) = open(cx, node.take_events());
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .expect("app window");
+        let unread =
+            |cx: &mut TestAppContext| app.read_with(cx, |app, cx| app.messages.read(cx).unread());
+
+        let to = node.pubkey();
+        peer.run(
+            move |state| async move { api::send_dm(&state, to, "Hi".into(), None, None).await },
+        );
+        wait_until(cx, |cx| unread(cx) == 1);
+        // The Feed page is shown, so the message stays unread.
+        cx.run_until_parked();
+        assert_eq!(unread(cx), 1);
+
+        cx.update(|cx| open_conversation(peer.pubkey(), cx));
+        wait_until(cx, |cx| unread(cx) == 0);
     }
 }
