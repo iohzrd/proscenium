@@ -1,3 +1,4 @@
+use crate::attachments::Attachments;
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::{attachment_view, author, avatar, body};
@@ -52,6 +53,7 @@ pub struct MessagesView {
     messages: Vec<StoredMessage>,
     scroller: Entity<MessageScrollerState>,
     input: Entity<TextareaState>,
+    attachments: Entity<Attachments>,
     peer_input: Entity<InputState>,
     loading_older: bool,
     older_exhausted: bool,
@@ -85,8 +87,10 @@ impl MessagesView {
         let peer_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Open a chat: pubkey"));
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let attachments = cx.new(|_| Attachments::new(cache.clone()));
         let subscriptions = vec![
             cx.observe(&cache, |_, _, cx| cx.notify()),
+            cx.observe(&attachments, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 this.report_read(cx);
@@ -125,6 +129,7 @@ impl MessagesView {
             messages: Vec::new(),
             scroller,
             input,
+            attachments,
             peer_input,
             loading_older: false,
             older_exhausted: true,
@@ -272,12 +277,15 @@ impl MessagesView {
             return;
         };
         let content = self.input.read(cx).value().trim().to_string();
-        if content.is_empty() {
+        let media = self.attachments.read(cx).media();
+        if content.is_empty() && media.is_none() {
             return;
         }
         self.input.update(cx, |input, cx| input.clean(window, cx));
+        self.attachments
+            .update(cx, |attachments, cx| attachments.clear(cx));
         let send = Node::global(cx).call(move |state| async move {
-            api::send_dm(&state, peer, content, None, None).await
+            api::send_dm(&state, peer, content, media, None).await
         });
         cx.spawn(async move |this, cx| {
             let result = send.await;
@@ -753,7 +761,23 @@ impl MessagesView {
                     .items_end()
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().flex_1().min_w_0().child(Textarea::new(&self.input)))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(self.attachments.clone())
+                            .child(Textarea::new(&self.input)),
+                    )
+                    .child(
+                        Button::new("dm-attach")
+                            .label("Attach")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.attachments
+                                    .update(cx, |attachments, cx| attachments.pick(cx))
+                            })),
+                    )
                     .child(
                         Button::new("dm-send")
                             .label("Send")
@@ -1116,5 +1140,45 @@ mod tests {
         cx.executor().advance_clock(SEND_TIMEOUT);
         cx.run_until_parked();
         assert!(!shows(window, &retry, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_picked_picture_reaches_the_peer(cx: &mut TestAppContext) {
+        let (node, peer, window, view) = conversation(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dot.png");
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 3, 2);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[0; 18])
+            .unwrap();
+        std::fs::write(&path, png).unwrap();
+
+        let attachments = view.read_with(cx, |view, _| view.attachments.clone());
+        attachments.update(cx, |attachments, cx| attachments.pick(cx));
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        wait_until(cx, |cx| {
+            attachments.read_with(cx, |attachments, _| attachments.media().is_some())
+        });
+
+        // Enter sends the picture without text.
+        act(cx, window, |window, cx| window.press("enter", cx));
+        wait_until(cx, |cx| thread(&view, cx).len() == 1);
+        assert!(attachments.read_with(cx, |attachments, _| attachments.media().is_none()));
+        let tess = node.pubkey();
+        wait_until(cx, |_| {
+            let from = tess.clone();
+            let received = peer.run(move |state| async move {
+                api::get_dm_messages(&state, from, None, None, None).await
+            });
+            received
+                .first()
+                .is_some_and(|m| m.media.len() == 1 && m.media[0].mime_type == "image/png")
+        });
     }
 }

@@ -69,7 +69,7 @@ other over loopback, with each endpoint told the other's address, so no network 
   Enter and Escape to the list while it is open.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
   following, prepending older pages) with `Bubble`s; below 900 px, one of the two with a
-  Back button. A Send button sits beside the input. Messages show their local time on a
+  Back button. Attach and Send buttons sit beside the input. Messages show their local time on a
   24-hour clock and a divider ("Today", "Yesterday", "Mar 5") starts each day, both from
   jiff with the system time zone; the Svelte view uses the locale's clock format, which
   jiff does not provide. As in the Svelte view, an open
@@ -84,6 +84,9 @@ other over loopback, with each endpoint told the other's address, so no network 
   conversation (`app::open_conversation`), follow and unfollow (confirmed with
   `Window::prompt`), and their stored posts; once storage runs out, the user's device is
   asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
+- `attachments.rs`: files picked with `App::prompt_for_paths` and added to the blob store,
+  shown with Remove buttons; the composer and the message input share it. The headless
+  tests answer the prompt with `simulate_path_prompt_response`.
 - `cache.rs`: profiles and images, with their sizes, shared by all views.
 
 ## Findings
@@ -170,7 +173,7 @@ Problems and gaps:
   against a peer or by hand. Direct messages are tested headlessly between two real nodes:
   a message typed and sent with Enter is delivered, the peer's read receipt, reply and
   later message arrive, a read receipt goes back only while the window is active, and
-  typing signals travel both ways. A message to a user with no known device shows as
+  typing signals travel both ways, and a picked picture is sent without text. A message to a user with no known device shows as
   failed after the timeout and can be retried. The timeouts run on the test clock.
 - **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the
   first build compiles the whole GPUI stack.

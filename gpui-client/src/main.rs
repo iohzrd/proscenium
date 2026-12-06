@@ -6,6 +6,7 @@
 //! platform data directory, so it never shares an identity with the Tauri app.
 
 mod app;
+mod attachments;
 mod cache;
 mod composer;
 mod feed;

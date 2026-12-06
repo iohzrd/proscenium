@@ -1,7 +1,8 @@
+use crate::attachments::Attachments;
 use crate::cache::Cache;
 use crate::node::Node;
-use crate::post::{attachment_view, avatar};
-use crate::util::{is_image, mention_query};
+use crate::post::avatar;
+use crate::util::mention_query;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
     Enter, Escape, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
@@ -9,11 +10,11 @@ use gpui_kit::component::input::{
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt, Window, deferred, div, prelude::*, px,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window,
+    deferred, div, prelude::*, px,
 };
 use proscenium_core::api;
-use proscenium_types::{MediaAttachment, Post, short_id};
+use proscenium_types::{Post, short_id};
 use std::ops::Range;
 
 /// Most users shown in the mention list.
@@ -35,7 +36,7 @@ struct MentionPopup {
 pub struct Composer {
     input: Entity<TextareaState>,
     cache: Entity<Cache>,
-    attachments: Vec<MediaAttachment>,
+    attachments: Entity<Attachments>,
     /// Pubkeys offered for mentions: follows and followers.
     users: Vec<String>,
     popup: Option<MentionPopup>,
@@ -54,14 +55,16 @@ impl Composer {
                 .submit_on_enter(true)
                 .placeholder("What's happening? Type @ to mention someone.")
         });
+        let attachments = cx.new(|_| Attachments::new(cache.clone()));
         let subscriptions = vec![
             cx.subscribe_in(&input, window, Self::on_input_event),
             cx.observe(&cache, |_, _, cx| cx.notify()),
+            cx.observe(&attachments, |_, _, cx| cx.notify()),
         ];
         Self {
             input,
             cache,
-            attachments: Vec::new(),
+            attachments,
             users: Vec::new(),
             popup: None,
             posting: false,
@@ -145,57 +148,14 @@ impl Composer {
         cx.notify();
     }
 
-    fn attach(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Attach".into()),
-        });
-        let node = Node::global(cx);
-        cx.spawn(async move |this, cx| {
-            let paths = match paths.await {
-                Ok(Ok(Some(paths))) => paths,
-                Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(e)) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.error = Some(format!("file picker failed: {e}").into());
-                        cx.notify();
-                    });
-                    return;
-                }
-            };
-            for path in paths {
-                let added = node
-                    .call(move |state| async move { api::add_blob_from_file(&state, &path).await })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    match added {
-                        Ok(attachment) => {
-                            if is_image(&attachment.mime_type) {
-                                let ticket = attachment.ticket.clone();
-                                this.cache
-                                    .update(cx, |cache, cx| cache.load_image(ticket, None, cx));
-                            }
-                            this.attachments.push(attachment);
-                        }
-                        Err(e) => this.error = Some(e.to_string().into()),
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let content = self.input.read(cx).value().trim().to_string();
-        if self.posting || (content.is_empty() && self.attachments.is_empty()) {
+        let media = self.attachments.read(cx).media();
+        if self.posting || (content.is_empty() && media.is_none()) {
             return;
         }
         self.posting = true;
         self.error = None;
-        let media = (!self.attachments.is_empty()).then(|| self.attachments.clone());
         let create = Node::global(cx).call(move |state| async move {
             api::create_post(&state, content, media, None, None, None, None).await
         });
@@ -206,7 +166,8 @@ impl Composer {
                 match result {
                     Ok(post) => {
                         this.input.update(cx, |input, cx| input.clean(window, cx));
-                        this.attachments.clear();
+                        this.attachments
+                            .update(cx, |attachments, cx| attachments.clear(cx));
                         this.popup = None;
                         cx.emit(ComposerEvent::Posted(post));
                     }
@@ -315,29 +276,6 @@ impl Render for Composer {
             .child(Textarea::new(&self.input))
             .children(popup);
 
-        let attachments = self
-            .attachments
-            .iter()
-            .enumerate()
-            .map(|(ix, attachment)| {
-                v_flex()
-                    .gap_1()
-                    .child(attachment_view(attachment, &self.cache, cx))
-                    .child(
-                        Button::new(("remove-attachment", ix))
-                            .label("Remove")
-                            .xsmall()
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if ix < this.attachments.len() {
-                                    this.attachments.remove(ix);
-                                    cx.notify();
-                                }
-                            })),
-                    )
-            })
-            .collect::<Vec<_>>();
-
         v_flex()
             .w_full()
             .gap_2()
@@ -345,9 +283,7 @@ impl Render for Composer {
             .border_b_1()
             .border_color(theme.border)
             .child(editor)
-            .when(!attachments.is_empty(), |this| {
-                this.child(h_flex().flex_wrap().gap_2().children(attachments))
-            })
+            .child(self.attachments.clone())
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().text_sm().text_color(theme.danger).child(error))
             })
@@ -357,9 +293,12 @@ impl Render for Composer {
                     .items_center()
                     .child(
                         Button::new("attach")
-                            .label("Attach images")
+                            .label("Attach")
                             .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| this.attach(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.attachments
+                                    .update(cx, |attachments, cx| attachments.pick(cx))
+                            })),
                     )
                     .child(
                         Button::new("post")
