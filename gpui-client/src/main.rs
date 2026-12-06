@@ -9,6 +9,7 @@ mod app;
 mod attachments;
 mod cache;
 mod composer;
+mod discover;
 mod feed;
 mod follows;
 mod lightbox;
@@ -23,6 +24,8 @@ mod profile_editor;
 mod qr;
 #[cfg(test)]
 mod test_node;
+#[cfg(test)]
+mod test_server;
 mod thread;
 mod util;
 

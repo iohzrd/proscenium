@@ -3,8 +3,9 @@
 A desktop test client for the Proscenium node, built on [GPUI](https://www.gpui.rs) through
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
 to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
-home feed, the post composer, notifications, direct messages, follows, profiles (with
-editing one's own), post threads and video and audio attachments, and nothing else.
+home feed, the post composer, notifications, direct messages, discovery servers'
+users, posts and tags, follows, profiles (with editing one's own), post threads and
+video and audio attachments, and nothing else.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
 GPUI dependency tree does not reach the Tauri app.
@@ -49,6 +50,8 @@ with simulated keystrokes, clicks and mouse drags, so they need no display. The 
 navigation and direct message tests also start real nodes in temporary directories
 (`test_node.rs`) and wait for their answers, a second or two each. Two nodes reach each
 other over loopback, with each endpoint told the other's address, so no network is needed.
+Discovery servers are stood in for by `test_server.rs`, a local HTTP listener that answers
+each request with what the test routes it to, as the core's server client tests do.
 
 ## How it is built
 
@@ -144,6 +147,15 @@ other over loopback, with each endpoint told the other's address, so no network 
   also change on profiles, and the followers and requests on their node events. The
   Svelte page's Scan button (mobile only) is left out: it needs a camera and a QR
   decoder.
+- `discover.rs`: the Svelte Discover page for the discovery servers the user added: a
+  chip per server when there are several, a search input, and Users (with Follow
+  through the device the server names, checked against the key it lists, and Following,
+  which unfollows once confirmed), Posts (the server's feed, or a search, with author
+  names from the user list) and Trending tabs; a tag searches its posts. As in Svelte,
+  answers from a server no longer selected, and to searches made before the latest, are
+  dropped. The server list and follows are read again each time the page is shown,
+  keeping the server shown if it is still listed; the view keeps its window's handle so
+  that this reload, started by navigation, can clear the search input.
 - `profile.rs`: a user's avatar, name and bio, their public key and node IDs with Copy
   buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that opens the
   conversation (`app::open_conversation`), follow and unfollow (confirmed with

@@ -1,5 +1,6 @@
 use crate::activity::ActivityView;
 use crate::cache::Cache;
+use crate::discover::DiscoverView;
 use crate::feed::FeedView;
 use crate::follows::{FollowsTab, FollowsView};
 use crate::lightbox::{Lightbox, LightboxEvent};
@@ -34,6 +35,7 @@ enum Page {
     Feed,
     Activity,
     Messages,
+    Discover,
     Follows,
     Profile(Entity<ProfileView>),
     Thread(Entity<ThreadView>),
@@ -180,6 +182,7 @@ pub struct AppView {
     feed: Entity<FeedView>,
     activity: Entity<ActivityView>,
     messages: Entity<MessagesView>,
+    discover: Entity<DiscoverView>,
     follows: Entity<FollowsView>,
     /// A picture shown over the window.
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
@@ -201,6 +204,7 @@ impl AppView {
         let feed = cx.new(|cx| FeedView::new(cache.clone(), window, cx));
         let activity = cx.new(|cx| ActivityView::new(cache.clone(), window, cx));
         let messages = cx.new(|cx| MessagesView::new(cache.clone(), window, cx));
+        let discover = cx.new(|cx| DiscoverView::new(window, cx));
         let follows = cx.new(|cx| FollowsView::new(cache.clone(), window, cx));
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(message) = node_messages.recv().await {
@@ -229,6 +233,7 @@ impl AppView {
             feed,
             activity,
             messages,
+            discover,
             follows,
             _events: events,
         };
@@ -330,6 +335,11 @@ impl AppView {
         &self.follows
     }
 
+    #[cfg(test)]
+    pub fn discover(&self) -> &Entity<DiscoverView> {
+        &self.discover
+    }
+
     /// The thread shown.
     #[cfg(test)]
     pub fn thread(&self) -> Option<Entity<ThreadView>> {
@@ -363,8 +373,11 @@ impl AppView {
         self.activity
             .update(cx, |activity, cx| activity.set_shown(shown, cx));
         // Follows, mutes and blocks change on profiles too.
-        if matches!(self.page, Page::Follows) {
-            self.follows.update(cx, |follows, cx| follows.reload(cx));
+        match self.page {
+            Page::Follows => self.follows.update(cx, |follows, cx| follows.reload(cx)),
+            // Servers are added and removed on the Servers page.
+            Page::Discover => self.discover.update(cx, |discover, cx| discover.reload(cx)),
+            _ => {}
         }
         cx.notify();
     }
@@ -518,6 +531,7 @@ impl Render for AppView {
         let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
         let activity_button = self.nav_button("nav-activity", "Activity", Page::Activity, cx);
         let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
+        let discover_button = self.nav_button("nav-discover", "Discover", Page::Discover, cx);
         let follows_button = self.nav_button("nav-follows", "Follows", Page::Follows, cx);
         let unread = self.messages.read(cx).unread();
         let unread_notifications = self.activity.read(cx).unread() as usize;
@@ -527,6 +541,7 @@ impl Render for AppView {
             Page::Feed => self.feed.clone().into_any_element(),
             Page::Activity => self.activity.clone().into_any_element(),
             Page::Messages => self.messages.clone().into_any_element(),
+            Page::Discover => self.discover.clone().into_any_element(),
             Page::Follows => self.follows.clone().into_any_element(),
             Page::Profile(profile) => profile.clone().into_any_element(),
             Page::Thread(thread) => thread.clone().into_any_element(),
@@ -579,6 +594,7 @@ impl Render for AppView {
                         .child(activity_button),
                 )
                 .child(Badge::new().count(unread).child(messages_button))
+                .child(discover_button)
                 .child(follows_button);
             return root
                 .child(
@@ -608,6 +624,7 @@ impl Render for AppView {
                     .child(activity_button.w_full()),
             )
             .child(Badge::new().count(unread).child(messages_button.w_full()))
+            .child(discover_button.w_full())
             .child(follows_button.w_full())
             .child(div().flex_1())
             .child(
