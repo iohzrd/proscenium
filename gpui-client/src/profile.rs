@@ -1,4 +1,4 @@
-use crate::app::go_back;
+use crate::app::{go_back, open_conversation};
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::{avatar, body};
@@ -281,18 +281,29 @@ impl Render for ProfileView {
             .profile(&self.pubkey)
             .map(|profile| profile.bio.trim())
             .filter(|bio| !bio.is_empty());
-        let follow = (!self.own).then(|| {
+        let actions = (!self.own).then(|| {
             let following = self.following == Some(true);
-            let button = Button::new("follow")
+            let follow = Button::new("follow")
                 .label(if following { "Unfollow" } else { "Follow" })
                 .small()
                 .disabled(self.following.is_none() || self.toggling)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_follow(window, cx)));
-            if following {
-                button.outline()
-            } else {
-                button.primary()
-            }
+            let pubkey = self.pubkey.clone();
+            h_flex()
+                .gap_2()
+                .flex_shrink_0()
+                .child(
+                    Button::new("profile-message")
+                        .label("Message")
+                        .outline()
+                        .small()
+                        .on_click(move |_, _, cx| open_conversation(pubkey.clone(), cx)),
+                )
+                .child(if following {
+                    follow.outline()
+                } else {
+                    follow.primary()
+                })
         });
         let header = v_flex()
             .gap_3()
@@ -332,7 +343,7 @@ impl Render for ProfileView {
                                     .child(short_id(&self.pubkey).to_string()),
                             ),
                     )
-                    .children(follow),
+                    .children(actions),
             )
             .when_some(bio, |this, bio| this.child(body("profile-bio", bio, cache)))
             .when_some(self.notice.clone(), |this, notice| {

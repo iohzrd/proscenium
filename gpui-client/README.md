@@ -77,7 +77,8 @@ other over loopback, with each endpoint told the other's address, so no network 
   arrives. An own message with no delivery acknowledgement 30 seconds after it was sent
   shows "failed, retry", which asks the node to flush its outbox (one GPUI timer per
   waiting message).
-- `profile.rs`: a user's avatar, name and bio, follow and unfollow (confirmed with
+- `profile.rs`: a user's avatar, name and bio, a Message button that opens the
+  conversation (`app::open_conversation`), follow and unfollow (confirmed with
   `Window::prompt`), and their stored posts; once storage runs out, the user's device is
   asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
 - `cache.rs`: profiles and images, with their sizes, shared by all views.

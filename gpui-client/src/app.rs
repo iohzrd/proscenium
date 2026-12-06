@@ -37,6 +37,11 @@ pub fn open_profile(pubkey: String, cx: &mut App) {
     navigate(cx, move |app, cx| app.show_profile(pubkey, cx));
 }
 
+/// Show the Messages page with the conversation with `pubkey` open.
+pub fn open_conversation(pubkey: String, cx: &mut App) {
+    navigate(cx, move |app, cx| app.show_conversation(pubkey, cx));
+}
+
 /// Return from a profile to the page it was opened from.
 pub fn go_back(cx: &mut App) {
     navigate(cx, AppView::back);
@@ -115,6 +120,15 @@ impl AppView {
             self.set_page(Page::Profile, cx);
         }
         cx.notify();
+    }
+
+    fn show_conversation(&mut self, pubkey: String, cx: &mut Context<Self>) {
+        self.messages.update(cx, |messages, cx| {
+            if messages.active() != Some(pubkey.as_str()) {
+                messages.open(pubkey, cx);
+            }
+        });
+        self.set_page(Page::Messages, cx);
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
@@ -430,5 +444,22 @@ pub mod tests {
         cx.update(go_back);
         cx.run_until_parked();
         app.read_with(cx, |app, _| assert!(app.page == Page::Messages));
+    }
+
+    #[gpui_kit::test]
+    fn message_on_a_profile_opens_the_conversation(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let (window, app) = open(cx, node.take_events());
+        let stranger = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
+        cx.update(|cx| open_profile(stranger.into(), cx));
+        wait_until(cx, |cx| shows(window, "profile-name", cx));
+
+        cx.update(|cx| open_conversation(stranger.into(), cx));
+        wait_until(cx, |cx| shows(window, "dm-peer", cx));
+        app.read_with(cx, |app, cx| {
+            assert!(app.page == Page::Messages);
+            assert_eq!(app.messages.read(cx).active(), Some(stranger));
+        });
     }
 }

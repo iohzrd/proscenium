@@ -158,6 +158,11 @@ impl MessagesView {
         .detach();
     }
 
+    /// The pubkey of the peer whose conversation is open.
+    pub fn active(&self) -> Option<&str> {
+        self.active.as_deref()
+    }
+
     /// Leave the open conversation.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.active = None;
