@@ -892,10 +892,24 @@ impl Render for ProfileView {
             };
             ids.push((format!("node-{ix}"), label, id.clone()));
         }
+        let qr_target = (self.pubkey.clone(), self.node_ids.first().cloned());
         let ids = v_flex()
             .gap_1()
             .children(ids.into_iter().map(|(key, label, id)| {
                 let copied = self.copied.as_deref() == Some(key.as_str());
+                let qr = (key == "pubkey").then(|| {
+                    let (pubkey, node_id) = qr_target.clone();
+                    div()
+                        .id("show-qr")
+                        .test_support()
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_color(theme.link)
+                        .child("QR")
+                        .on_click(move |_, window, cx| {
+                            crate::qr::open_profile_qr(&pubkey, node_id.as_deref(), window, cx)
+                        })
+                });
                 h_flex()
                     .gap_2()
                     .items_center()
@@ -920,6 +934,7 @@ impl Render for ProfileView {
                                 this.copy(key.clone(), id.clone(), cx)
                             })),
                     )
+                    .children(qr)
             }));
         let header = header.child(ids);
 
@@ -1235,7 +1250,30 @@ mod tests {
             .expect("profile window");
         let node_id = view.read_with(cx, |view, _| view.node_ids[0].clone());
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied, Some(node_id));
+        assert_eq!(copied.as_ref(), Some(&node_id));
+
+        // QR shows the profile link with the first device, and copies it.
+        let link = crate::qr::profile_link(&node.pubkey(), Some(&node_id));
+        let shows = |cx: &mut TestAppContext, id: &str| {
+            let id = SharedString::from(id.to_string());
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(id).is_some()
+            })
+            .expect("profile window")
+        };
+        cx.update_window(window, |_, window, cx| window.click("show-qr", cx))
+            .expect("profile window");
+        cx.run_until_parked();
+        assert!(shows(cx, "qr-code"));
+        cx.update_window(window, |_, window, cx| window.click("copy-qr-link", cx))
+            .expect("profile window");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, Some(link));
+        cx.update_window(window, |_, window, cx| window.click("qr-close", cx))
+            .expect("profile window");
+        cx.run_until_parked();
+        assert!(!shows(cx, "qr-code"));
     }
 
     #[gpui_kit::test]

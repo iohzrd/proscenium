@@ -116,7 +116,7 @@ other over loopback, with each endpoint told the other's address, so no network 
   shows "failed, retry", which asks the node to flush its outbox (one GPUI timer per
   waiting message).
 - `profile.rs`: a user's avatar, name and bio, their public key and node IDs with Copy
-  buttons (`App::write_to_clipboard`), a Message button that opens the
+  buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that opens the
   conversation (`app::open_conversation`), follow and unfollow (confirmed with
   `Window::prompt`), mute and block, whom they follow and who follows them (asked
   of their device or a server, `get_remote_follows` / `get_remote_followers`; each list
@@ -132,6 +132,14 @@ other over loopback, with each endpoint told the other's address, so no network 
   heading a reply composer is always open, without Cancel, and Reply on the post focuses
   it; the view creates it while rendering, the first place it has a `Window` once the
   post is loaded. A post that is not in storage, or was deleted while shown, says so.
+- `qr.rs`: the profile QR dialog, a gpui-component `Dialog` (`WindowExt::open_dialog`)
+  as the Svelte `QrModal`: "Scan to follow", the code of
+  `proscenium://profile/<pubkey>?transport=<first node ID>`, the link and Copy. Each
+  part is escaped as ECMA-262's `encodeURIComponent` (§19.2.6.4 and §19.2.6.5). The
+  `qrcode` crate encodes it with error correction level H, `@svelte-put/qr`'s default,
+  and a `canvas` paints each row's runs of dark modules as quads, whole pixels each,
+  inside a four-module quiet zone. A test draws the runs into a bitmap and reads the link
+  back with `rqrr`.
 - `profile_editor.rs`: the user's own profile, opened with Edit profile: an avatar
   picked with `App::prompt_for_paths` (pictures only) or removed, display name and bio
   (gpui-component `Input` and `Textarea`), and the Public, Listed or Private visibility,
@@ -280,7 +288,7 @@ Problems and gaps:
   tested headlessly against real nodes, not yet by hand: threads (opened from a post's
   age, a quote or a reply's context, replies oldest first, a reply written there reaching
   the feed, a reply its author deleted leaving thread and feed), the profile's media
-  filter, Copy and follows lists, editing the own profile with an avatar, pasted images
+  filter, Copy, the QR dialog and follows lists, editing the own profile with an avatar, pasted images
   and dropped files in the composer, the lightbox and Save as, playing, pausing,
   seeking, muting and closing videos and sounds, and the feed's Top button.
   The clipboard image and the file drop come from the test platform; whether the Linux

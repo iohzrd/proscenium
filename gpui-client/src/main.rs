@@ -19,6 +19,7 @@ mod post;
 mod post_list;
 mod profile;
 mod profile_editor;
+mod qr;
 #[cfg(test)]
 mod test_node;
 mod thread;
