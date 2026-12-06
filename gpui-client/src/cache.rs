@@ -1,10 +1,15 @@
 use crate::node::Node;
 use crate::util::probe_image;
-use gpui_kit::{Context, Image, SharedString, Size};
+use gpui_kit::{Context, Image, SharedString, Size, Task};
 use proscenium_core::api;
-use proscenium_types::{Profile, short_id};
+use proscenium_types::{PostCounts, Profile, short_id};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Delay of a reload of all post counts after an event that names no post, as in the
+/// Svelte post actions: a sync sends many such events in a row.
+const ENGAGEMENT_RELOAD_DELAY: Duration = Duration::from_millis(500);
 
 /// The state of an image blob.
 pub enum Media {
@@ -14,13 +19,35 @@ pub enum Media {
     Failed(SharedString),
 }
 
-/// Profiles and decoded images shared by every view. Views observe the cache and redraw
-/// when a load finishes.
+/// What the user and others did with a post.
+pub struct Engagement {
+    pub counts: PostCounts,
+    pub bookmarked: bool,
+    /// The last action of the user on the post failed.
+    pub error: Option<SharedString>,
+}
+
+/// An action of the user on a post.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PostAction {
+    Like,
+    Repost,
+    Bookmark,
+}
+
+/// Profiles, decoded images and post engagement shared by every view. Views observe the
+/// cache and redraw when a load finishes.
 pub struct Cache {
     profiles: HashMap<String, Profile>,
     requested_profiles: HashSet<String>,
     /// Keyed by blob ticket.
     media: HashMap<String, Media>,
+    /// Keyed by post id.
+    engagement: HashMap<String, Engagement>,
+    /// Posts with an action of the user in progress.
+    acting: HashSet<String>,
+    /// A scheduled reload of all post counts.
+    engagement_reload: Option<Task<()>>,
 }
 
 impl Cache {
@@ -29,6 +56,9 @@ impl Cache {
             profiles: HashMap::new(),
             requested_profiles: HashSet::new(),
             media: HashMap::new(),
+            engagement: HashMap::new(),
+            acting: HashSet::new(),
+            engagement_reload: None,
         }
     }
 
@@ -57,6 +87,128 @@ impl Cache {
 
     pub fn media(&self, ticket: &str) -> Option<&Media> {
         self.media.get(ticket)
+    }
+
+    pub fn engagement(&self, post_id: &str) -> Option<&Engagement> {
+        self.engagement.get(post_id)
+    }
+
+    pub fn is_acting(&self, post_id: &str) -> bool {
+        self.acting.contains(post_id)
+    }
+
+    /// Load the counts and the bookmark state of the posts `ids` from storage.
+    pub fn load_engagement(
+        &mut self,
+        ids: impl IntoIterator<Item = String>,
+        cx: &mut Context<Self>,
+    ) {
+        let ids: Vec<String> = ids.into_iter().collect();
+        if ids.is_empty() {
+            return;
+        }
+        let lookup = Node::global(cx).call(move |state| async move {
+            let mut found = Vec::with_capacity(ids.len());
+            for id in ids {
+                let counts = api::get_post_counts(&state, id.clone()).await?;
+                let bookmarked = api::is_bookmarked(&state, id.clone()).await?;
+                found.push((id, counts, bookmarked));
+            }
+            Ok(found)
+        });
+        cx.spawn(async move |this, cx| match lookup.await {
+            Ok(found) => {
+                let _ = this.update(cx, |this, cx| {
+                    for (id, counts, bookmarked) in found {
+                        let error = this.engagement.remove(&id).and_then(|e| e.error);
+                        this.engagement.insert(
+                            id,
+                            Engagement {
+                                counts,
+                                bookmarked,
+                                error,
+                            },
+                        );
+                    }
+                    cx.notify();
+                });
+            }
+            Err(e) => log::warn!("loading post counts: {e}"),
+        })
+        .detach();
+    }
+
+    /// Load the engagement of every post loaded before again, after an event that does not
+    /// name the post. Reloads requested within `ENGAGEMENT_RELOAD_DELAY` of each other
+    /// run once.
+    pub fn reload_engagement(&mut self, cx: &mut Context<Self>) {
+        if self.engagement_reload.is_some() {
+            return;
+        }
+        let timer = cx.background_executor().timer(ENGAGEMENT_RELOAD_DELAY);
+        self.engagement_reload = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.engagement_reload = None;
+                let ids: Vec<String> = this.engagement.keys().cloned().collect();
+                this.load_engagement(ids, cx);
+            });
+        }));
+    }
+
+    /// Like or unlike, repost or undo the repost of, or bookmark or unbookmark the post
+    /// `post_id` by `author`, depending on its current state, then load its counts again.
+    pub fn act(&mut self, post_id: &str, author: &str, action: PostAction, cx: &mut Context<Self>) {
+        let Some(engagement) = self.engagement.get_mut(post_id) else {
+            return;
+        };
+        if !self.acting.insert(post_id.to_string()) {
+            return;
+        }
+        engagement.error = None;
+        let (id, author) = (post_id.to_string(), author.to_string());
+        let undo = match action {
+            PostAction::Like => engagement.counts.liked_by_me,
+            PostAction::Repost => engagement.counts.reposted_by_me,
+            PostAction::Bookmark => engagement.bookmarked,
+        };
+        let run = Node::global(cx).call(move |state| async move {
+            match (action, undo) {
+                (PostAction::Like, false) => api::like_post(&state, id, author).await.map(drop),
+                (PostAction::Like, true) => api::unlike_post(&state, id).await,
+                (PostAction::Repost, false) => api::repost(&state, id, author).await.map(drop),
+                (PostAction::Repost, true) => api::unrepost(&state, id).await,
+                (PostAction::Bookmark, _) => api::toggle_bookmark(&state, id).await.map(drop),
+            }
+        });
+        let id = post_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let result = run.await;
+            let _ = this.update(cx, |this, cx| {
+                this.acting.remove(&id);
+                match result {
+                    Ok(()) if action == PostAction::Repost => {
+                        crate::app::reposts_changed(id.clone(), !undo, cx);
+                    }
+                    Ok(()) => {}
+                    Err(e) => {
+                        let name = match (action, undo) {
+                            (PostAction::Like, false) => "Like",
+                            (PostAction::Like, true) => "Unlike",
+                            (PostAction::Repost, false) => "Repost",
+                            (PostAction::Repost, true) => "Undoing the repost",
+                            (PostAction::Bookmark, _) => "Bookmark",
+                        };
+                        if let Some(engagement) = this.engagement.get_mut(&id) {
+                            engagement.error = Some(format!("{name} failed: {e}").into());
+                        }
+                    }
+                }
+                this.load_engagement([id], cx);
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     #[cfg(test)]

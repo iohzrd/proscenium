@@ -43,6 +43,20 @@ pub fn open_conversation(pubkey: String, cx: &mut App) {
     navigate(cx, move |app, cx| app.show_conversation(pubkey, cx));
 }
 
+/// The user reposted `target`, or undid their repost of it: update the lists that show
+/// the user's own posts.
+pub fn reposts_changed(target: String, reposted: bool, cx: &mut App) {
+    navigate(cx, move |app, cx| {
+        app.feed
+            .update(cx, |feed, cx| feed.reposts_changed(&target, reposted, cx));
+        if let Some(profile) = &app.profile {
+            profile.update(cx, |profile, cx| {
+                profile.reposts_changed(&target, reposted, cx)
+            });
+        }
+    });
+}
+
 /// Return from a profile to the page it was opened from.
 pub fn go_back(cx: &mut App) {
     navigate(cx, AppView::back);
@@ -226,9 +240,20 @@ impl AppView {
         match event {
             AppEvent::FeedUpdated | AppEvent::MentionedInPost(_) => {
                 self.feed.update(cx, |feed, cx| feed.refresh(cx));
+                self.cache
+                    .update(cx, |cache, cx| cache.reload_engagement(cx));
                 if let Some(profile) = &self.profile {
                     profile.update(cx, |profile, cx| profile.refresh(cx));
                 }
+            }
+            AppEvent::InteractionReceived(interaction) => {
+                self.cache.update(cx, |cache, cx| {
+                    cache.load_engagement([interaction.target_post_id], cx)
+                });
+            }
+            AppEvent::InteractionDeleted { .. } => {
+                self.cache
+                    .update(cx, |cache, cx| cache.reload_engagement(cx));
             }
             AppEvent::ProfileUpdated(pubkey) => {
                 self.cache
@@ -511,5 +536,77 @@ pub mod tests {
 
         cx.update(|cx| open_conversation(peer.pubkey(), cx));
         wait_until(cx, |cx| unread(cx) == 0);
+    }
+
+    #[gpui_kit::test]
+    fn likes_reposts_and_bookmarks_on_a_peers_post(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let post = peer.run(|state| async move {
+            api::create_post(&state, "From Bea".into(), None, None, None, None, None).await
+        });
+        node.befriend(&peer);
+        let bea = peer.pubkey();
+        node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        let (window, app) = open(cx, node.take_events());
+        let cache = app.read_with(cx, |app, _| app.cache.clone());
+        let id = post.id.clone();
+        let state = move |cx: &mut TestAppContext| {
+            cache.read_with(cx, |cache, _| {
+                cache
+                    .engagement(&id)
+                    .filter(|_| !cache.is_acting(&id))
+                    .map(|e| {
+                        (
+                            e.counts.likes,
+                            e.counts.reposts,
+                            e.counts.reposted_by_me,
+                            e.bookmarked,
+                        )
+                    })
+            })
+        };
+        let (like, repost, bookmark) = (
+            format!("like-{}", post.id),
+            format!("repost-{}", post.id),
+            format!("bookmark-{}", post.id),
+        );
+        wait_until(cx, |cx| shows(window, &like, cx));
+        assert_eq!(state(cx), Some((0, 0, false, false)));
+
+        click(window, &like, cx);
+        wait_until(cx, |cx| state(cx) == Some((1, 0, false, false)));
+        let peer_likes = |peer: &TestNode| {
+            let id = post.id.clone();
+            peer.run(move |state| async move { api::get_post_counts(&state, id).await })
+                .likes
+        };
+        wait_until(cx, |_| peer_likes(&peer) == 1);
+
+        // The repost shows in the feed as the user's own post until it is undone.
+        click(window, &repost, cx);
+        wait_until(cx, |cx| state(cx) == Some((1, 1, true, false)));
+        let (own, target) = (node.pubkey(), post.id.clone());
+        let reposts = node.run(move |state| async move {
+            let feed = api::get_feed(&state, None, None, None).await?;
+            Ok(feed
+                .into_iter()
+                .filter(|p| p.author == own && p.quote_of.as_deref() == Some(target.as_str()))
+                .collect::<Vec<_>>())
+        });
+        let shown_repost = format!("author-{}", reposts[0].id);
+        wait_until(cx, |cx| shows(window, &shown_repost, cx));
+        click(window, &repost, cx);
+        wait_until(cx, |cx| state(cx) == Some((1, 0, false, false)));
+        assert!(!shows(window, &shown_repost, cx));
+
+        click(window, &bookmark, cx);
+        wait_until(cx, |cx| state(cx) == Some((1, 0, false, true)));
+        click(window, &like, cx);
+        wait_until(cx, |cx| state(cx) == Some((0, 0, false, true)));
+        wait_until(cx, |_| peer_likes(&peer) == 0);
     }
 }

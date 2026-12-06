@@ -61,7 +61,10 @@ other over loopback, with each endpoint told the other's address, so no network 
 - `post_list.rs` / `feed.rs` / `post.rs`: a variable-height virtual list (`ListState`),
   newest first, that asks for the next page as the end comes into view and inserts new
   posts at the top with `splice`; the feed and the profile page share it. Clicking an
-  author opens their profile. Post and message text is a selectable gpui-component `TextView`, fed Markdown
+  author opens their profile. Below each post: Like, the reply count, Repost and Bookmark
+  as text labels (Svelte's symbols may have no glyph in GPUI's fonts), with counts read
+  from storage again after each action and interaction event, as in the Svelte post
+  actions. Post and message text is a selectable gpui-component `TextView`, fed Markdown
   that `util::body_markdown` escapes so that the text renders literally; mentions become
   `@Name` links to the profile and web addresses become links that open in the browser. Images are
   `gpui::Image`s from blob bytes, sized from their headers (`util::probe_image`).
@@ -89,7 +92,8 @@ other over loopback, with each endpoint told the other's address, so no network 
 - `attachments.rs`: files picked with `App::prompt_for_paths` and added to the blob store,
   shown with Remove buttons; the composer and the message input share it. The headless
   tests answer the prompt with `simulate_path_prompt_response`.
-- `cache.rs`: profiles and images, with their sizes, shared by all views.
+- `cache.rs`: profiles, images with their sizes, and post counts and bookmark state,
+  shared by all views; the post actions run here so every card of a post updates.
 
 ## Findings
 

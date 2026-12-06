@@ -85,6 +85,24 @@ impl PostList {
         &self.posts[..count]
     }
 
+    /// Remove the reposts of `target` by `author`. Returns whether any was shown.
+    pub fn drop_reposts(&mut self, author: &str, target: &str) -> bool {
+        let mut dropped = false;
+        for ix in (0..self.posts.len()).rev() {
+            let post = &self.posts[ix];
+            if post.author == author
+                && post.quote_of.as_deref() == Some(target)
+                && post.content.is_empty()
+                && post.media.is_empty()
+            {
+                self.posts.remove(ix);
+                self.list.splice(ix..ix + 1, 0);
+                dropped = true;
+            }
+        }
+        dropped
+    }
+
     /// Add a page of older posts at the end, without those already shown. Returns the
     /// added posts.
     pub fn append(&mut self, posts: Vec<Post>) -> &[Post] {
@@ -135,6 +153,7 @@ fn sort_newest_first(posts: &mut [Post]) {
 pub fn load_related(posts: &[Post], cache: &Entity<Cache>, cx: &mut App) {
     let mut pubkeys = Vec::new();
     let mut images = Vec::new();
+    let ids: Vec<String> = posts.iter().map(|p| p.id.clone()).collect();
     for post in posts {
         pubkeys.push(post.author.clone());
         pubkeys.extend(post.reply_to_author.clone());
@@ -149,6 +168,7 @@ pub fn load_related(posts: &[Post], cache: &Entity<Cache>, cx: &mut App) {
     }
     cache.update(cx, |cache, cx| {
         cache.load_profiles(pubkeys, cx);
+        cache.load_engagement(ids, cx);
         for ticket in images {
             cache.load_image(ticket, Some(AUTO_FETCH_MAX_BYTES), cx);
         }

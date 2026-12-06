@@ -1,5 +1,5 @@
 use crate::app::open_profile;
-use crate::cache::{Cache, Media};
+use crate::cache::{Cache, Media, PostAction};
 use crate::util::{
     AUTO_FETCH_MAX_BYTES, body_markdown, fit, format_size, is_image, mention_link_pubkey,
     relative_time,
@@ -10,8 +10,8 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, div, img, px,
-    size,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, div, img,
+    prelude::*, px, size,
 };
 use proscenium_types::{MediaAttachment, Post, short_id};
 
@@ -129,7 +129,88 @@ pub fn post_card(post: &Post, cache: &Entity<Cache>, cx: &App) -> Div {
             ),
         );
     }
-    card
+    card.children(post_actions(post, cache, cx))
+}
+
+/// Like, reply count, repost and bookmark, once the post's counts are loaded. Each action
+/// is the opposite of the current state: Like or Unlike, and so on.
+fn post_actions(post: &Post, cache: &Entity<Cache>, cx: &App) -> Option<impl IntoElement> {
+    let theme = cx.theme();
+    let data = cache.read(cx);
+    let engagement = data.engagement(&post.id)?;
+    let counts = &engagement.counts;
+    let action = |action: PostAction, label: &str, count: u32, active: bool| {
+        let name = match action {
+            PostAction::Like => "like",
+            PostAction::Repost => "repost",
+            PostAction::Bookmark => "bookmark",
+        };
+        let (cache, id, author) = (cache.clone(), post.id.clone(), post.author.clone());
+        div()
+            .id(SharedString::from(format!("{name}-{}", post.id)))
+            .test_support()
+            .cursor_pointer()
+            .when(active, |this| this.text_color(theme.primary))
+            .hover(|this| this.text_color(theme.foreground))
+            .child(if count > 0 {
+                format!("{label} {count}")
+            } else {
+                label.to_string()
+            })
+            .on_click(move |_, _, cx| {
+                cache.update(cx, |cache, cx| cache.act(&id, &author, action, cx));
+            })
+    };
+    let row = h_flex()
+        .gap_4()
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .when(data.is_acting(&post.id), |row| row.opacity(0.5))
+        .child(action(
+            PostAction::Like,
+            if counts.liked_by_me { "Liked" } else { "Like" },
+            counts.likes,
+            counts.liked_by_me,
+        ))
+        .when(counts.replies > 0, |row| {
+            row.child(format!(
+                "{} {}",
+                counts.replies,
+                if counts.replies == 1 {
+                    "reply"
+                } else {
+                    "replies"
+                }
+            ))
+        })
+        .child(action(
+            PostAction::Repost,
+            if counts.reposted_by_me {
+                "Reposted"
+            } else {
+                "Repost"
+            },
+            counts.reposts,
+            counts.reposted_by_me,
+        ))
+        .child(action(
+            PostAction::Bookmark,
+            if engagement.bookmarked {
+                "Bookmarked"
+            } else {
+                "Bookmark"
+            },
+            0,
+            engagement.bookmarked,
+        ));
+    Some(
+        v_flex()
+            .gap_1()
+            .child(row)
+            .when_some(engagement.error.clone(), |this, error| {
+                this.child(div().text_xs().text_color(theme.danger).child(error))
+            }),
+    )
 }
 
 /// An attachment: the image when it is loaded, otherwise a row naming the file with a

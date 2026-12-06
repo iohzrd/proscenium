@@ -88,6 +88,15 @@ impl FeedView {
         .detach();
     }
 
+    /// The user reposted `target`, or undid their repost of it.
+    pub fn reposts_changed(&mut self, target: &str, reposted: bool, cx: &mut Context<Self>) {
+        if reposted {
+            self.refresh(cx);
+        } else if self.posts.drop_reposts(Node::global(cx).pubkey(), target) {
+            cx.notify();
+        }
+    }
+
     fn load_more(&mut self, cx: &mut Context<Self>) {
         if self.loading || self.exhausted {
             return;

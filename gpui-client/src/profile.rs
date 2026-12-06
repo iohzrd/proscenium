@@ -297,6 +297,18 @@ impl ProfileView {
         .detach();
     }
 
+    /// The user reposted `target`, or undid their repost of it.
+    pub fn reposts_changed(&mut self, target: &str, reposted: bool, cx: &mut Context<Self>) {
+        if !self.own {
+            return;
+        }
+        if reposted {
+            self.refresh(cx);
+        } else if self.posts.drop_reposts(&self.pubkey, target) {
+            cx.notify();
+        }
+    }
+
     fn toggle_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.toggling {
             return;
