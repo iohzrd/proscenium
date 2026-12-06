@@ -185,6 +185,24 @@ pub async fn set_accent_color(state: &Arc<AppState>, name: String) -> CmdResult<
         .await
 }
 
+/// The interface size the user chose, in percent of the client's default size, or `None`
+/// if none was chosen or the stored value is not a percentage.
+pub async fn get_ui_scale(state: &Arc<AppState>) -> CmdResult<Option<u32>> {
+    let stored = state.storage.get_preference(preferences::UI_SCALE).await?;
+    Ok(stored.and_then(|value| value.parse().ok()))
+}
+
+/// Store the interface size `percent`, in percent of the client's default size.
+pub async fn set_ui_scale(state: &Arc<AppState>, percent: u32) -> CmdResult<()> {
+    if percent == 0 {
+        return Err("invalid interface scale".into());
+    }
+    state
+        .storage
+        .set_preference(preferences::UI_SCALE, &percent.to_string())
+        .await
+}
+
 pub async fn get_audio_output_device(state: &Arc<AppState>) -> CmdResult<Option<String>> {
     state
         .storage

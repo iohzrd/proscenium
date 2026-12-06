@@ -7,7 +7,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
 use gpui_kit::{
     App, Context, EventEmitter, FontWeight, IntoElement, ParentElement, Render, SharedString,
-    Styled, TestSupportExt, Window, div, prelude::*, px,
+    Styled, TestSupportExt, Window, div, prelude::*, rems,
 };
 use proscenium_core::api;
 use std::sync::LazyLock;
@@ -114,7 +114,7 @@ pub fn terms_version() -> &'static str {
 
 /// Show `document` in a dialog.
 pub fn open_document(document: Document, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let theme = cx.theme();
         let (muted, foreground) = (theme.muted_foreground, theme.foreground);
         let blocks = document.blocks().iter().map(|block| match block {
@@ -144,12 +144,12 @@ pub fn open_document(document: Document, window: &mut Window, cx: &mut App) {
         });
         dialog
             .title(document.title())
-            .w(px(640.))
+            .w(rems(40.).to_pixels(window.rem_size()))
             .child(
                 div()
                     .id("legal-document")
                     .test_support()
-                    .max_h(px(520.))
+                    .max_h(rems(32.5))
                     .overflow_y_scroll()
                     .child(
                         v_flex()
@@ -237,7 +237,7 @@ impl Render for TermsGate {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(420.))
+                    .max_w(rems(26.25))
                     .gap_4()
                     .items_center()
                     .child(

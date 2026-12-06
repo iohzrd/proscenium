@@ -31,6 +31,7 @@ mod profile;
 mod profile_editor;
 mod qr;
 mod recovery;
+mod scale;
 mod servers;
 mod stage;
 #[cfg(test)]
@@ -56,6 +57,8 @@ struct Started {
     runtime: Runtime,
     node: Node,
     messages: UnboundedReceiver<UiMessage>,
+    /// The stored interface scale, in percent.
+    scale: Option<u32>,
 }
 
 fn start_node(data_dir: PathBuf) -> Result<Started, Error> {
@@ -65,11 +68,18 @@ fn start_node(data_dir: PathBuf) -> Result<Started, Error> {
     let (tx, messages) = tokio::sync::mpsc::unbounded_channel();
     let state = runtime.block_on(proscenium_core::start(data_dir, Arc::new(GpuiFrontend(tx))))?;
     let pubkey = runtime.block_on(proscenium_core::api::get_pubkey(&state))?;
+    let scale = runtime
+        .block_on(proscenium_core::api::get_ui_scale(&state))
+        .unwrap_or_else(|e| {
+            log::warn!("loading the interface scale: {e}");
+            None
+        });
     let node = Node::new(state, runtime.handle().clone(), pubkey);
     Ok(Started {
         runtime,
         node,
         messages,
+        scale,
     })
 }
 
@@ -77,11 +87,14 @@ fn start_node(data_dir: PathBuf) -> Result<Started, Error> {
 fn launch(
     node: Node,
     messages: UnboundedReceiver<UiMessage>,
+    scale: Option<u32>,
     options: WindowOptions,
     cx: &mut App,
 ) {
     gpui_kit::init(cx);
     Theme::change(ThemeMode::Dark, None, cx);
+    scale::init(cx);
+    scale::apply(scale.unwrap_or(scale::DEFAULT_SCALE), cx);
     cx.set_global(node);
 
     // GPUI gives quit handlers a fraction of a second, and the node may need several
@@ -122,6 +135,7 @@ pub fn run() -> Result<(), Error> {
         runtime,
         node,
         messages,
+        scale,
     } = start_node(data_dir)?;
 
     gpui_kit::application()
@@ -146,7 +160,7 @@ pub fn run() -> Result<(), Error> {
                 app_id: Some("com.proscenium.gpui".into()),
                 ..Default::default()
             };
-            launch(node, messages, options, cx);
+            launch(node, messages, scale, options, cx);
         });
     drop(runtime);
     Ok(())

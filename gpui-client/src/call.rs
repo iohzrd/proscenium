@@ -4,12 +4,13 @@
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::avatar;
+use crate::scale::ScaledAvatar;
 use gpui_kit::base::Selectable;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString,
-    Styled, Task, TestSupportExt, Window, div, hsla, prelude::*, px,
+    Styled, Task, TestSupportExt, Window, div, hsla, prelude::*, rems,
 };
 use proscenium_core::error::CmdResult;
 use proscenium_core::{AppState, api};
@@ -275,7 +276,7 @@ impl Render for CallView {
         );
         let cache = self.cache.read(cx);
         let name = cache.display_name(&self.peer);
-        let picture = avatar(cache, &self.peer).large();
+        let picture = avatar(cache, &self.peer).scaled(Size::Large);
         let actions = match self.state {
             CallState::Ringing => h_flex().child(
                 Button::new("call-cancel")
@@ -343,7 +344,7 @@ impl Render for CallView {
             .bg(hsla(0., 0., 0., 0.6))
             .child(
                 v_flex()
-                    .w(px(320.))
+                    .w(rems(20.))
                     .gap_3()
                     .p_6()
                     .items_center()

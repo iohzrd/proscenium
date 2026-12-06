@@ -7,10 +7,11 @@ use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::{CardActions, avatar, post_card};
 use crate::post_list::load_related;
+use crate::scale::ScaledAvatar;
 use crate::util::relative_time;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Entity, FontWeight, IntoElement, ListAlignment, ListState,
     ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt, Window, div, list,
@@ -468,7 +469,11 @@ impl ActivityView {
                 .min_w_0()
                 .cursor_pointer()
                 .on_click(move |_, _, cx| open_profile(target.clone(), cx))
-                .child(avatar(cache, &notification.actor).small().flex_shrink_0())
+                .child(
+                    avatar(cache, &notification.actor)
+                        .scaled(Size::Small)
+                        .flex_shrink_0(),
+                )
                 .child(
                     div()
                         .min_w_0()

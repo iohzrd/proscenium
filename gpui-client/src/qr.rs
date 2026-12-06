@@ -1,12 +1,13 @@
 //! The profile QR code, as the Svelte profile's QR dialog: a `proscenium://` link to the
 //! profile, encoded with error correction level H like `@svelte-put/qr`'s default.
 
+use crate::scale;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext, Bounds, ClipboardItem, Context, IntoElement, ParentElement, Pixels, Render,
     SharedString, Styled, Task, TestSupportExt, Window, canvas, div, fill, point, prelude::*, px,
-    size,
+    rems, size,
 };
 use qrcode::{Color, EcLevel, QrCode};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use std::time::Duration;
 /// Light modules around the code, as the QR specification asks of readers' surroundings.
 const QUIET_ZONE: usize = 4;
 
-/// Largest side of the drawn code, quiet zone included.
+/// Largest side of the drawn code, quiet zone included, at the default interface scale.
 const MAX_SIDE: f32 = 240.;
 
 /// The link the Svelte profile encodes: the profile's public key and, when known, the
@@ -96,8 +97,9 @@ impl QrMatrix {
 
 /// The code drawn black on white, each module a whole number of pixels so that none
 /// blur.
-pub fn code_element(matrix: Arc<QrMatrix>) -> impl IntoElement {
-    let module = (MAX_SIDE / matrix.side() as f32).floor().max(1.);
+pub fn code_element(matrix: Arc<QrMatrix>, cx: &App) -> impl IntoElement {
+    let max_side = MAX_SIDE * scale::factor(cx);
+    let module = (max_side / matrix.side() as f32).floor().max(1.);
     let side = px(module * matrix.side() as f32);
     let module = px(module);
     div()
@@ -161,7 +163,7 @@ impl Render for ProfileQr {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let code = match &self.matrix {
-            Some(matrix) => code_element(matrix.clone()).into_any_element(),
+            Some(matrix) => code_element(matrix.clone(), cx).into_any_element(),
             None => div()
                 .text_sm()
                 .text_color(theme.danger)
@@ -211,10 +213,10 @@ impl Render for ProfileQr {
 /// Open the QR dialog of the profile `pubkey`, whose first device is `node_id`.
 pub fn open_profile_qr(pubkey: &str, node_id: Option<&str>, window: &mut Window, cx: &mut App) {
     let content = cx.new(|_| ProfileQr::new(profile_link(pubkey, node_id)));
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, window, _| {
         dialog
             .title("Profile QR code")
-            .w(px(340.))
+            .w(rems(21.25).to_pixels(window.rem_size()))
             .child(content.clone())
             .footer(
                 Button::new("qr-close")

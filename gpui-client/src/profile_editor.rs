@@ -1,15 +1,16 @@
 use crate::cache::{Cache, Media};
 use crate::node::Node;
+use crate::scale::ScaledAvatar;
 use crate::util::is_image;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement,
     PathPromptOptions, Render, SharedString, Styled, Subscription, TestSupportExt, Window, div,
-    prelude::*, px,
+    prelude::*, rems,
 };
 use proscenium_core::api;
 use proscenium_types::{Profile, Visibility};
@@ -352,7 +353,7 @@ impl Render for ProfileEditor {
         let avatar = h_flex()
             .gap_3()
             .items_center()
-            .child(preview.large())
+            .child(preview.scaled(Size::Large))
             .child(
                 Button::new("avatar-pick")
                     .label(if self.uploading {
@@ -500,7 +501,7 @@ impl Render for ProfileEditor {
         };
         v_flex()
             .gap_3()
-            .max_w(px(560.))
+            .max_w(rems(35.))
             .child(
                 div()
                     .text_lg()
@@ -540,7 +541,7 @@ mod tests {
     use crate::profile::ProfileView;
     use crate::test_node::{TestNode, png_file, wait_until};
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions, size};
+    use gpui_kit::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
 
     #[gpui_kit::test]
     fn the_own_profile_is_edited_and_saved(cx: &mut TestAppContext) {

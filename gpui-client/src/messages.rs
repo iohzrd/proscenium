@@ -2,6 +2,7 @@ use crate::attachments::{Attachments, take_paste};
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::{attachment_view, author, avatar, body};
+use crate::scale::ScaledAvatar;
 use crate::util::{
     AUTO_FETCH_MAX_BYTES, clock_time, day_label, is_image, local_date, relative_time,
 };
@@ -11,12 +12,12 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::message::MessageAlignment;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, ExternalPaths, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    IntoElement, ParentElement, Rems, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window, div,
-    prelude::*, px,
+    prelude::*, rems,
 };
 use jiff::tz::TimeZone;
 use proscenium_core::api;
@@ -42,7 +43,7 @@ const TYPING_SIGNAL_INTERVAL: Duration = Duration::from_secs(3);
 const TYPING_DISPLAY: Duration = Duration::from_secs(4);
 
 /// Below this window width Messages shows the conversation list or a thread, not both.
-const TWO_PANES_MIN_WIDTH: Pixels = px(900.);
+const TWO_PANES_MIN_WIDTH: Rems = rems(56.25);
 
 /// Direct messages: the conversation list beside the open conversation, or one of the two
 /// in a narrow window.
@@ -646,7 +647,7 @@ impl MessagesView {
                 .cursor_pointer()
                 .when(active, |row| row.bg(theme.accent))
                 .hover(|row| row.bg(theme.accent))
-                .child(avatar(cache, &peer).small())
+                .child(avatar(cache, &peer).scaled(Size::Small))
                 .child(
                     v_flex()
                         .flex_1()
@@ -698,7 +699,7 @@ impl MessagesView {
             v_flex().size_full()
         } else {
             v_flex()
-                .w(px(300.))
+                .w(rems(18.75))
                 .flex_shrink_0()
                 .h_full()
                 .border_r_1()
@@ -893,7 +894,8 @@ fn message_row(bubble: Bubble, meta: impl IntoElement, own: bool, cx: &App) -> A
 
 impl Render for MessagesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let narrow = window.viewport_size().width < TWO_PANES_MIN_WIDTH;
+        let narrow =
+            window.viewport_size().width < TWO_PANES_MIN_WIDTH.to_pixels(window.rem_size());
         if narrow {
             return match self.active.clone() {
                 Some(peer) => self.render_thread(&peer, true, cx).into_any_element(),
@@ -931,7 +933,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         AnyWindowHandle, Bounds, ElementId, Image, ImageFormat, Point, TestAppContext,
-        VisualTestContext, WindowBounds, WindowOptions, size,
+        VisualTestContext, WindowBounds, WindowOptions, px, size,
     };
     use proscenium_core::host::AppEvent;
     use proscenium_types::MediaAttachment;

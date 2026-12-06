@@ -12,7 +12,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FontWeight, Global,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, TestSupportExt,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*, rems,
 };
 use proscenium_core::api;
 use std::time::Duration;
@@ -563,7 +563,7 @@ impl Render for WelcomeView {
                     .child(
                         v_flex()
                             .w_full()
-                            .max_w(px(460.))
+                            .max_w(rems(28.75))
                             .gap_4()
                             .when(self.removed, |page| {
                                 page.child(

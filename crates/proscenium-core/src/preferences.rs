@@ -7,6 +7,8 @@ pub const SHARE_FOLLOWERS: &str = "share_followers";
 pub const AUDIO_INPUT_DEVICE: &str = "audio_input_device";
 pub const AUDIO_OUTPUT_DEVICE: &str = "audio_output_device";
 pub const ACCENT_COLOR: &str = "accent_color";
+/// The size of the interface, in percent of the client's default size.
+pub const UI_SCALE: &str = "ui_scale";
 /// The "Last updated" date of the terms of use the user accepted on this device.
 pub const TERMS_ACCEPTED: &str = "terms_accepted";
 

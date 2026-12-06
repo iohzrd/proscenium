@@ -5,13 +5,14 @@
 
 use crate::app::open_stage;
 use crate::node::Node;
+use crate::scale::ScaledAvatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement,
     ParentElement, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div,
-    prelude::*, px, relative,
+    prelude::*, relative, rems,
 };
 use proscenium_core::api;
 use proscenium_core::error::CmdResult;
@@ -558,7 +559,7 @@ pub fn live_panel(model: &StageModel, cx: &App) -> Option<AnyElement> {
         v_flex()
             .id("live-panel")
             .test_support()
-            .w(px(280.))
+            .w(rems(17.5))
             .h_full()
             .flex_none()
             .gap_3()
@@ -721,7 +722,7 @@ impl Render for StageIndicator {
             .border_b_1()
             .border_color(border)
             .bg(surface)
-            .child(div().size(px(8.)).rounded_full().bg(danger))
+            .child(div().size_2().rounded_full().bg(danger))
             .child(
                 h_flex()
                     .id("indicator-open")
@@ -1056,7 +1057,7 @@ impl StageView {
         let card = |heading: &'static str| {
             v_flex()
                 .flex_1()
-                .min_w(px(220.))
+                .min_w(rems(13.75))
                 .gap_2()
                 .p_4()
                 .rounded_lg()
@@ -1069,7 +1070,7 @@ impl StageView {
         v_flex()
             .gap_4()
             .p_6()
-            .max_w(px(640.))
+            .max_w(rems(40.))
             .child(
                 div()
                     .text_2xl()
@@ -1197,7 +1198,7 @@ impl StageView {
                 participant.pubkey
             )))
             .test_support()
-            .w(px(96.))
+            .w(rems(6.))
             .gap_1()
             .p_2()
             .items_center()
@@ -1212,7 +1213,7 @@ impl StageView {
             .child(
                 gpui_kit::component::avatar::Avatar::new()
                     .name(SharedString::from(name.clone()))
-                    .large(),
+                    .scaled(Size::Large),
             )
             .child(
                 h_flex()
@@ -1298,7 +1299,7 @@ impl StageView {
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .child(div().size(px(8.)).rounded_full().bg(danger))
+                        .child(div().size_2().rounded_full().bg(danger))
                         .child(
                             div()
                                 .id("stage-title")
@@ -1443,7 +1444,7 @@ impl StageView {
                 .collect()
         };
         let chat_panel = v_flex()
-            .w(px(260.))
+            .w(rems(16.25))
             .flex_none()
             .gap_2()
             .p_2()
@@ -1455,8 +1456,8 @@ impl StageView {
                     .id("stage-chat")
                     .test_support()
                     .flex_1()
-                    .min_h(px(160.))
-                    .max_h(px(360.))
+                    .min_h(rems(10.))
+                    .max_h(rems(22.5))
                     .gap_1()
                     .overflow_y_scroll()
                     .children(messages),
@@ -1548,7 +1549,7 @@ impl StageView {
                 .id(SharedString::from(format!("floating-{id}")))
                 .test_support()
                 .absolute()
-                .bottom(px(72.))
+                .bottom(rems(4.5))
                 .left(relative(x))
                 .text_2xl()
                 .child(emoji)
@@ -1711,11 +1712,11 @@ impl StageView {
             .id("participant-actions")
             .test_support()
             .absolute()
-            .top(px(96.))
+            .top(rems(6.))
             .left_0()
             .right_0()
             .mx_auto()
-            .w(px(280.))
+            .w(rems(17.5))
             .gap_2()
             .p_3()
             .rounded_lg()
@@ -1773,7 +1774,7 @@ mod tests {
     use crate::app::tests::{click, open, open_sized, shows};
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, size};
+    use gpui_kit::{TestAppContext, px, size};
     use proscenium_core::host::AppEvent;
 
     fn pubkey() -> String {

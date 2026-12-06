@@ -98,7 +98,7 @@ plays through a fakesink.
   confirmations and restart requests over a channel that the window's task drains.
 - `app.rs`: navigation (a sidebar, with gpui-component's `Badge` counting unread
   notifications and messages on the Activity and Messages buttons; in a window narrower
-  than 600 px, the Svelte `BottomNav`: Feed, Activity, Messages, Discover and Stage in a
+  than 600 px at the default interface size, the Svelte `BottomNav`: Feed, Activity, Messages, Discover and Stage in a
   bar along the bottom, and the own profile, Follows and Preferences in its More menu),
   the
   node event loop, confirmations (`Window::prompt`) and restart (`App::restart`). The root
@@ -146,7 +146,7 @@ plays through a fakesink.
   10,000-byte limit and Post is disabled over it; the message input shows the count only
   over its limit, as the Svelte composers do.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
-  following, prepending older pages) with `Bubble`s; below 900 px, one of the two with a
+  following, prepending older pages) with `Bubble`s; below 900 px at the default size, one of the two with a
   Back button. Attach and Send buttons sit beside the input. Messages show their local time on a
   24-hour clock and a divider ("Today", "Yesterday", "Mar 5") starts each day, both from
   jiff with the system time zone; the Svelte view uses the locale's clock format, which
@@ -204,7 +204,8 @@ plays through a fakesink.
 - `preferences.rs`: the Svelte Preferences page: the device's Node ID and the public key
   with Copy buttons, a summary of the discovery servers with a button to the Servers
   page, a button to the devices page, the privacy switches (mDNS discovery, DHT discovery, sharing whom one follows and
-  who follows one), the accent color, the audio input and output device, the recovery
+  who follows one), the accent color, the interface size (not in the Svelte page), the
+  audio input and output device, the recovery
   phrase, Quit, the terms of use and privacy policy, and "Delete all data". The audio devices are listed only once "Choose devices" is pressed,
   since listing them opens each one (cpal's `supported_input_configs` opens the PCM).
   Deleting all data asks through the core's own confirmation (`Frontend::confirm`, a
@@ -246,11 +247,18 @@ plays through a fakesink.
   Other pages show a bar with the stage, Mute and Leave. Stages announced by followed
   users are shown above the feed with Join, which opens the Stage page with the ticket
   filled in, until the stage ends or its announcement is not repeated for two minutes;
-  a window at least 1150 px wide also shows them beside every page, as the Svelte
+  a window at least 1150 px wide at the default size also shows them beside every page, as the Svelte
   `RightSidebar`.
 - `accent.rs`: the Svelte accent presets (`src/lib/accent.ts`), applied to
   gpui-component's theme: primary buttons, focus rings and links. The stored accent is
   applied at startup.
+- `scale.rs`: the interface size, 75% to 200% in nine steps, stored in the node's
+  preferences (`api::get_ui_scale` / `set_ui_scale`) and applied before the window
+  opens. gpui-component sets the window's rem to the theme's font size, so the scale sets
+  the font sizes and every length in rems follows: the client gives its widths, heights
+  and the layout breakpoints in rems, and multiplies image and QR code sizes by the scale.
+  gpui-component sizes avatars in pixels; `ScaledAvatar` replaces that with a box in
+  rems. Ctrl (Cmd on macOS) with `=`/`+`, `-` and `0` change it too.
 - `profile.rs`: a user's avatar, name and bio, their public key and node IDs with Copy
   buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that opens the
   conversation (`app::open_conversation`), follow and unfollow (confirmed with
@@ -354,7 +362,16 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 21,400 lines of Rust, tests included, plus
+- **Interface scale.** GPUI's rem makes a browser-style zoom cheap: one font size in the
+  theme scales gpui-component's controls and every length given in rems, and the
+  breakpoints compare the window width with rems, so a larger size moves to the narrow
+  layout as a zoomed browser does. Lengths given in pixels need converting, and
+  gpui-component's avatars (pixel sizes) need overriding. Checked on the Android
+  emulator from 75% to 200% on the welcome and Preferences pages: at 200% a phone is
+  about 200 logical pixels wide, and they fit once three rows were made to wrap; the
+  other pages were not looked at at large sizes. A headless test checks the sizes, the
+  layout switch and the keys.
+- **Size of the code.** The client is about 21,700 lines of Rust, tests included, plus
   the 230-line demo peer, the 1,400-line vendored video player and the 11,200 lines
   (Rust and Java) of the vendored gpui-mobile fork.
 

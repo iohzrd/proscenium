@@ -24,6 +24,7 @@ fn android_main(app: AndroidApp) {
         runtime,
         node,
         messages,
+        scale,
     } = match start_node(data_dir) {
         Ok(started) => started,
         Err(e) => {
@@ -40,6 +41,6 @@ fn android_main(app: AndroidApp) {
     // The platform's event loop runs inside `run` until the activity is destroyed.
     Application::with_platform(platform.into_rc())
         .with_assets(assets::AppAssets)
-        .run(move |cx| launch(node, messages, WindowOptions::default(), cx));
+        .run(move |cx| launch(node, messages, scale, WindowOptions::default(), cx));
     drop(runtime);
 }

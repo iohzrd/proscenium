@@ -3,12 +3,13 @@
 //! sound through a `playbin` of its own. Desktop only: GStreamer is needed at run time.
 
 use crate::node::Node;
+use crate::scale;
 use crate::util::fit;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, px, size,
+    Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, px, rems, size,
 };
 use gpui_video_player::gst::prelude::*;
 use gpui_video_player::{Url, Video, VideoOptions, gst, video};
@@ -572,7 +573,9 @@ impl Render for Player {
             Clip::Video(clip) => {
                 let (width, height) = clip.size();
                 let (width, height) = (width.max(1) as u32, height.max(1) as u32);
-                let shown = fit(size(width, height), size(px(480.), px(360.)));
+                let factor = scale::factor(cx);
+                let shown = fit(size(width, height), size(px(480.), px(360.)))
+                    .map(|length| length * factor);
                 Some(
                     div()
                         .id(SharedString::from(format!("video-{hash}")))
@@ -616,7 +619,7 @@ impl Render for Player {
                             .id(SharedString::from(format!("seek-{hash}")))
                             .test_support()
                             .flex_1()
-                            .min_w(px(48.))
+                            .min_w(rems(3.))
                             .children(ready.seek.as_ref().map(|(slider, _)| {
                                 Slider::new(slider).accessibility_label("Position")
                             })),
@@ -639,7 +642,7 @@ impl Render for Player {
                             .id(SharedString::from(format!("volume-{hash}")))
                             .test_support()
                             .flex_shrink_0()
-                            .w(px(56.))
+                            .w(rems(3.5))
                             .child(Slider::new(&ready.volume.0).accessibility_label("Volume")),
                     )
                     .child(close),

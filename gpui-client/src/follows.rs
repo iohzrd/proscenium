@@ -5,10 +5,11 @@ use crate::app::{open_profile, reload_feed};
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::avatar;
+use crate::scale::ScaledAvatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement,
     PromptLevel, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div,
@@ -427,7 +428,7 @@ impl FollowsView {
                     .items_center()
                     .cursor_pointer()
                     .on_click(move |_, _, cx| open_profile(target.clone(), cx))
-                    .child(avatar(cache, pubkey).flex_shrink_0())
+                    .child(avatar(cache, pubkey).scaled(Size::Medium).flex_shrink_0())
                     .child(
                         v_flex()
                             .min_w_0()

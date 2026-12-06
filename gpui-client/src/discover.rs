@@ -3,11 +3,12 @@
 
 use crate::app::{open_profile, open_servers, reload_feed};
 use crate::node::Node;
+use crate::scale::ScaledAvatar;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, AppContext, Context, Entity, FontWeight, IntoElement,
     ParentElement, PromptLevel, Render, SharedString, Styled, Subscription, TestSupportExt, Window,
@@ -491,7 +492,12 @@ impl DiscoverView {
                     .items_center()
                     .cursor_pointer()
                     .on_click(move |_, _, cx| open_profile(target.clone(), cx))
-                    .child(Avatar::new().name(name.clone()).flex_shrink_0())
+                    .child(
+                        Avatar::new()
+                            .name(name.clone())
+                            .scaled(Size::Medium)
+                            .flex_shrink_0(),
+                    )
                     .child(
                         v_flex()
                             .flex_1()

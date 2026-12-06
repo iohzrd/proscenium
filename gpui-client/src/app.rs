@@ -14,6 +14,7 @@ use crate::post::avatar;
 use crate::post_list::PostListOwner;
 use crate::preferences::PreferencesView;
 use crate::profile::ProfileView;
+use crate::scale::ScaledAvatar;
 use crate::servers::ServersView;
 use crate::stage::{self, LiveStage, StageIndicator, StageModel, StageView};
 use crate::thread::ThreadView;
@@ -21,11 +22,11 @@ use crate::welcome::{Finished, WelcomeView};
 use gpui_kit::assets;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Size, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement,
-    ParentElement, Pixels, PromptLevel, Render, StatefulInteractiveElement, Styled, Subscription,
-    Task, TestSupportExt, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    ParentElement, PromptLevel, Rems, Render, StatefulInteractiveElement, Styled, Subscription,
+    Task, TestSupportExt, WeakEntity, Window, div, prelude::FluentBuilder, rems,
 };
 use proscenium_core::api;
 use proscenium_core::host::AppEvent;
@@ -34,13 +35,13 @@ use std::collections::BTreeSet;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// Below this window width the navigation is a bar below the page instead of a sidebar.
-const NARROW_WIDTH: Pixels = px(600.);
+const NARROW_WIDTH: Rems = rems(37.5);
 
 /// From this window width the live stages are also shown in a panel beside the page.
-const WIDE_WIDTH: Pixels = px(1150.);
+const WIDE_WIDTH: Rems = rems(71.875);
 
 /// The height of the bottom navigation bar.
-const TAB_BAR_HEIGHT: Pixels = px(56.);
+const TAB_BAR_HEIGHT: Rems = rems(3.5);
 
 /// Most pages kept for going back.
 const MAX_HISTORY: usize = 20;
@@ -844,6 +845,7 @@ impl Render for AppView {
             .child("Proscenium");
         // Clear of the system bars, display cutouts and the soft keyboard on mobile.
         let insets = window.insets().effective();
+        let rem = window.rem_size();
         let root = div()
             .relative()
             .size_full()
@@ -859,7 +861,7 @@ impl Render for AppView {
 
         // As the Svelte client's mobile header and `BottomNav`: five pages in a bar below
         // the page, and the user's profile, Follows and Preferences in its More menu.
-        if window.viewport_size().width < NARROW_WIDTH {
+        if window.viewport_size().width < NARROW_WIDTH.to_pixels(rem) {
             let header = h_flex()
                 .w_full()
                 .px_4()
@@ -889,7 +891,7 @@ impl Render for AppView {
                             .count(count)
                             .child(icon.size_5().text_color(color)),
                     )
-                    .child(label)
+                    .child(div().max_w_full().truncate().child(label))
             };
             let page_tab = |id, label, icon: Icon, target: Page, count| {
                 tab(id, label, icon, self.page.same_kind(&target), count)
@@ -970,9 +972,9 @@ impl Render for AppView {
                     .id("more-menu")
                     .test_support()
                     .absolute()
-                    .right(insets.right + px(8.))
-                    .bottom(insets.bottom + TAB_BAR_HEIGHT + px(4.))
-                    .min_w(px(180.))
+                    .right(insets.right + rems(0.5).to_pixels(rem))
+                    .bottom(insets.bottom + (TAB_BAR_HEIGHT + rems(0.25)).to_pixels(rem))
+                    .min_w(rems(11.25))
                     .p_1()
                     .rounded_lg()
                     .border_1()
@@ -1027,7 +1029,7 @@ impl Render for AppView {
                             .top_0()
                             .left_0()
                             .right_0()
-                            .bottom(insets.bottom + TAB_BAR_HEIGHT)
+                            .bottom(insets.bottom + TAB_BAR_HEIGHT.to_pixels(rem))
                             .occlude()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.more_open = false;
@@ -1042,7 +1044,7 @@ impl Render for AppView {
         }
 
         let sidebar = v_flex()
-            .w(px(220.))
+            .w(rems(13.75))
             .h_full()
             .gap_1()
             .p_3()
@@ -1071,7 +1073,7 @@ impl Render for AppView {
                     .items_center()
                     .cursor_pointer()
                     .on_click(own_profile)
-                    .child(avatar(cache, &own).small())
+                    .child(avatar(cache, &own).scaled(Size::Small))
                     .child(
                         v_flex()
                             .min_w_0()
@@ -1084,7 +1086,7 @@ impl Render for AppView {
                             ),
                     ),
             );
-        let panel = (window.viewport_size().width >= WIDE_WIDTH)
+        let panel = (window.viewport_size().width >= WIDE_WIDTH.to_pixels(rem))
             .then(|| stage::live_panel(self.stage.read(cx), cx))
             .flatten();
         root.child(
@@ -1107,8 +1109,8 @@ pub mod tests {
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AnyWindowHandle, Bounds, Point, ScrollDelta, SharedString, Size, TestAppContext,
-        WindowBounds, WindowOptions, point, size,
+        AnyWindowHandle, Bounds, Pixels, Point, ScrollDelta, SharedString, Size, TestAppContext,
+        WindowBounds, WindowOptions, point, px, size,
     };
 
     /// Open the app's window, fed by `node_messages`.

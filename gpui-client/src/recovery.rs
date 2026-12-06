@@ -9,7 +9,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
+    SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, rems,
 };
 use proscenium_core::api;
 
@@ -47,7 +47,7 @@ pub fn word_grid(words: &[String], cx: &App) -> impl IntoElement {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(20.))
+                        .w(rems(1.25))
                         .text_xs()
                         .text_color(muted)
                         .child((ix + 1).to_string()),

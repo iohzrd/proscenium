@@ -1,12 +1,14 @@
 //! The Preferences page, as the Svelte one: the identity, the discovery servers, the
 //! audio devices, the accent color, the privacy settings, the recovery phrase, quitting
-//! and deleting all data.
+//! and deleting all data. It also sets the interface size, which the Svelte page does
+//! not offer.
 
 use crate::accent::{self, ACCENTS};
 use crate::app::{open_devices, open_servers};
 use crate::legal::{Document, open_document};
 use crate::node::Node;
 use crate::recovery::{Verification, VerificationEvent, word_grid};
+use crate::scale::{self, SCALES};
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::switch::Switch;
@@ -15,7 +17,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement,
     ParentElement, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div,
-    prelude::*, px,
+    prelude::*, rems,
 };
 use proscenium_core::api;
 use proscenium_core::error::CmdResult;
@@ -359,11 +361,11 @@ impl PreferencesView {
         let words = Rc::new(words);
         let offer_verification = self.backed_up == Some(false);
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let view = view.clone();
             dialog
                 .title("Recovery phrase")
-                .w(px(460.))
+                .w(rems(28.75).to_pixels(window.rem_size()))
                 .child(
                     v_flex()
                         .gap_3()
@@ -416,11 +418,11 @@ impl PreferencesView {
         );
         self.verification = Some((verification.clone(), subscription));
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, _| {
             let view = view.clone();
             dialog
                 .title("Verify recovery phrase")
-                .w(px(460.))
+                .w(rems(28.75).to_pixels(window.rem_size()))
                 .child(verification.clone())
                 .on_close(move |_, _, cx| {
                     let _ = view.update(cx, |this, _| this.verification = None);
@@ -492,16 +494,25 @@ impl PreferencesView {
              value: Option<String>,
              cx: &mut Context<Self>| {
                 let copied = self.copied == Some(key);
+                // A value with too little room beside the label goes on a line of its own.
                 h_flex()
-                    .gap_3()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .gap_y_1()
                     .items_center()
-                    .child(div().flex_none().w(px(90.)).text_color(muted).child(label))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(rems(5.625))
+                            .text_color(muted)
+                            .child(label),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("pref-{key}")))
                             .test_support()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(rems(10.))
                             .text_sm()
                             .font_family(mono.clone())
                             .child(value.clone().unwrap_or_else(|| "...".into())),
@@ -672,7 +683,8 @@ impl PreferencesView {
             div()
                 .id(SharedString::from(format!("accent-{name}")))
                 .test_support()
-                .size(px(28.))
+                .size(rems(1.75))
+                .flex_none()
                 .rounded_full()
                 .bg(accent.color())
                 .border_2()
@@ -682,7 +694,43 @@ impl PreferencesView {
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_accent(name, cx)))
         });
         Self::section("Accent Color", cx)
-            .child(h_flex().gap_2().children(swatches))
+            .child(h_flex().gap_2().flex_wrap().children(swatches))
+            .into_any_element()
+    }
+
+    fn interface_size(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let current = scale::current(cx);
+        let sizes = SCALES.into_iter().map(|percent| {
+            let button = Button::new(SharedString::from(format!("scale-{percent}")))
+                .label(format!("{percent}%"))
+                .small();
+            let button = if percent == current {
+                button.primary()
+            } else {
+                button.ghost()
+            };
+            button.on_click(cx.listener(move |_, _, _, cx| {
+                scale::choose(percent, cx);
+                cx.notify();
+            }))
+        });
+        let shortcuts = if cfg!(target_os = "macos") {
+            "Cmd and + or - also change it, and Cmd and 0 restores the default."
+        } else {
+            "Ctrl and + or - also change it, and Ctrl and 0 restores the default."
+        };
+        Self::section("Interface Size", cx)
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("The size of text and everything else in the window.")
+                    .when(!gpui_kit::is_mobile(), |text| {
+                        text.child(" ").child(shortcuts)
+                    }),
+            )
+            .child(h_flex().gap_1().flex_wrap().children(sizes))
             .into_any_element()
     }
 
@@ -695,6 +743,7 @@ impl PreferencesView {
                 .child(
                     v_flex()
                         .flex_1()
+                        .min_w_0()
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -843,6 +892,7 @@ impl Render for PreferencesView {
                     .into_any_element(),
                 self.audio(cx),
                 self.accents(cx),
+                self.interface_size(cx),
                 self.privacy(cx),
                 self.security(cx),
                 Self::section("Application", cx)
@@ -915,9 +965,9 @@ mod tests {
     use crate::recovery::tests::shown_words;
     use crate::test_node::{TestNode, wait_until};
     use crate::test_server::discovery;
-    use gpui_kit::TestAppContext;
     use gpui_kit::component::theme::Theme;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, px};
 
     fn primary(cx: &mut TestAppContext) -> gpui_kit::Hsla {
         cx.update(|cx| Theme::global(cx).primary)
@@ -1079,5 +1129,57 @@ mod tests {
         assert_eq!(view.read_with(cx, |view, _| view.backed_up), Some(true));
         assert!(view.read_with(cx, |view, _| view.verification.is_none()));
         assert!(!shows(window, "backup-reminder", cx));
+    }
+
+    /// The interface size scales the controls, and the layout with them: a larger size
+    /// gives the 1000-pixel window the narrow layout. It is stored, and the keys change it
+    /// too.
+    #[gpui_kit::test]
+    fn the_interface_size_scales_the_layout(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            scale::init(cx);
+        });
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let (window, _) = open(cx, node.take_events());
+        let bounds = |id: &str, cx: &mut TestAppContext| {
+            let id = SharedString::from(id.to_string());
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(id).bounds()
+            })
+            .expect("app window")
+        };
+        let stored =
+            |node: &TestNode| node.run(|state| async move { api::get_ui_scale(&state).await });
+
+        click(window, "nav-preferences", cx);
+        wait_until(cx, |cx| shows(window, "copy-pubkey", cx));
+        let button = bounds("copy-pubkey", cx).size.height;
+        reveal(window, "preferences-page", "scale-150", cx);
+        click(window, "scale-150", cx);
+        wait_until(cx, |_| stored(&node) == Some(150));
+        assert_eq!(cx.update(|cx| scale::current(cx)), 150);
+        let scaled = bounds("copy-pubkey", cx).size.height;
+        assert!(
+            (scaled / button - 1.5).abs() < 0.05,
+            "{button:?} -> {scaled:?}"
+        );
+        assert!(!shows(window, "nav-more", cx), "still the sidebar layout");
+
+        #[cfg(target_os = "macos")]
+        let (larger, reset) = ("cmd-=", "cmd-0");
+        #[cfg(not(target_os = "macos"))]
+        let (larger, reset) = ("ctrl-=", "ctrl-0");
+        cx.simulate_keystrokes(window, larger);
+        wait_until(cx, |cx| shows(window, "nav-more", cx));
+        assert_eq!(cx.update(|cx| scale::current(cx)), 175);
+        wait_until(cx, |_| stored(&node) == Some(175));
+
+        cx.simulate_keystrokes(window, reset);
+        wait_until(cx, |cx| shows(window, "own-profile", cx));
+        assert_eq!(cx.update(|cx| scale::current(cx)), scale::DEFAULT_SCALE);
+        assert!((bounds("copy-pubkey", cx).size.height - button).abs() < px(0.5));
     }
 }

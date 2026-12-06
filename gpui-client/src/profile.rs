@@ -4,12 +4,13 @@ use crate::node::Node;
 use crate::post::{author, avatar, body};
 use crate::post_list::{PostList, PostListOwner, load_related};
 use crate::profile_editor::{EditorEvent, ProfileEditor};
+use crate::scale::ScaledAvatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement,
     PromptLevel, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div,
-    prelude::*, px,
+    prelude::*, rems,
 };
 use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::{AppError, CmdResult};
@@ -252,7 +253,7 @@ impl ProfileView {
                     v_flex()
                         .id(SharedString::from(format!("list-{}", kind.key())))
                         .gap_1()
-                        .max_h(px(200.))
+                        .max_h(rems(12.5))
                         .overflow_y_scroll()
                         .children(list.pubkeys.iter().enumerate().map(|(ix, pubkey)| {
                             author(
@@ -869,7 +870,11 @@ impl Render for ProfileView {
                             .small()
                             .on_click(|_, _, cx| go_back(cx)),
                     )
-                    .child(avatar(cache, &self.pubkey).large().flex_shrink_0())
+                    .child(
+                        avatar(cache, &self.pubkey)
+                            .scaled(Size::Large)
+                            .flex_shrink_0(),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
@@ -942,7 +947,7 @@ impl Render for ProfileView {
                     .text_xs()
                     .child(
                         div()
-                            .w(px(80.))
+                            .w(rems(5.))
                             .flex_none()
                             .text_color(theme.muted_foreground)
                             .child(label),

@@ -13,7 +13,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, 
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, TestSupportExt,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*, rems,
 };
 use proscenium_core::api;
 use proscenium_core::host::LinkProgress;
@@ -236,11 +236,11 @@ impl DevicesView {
             });
         self.code = Some((code.clone(), subscription));
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, _| {
             let (cancel, close) = (view.clone(), view.clone());
             dialog
                 .title("Device link QR code")
-                .w(px(320.))
+                .w(rems(20.).to_pixels(window.rem_size()))
                 .child(code.clone())
                 .footer(
                     Button::new("link-cancel")
@@ -301,11 +301,11 @@ impl DevicesView {
             });
         self.join = Some((join.clone(), subscription));
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, _| {
             let view = view.clone();
             dialog
                 .title("Link with device")
-                .w(px(440.))
+                .w(rems(27.5).to_pixels(window.rem_size()))
                 .child(join.clone())
                 .on_close(move |_, _, cx| {
                     let _ = view.update(cx, |this, _| this.join = None);
@@ -436,7 +436,7 @@ impl DevicesView {
         let theme = cx.theme();
         v_flex()
             .flex_1()
-            .min_w(px(220.))
+            .min_w(rems(13.75))
             .gap_2()
             .p_3()
             .rounded_md()
@@ -663,7 +663,7 @@ impl Render for LinkCode {
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let code = match &self.matrix {
-            Some(matrix) => code_element(matrix.clone()).into_any_element(),
+            Some(matrix) => code_element(matrix.clone(), cx).into_any_element(),
             None => div()
                 .text_sm()
                 .text_color(danger)

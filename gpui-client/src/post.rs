@@ -2,6 +2,7 @@ use crate::app::{open_lightbox, open_profile, open_thread, post_deleted};
 use crate::cache::{Cache, Media, PostAction};
 use crate::lightbox::save_attachment;
 use crate::node::Node;
+use crate::scale::{self, ScaledAvatar};
 use crate::util::{
     AUTO_FETCH_MAX_BYTES, body_markdown, fit, format_size, is_image, mention_link_pubkey, preview,
     relative_time,
@@ -9,7 +10,7 @@ use crate::util::{
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, PromptLevel, SharedString, StatefulInteractiveElement, Styled,
@@ -43,7 +44,7 @@ pub fn author(id: impl Into<ElementId>, pubkey: &str, cache: &Cache) -> impl Int
         .min_w_0()
         .cursor_pointer()
         .on_click(move |_, _, cx| open_profile(target.clone(), cx))
-        .child(avatar(cache, pubkey).small().flex_shrink_0())
+        .child(avatar(cache, pubkey).scaled(Size::Small).flex_shrink_0())
         .child(
             div()
                 .min_w_0()
@@ -308,7 +309,7 @@ fn quoted_post(card: &str, post: &Post, cache: &Cache, cx: &App) -> impl IntoEle
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(avatar(cache, &post.author).xsmall())
+                .child(avatar(cache, &post.author).scaled(Size::XSmall))
                 .child(
                     div()
                         .min_w_0()
@@ -478,7 +479,8 @@ pub fn attachment_view(
     let status = if image {
         match cache.read(cx).media(&attachment.ticket) {
             Some(Media::Ready(image, natural)) => {
-                let size = fit(*natural, size(px(480.), px(360.)));
+                let factor = scale::factor(cx);
+                let size = fit(*natural, size(px(480.), px(360.))).map(|length| length * factor);
                 // The box narrows with its container and keeps the image's aspect ratio.
                 // Directly inside a shrink-to-fit parent, such as a chat bubble, the parent
                 // takes the box's height at `size.width` and ends up too tall; inside this

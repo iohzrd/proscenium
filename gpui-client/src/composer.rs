@@ -2,16 +2,17 @@ use crate::attachments::{Attachments, take_paste};
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::avatar;
+use crate::scale::ScaledAvatar;
 use crate::util::mention_query;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
     Enter, Escape, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
 };
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, ExternalPaths, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt, Window, deferred, div, prelude::*, px,
+    TestSupportExt, Window, deferred, div, prelude::*, rems,
 };
 use proscenium_core::api;
 use proscenium_types::validation::MAX_POST_CONTENT_LEN;
@@ -274,7 +275,7 @@ impl Composer {
                     row.bg(theme.accent).text_color(theme.accent_foreground)
                 })
                 .hover(|row| row.bg(theme.accent))
-                .child(avatar(cache, pubkey).xsmall())
+                .child(avatar(cache, pubkey).scaled(Size::XSmall))
                 .child(div().text_sm().child(cache.display_name(pubkey)))
                 .child(
                     div()
@@ -294,7 +295,7 @@ impl Composer {
                 .top_full()
                 .left_0()
                 .mt_1()
-                .w(px(320.))
+                .w(rems(20.))
                 .p_1()
                 .bg(theme.popover)
                 .text_color(theme.popover_foreground)
@@ -457,7 +458,7 @@ mod tests {
     use gpui_kit::test::{TestInput, TestWindowExt};
     use gpui_kit::{
         AnyWindowHandle, App, Bounds, ElementId, ElementInputHandler, Point, TestAppContext,
-        WindowBounds, WindowOptions, size,
+        WindowBounds, WindowOptions, px, size,
     };
     use proscenium_types::Profile;
 
