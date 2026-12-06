@@ -4,6 +4,7 @@ use crate::util::is_image;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement,
@@ -44,6 +45,48 @@ struct AvatarBlob {
     ticket: String,
 }
 
+/// The first setup of the profile, as the Svelte welcome page's form: it also offers to
+/// add a discovery server and register with it.
+struct Setup {
+    /// The discovery server offered.
+    server: String,
+    /// The user's switch position; `None` until changed, so that it follows the
+    /// visibility.
+    choice: Option<bool>,
+    registering: bool,
+}
+
+impl Setup {
+    /// The server's host, as the Svelte form names it.
+    fn host(&self) -> &str {
+        let rest = self
+            .server
+            .split_once("://")
+            .map_or(self.server.as_str(), |(_, rest)| rest);
+        rest.split('/').next().unwrap_or(rest)
+    }
+
+    /// Whether to register: servers refuse Private profiles.
+    fn register(&self, visibility: Visibility) -> bool {
+        visibility != Visibility::Private && self.choice.unwrap_or(true)
+    }
+
+    fn hint(&self, visibility: Visibility) -> String {
+        let host = self.host();
+        match visibility {
+            Visibility::Public => {
+                format!(
+                    "{host} indexes your profile and posts for search, trending and its user directory."
+                )
+            }
+            Visibility::Listed => format!(
+                "{host} lists your profile in its user directory. Your posts stay with approved followers."
+            ),
+            Visibility::Private => "Servers do not list Private profiles.".to_string(),
+        }
+    }
+}
+
 /// The form for the user's own profile: avatar, display name, bio and visibility, saved
 /// with `api::save_my_profile`.
 pub struct ProfileEditor {
@@ -58,6 +101,8 @@ pub struct ProfileEditor {
     saving: bool,
     uploading: bool,
     error: Option<SharedString>,
+    /// Set for the first setup of the profile.
+    setup: Option<Setup>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -103,8 +148,40 @@ impl ProfileEditor {
             saving: false,
             uploading: false,
             error: None,
+            setup: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The form for a profile not yet created, which offers to register with `server`.
+    pub fn setup(
+        pubkey: String,
+        cache: Entity<Cache>,
+        server: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let empty = Profile {
+            display_name: String::new(),
+            bio: String::new(),
+            avatar_hash: None,
+            avatar_ticket: None,
+            visibility: Visibility::Public,
+            updated_at: 0,
+            signature: String::new(),
+        };
+        let mut this = Self::new(pubkey, empty, cache, window, cx);
+        this.name
+            .update(cx, |name, cx| name.set_placeholder("Your name", window, cx));
+        this.bio.update(cx, |bio, cx| {
+            bio.set_placeholder("Tell people about yourself (optional)", window, cx)
+        });
+        this.setup = Some(Setup {
+            server,
+            choice: None,
+            registering: false,
+        });
+        this
     }
 
     fn dirty(&self, cx: &App) -> bool {
@@ -174,27 +251,80 @@ impl ProfileEditor {
         let bio = self.bio.read(cx).value().trim().to_string();
         let (hash, ticket) = self.avatar.clone().map(|a| (a.hash, a.ticket)).unzip();
         let visibility = self.visibility.to_string();
-        let save = Node::global(cx).call(move |state| async move {
-            api::save_my_profile(&state, name, bio, hash, ticket, visibility).await
+        let registration = self
+            .setup
+            .as_ref()
+            .filter(|setup| setup.register(self.visibility))
+            .map(|setup| (setup.server.clone(), setup.host().to_string()));
+        let node = Node::global(cx);
+        let save = node.call({
+            let visibility = visibility.clone();
+            move |state| async move {
+                api::save_my_profile(&state, name, bio, hash, ticket, visibility).await
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = save.await;
-            let _ = this.update(cx, |this, cx| {
-                this.saving = false;
-                match result {
+            let saved = this.update(cx, |this, cx| {
+                match &result {
                     Ok(()) => {
                         let pubkey = this.pubkey.clone();
                         this.cache
                             .update(cx, |cache, cx| cache.reload_profile(pubkey, cx));
-                        cx.emit(EditorEvent::Saved);
                     }
-                    Err(e) => this.error = Some(format!("Saving failed: {e}").into()),
+                    Err(e) => {
+                        this.saving = false;
+                        this.error = Some(format!("Saving failed: {e}").into());
+                    }
+                }
+                cx.notify();
+                result.is_ok()
+            });
+            if !saved.unwrap_or(false) {
+                return;
+            }
+            let mut registered = Ok(());
+            if let Some((server, host)) = registration {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(setup) = this.setup.as_mut() {
+                        setup.registering = true;
+                    }
+                    cx.notify();
+                });
+                registered = node
+                    .call(move |state| async move {
+                        api::add_server(&state, server.clone()).await?;
+                        api::register_with_server(&state, server, visibility).await
+                    })
+                    .await
+                    .map_err(|e| {
+                        format!(
+                            "Your profile was saved, but registering with {host} failed: {e}. \
+                             Try again, or switch the option off to continue."
+                        )
+                    });
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                if let Some(setup) = this.setup.as_mut() {
+                    setup.registering = false;
+                }
+                match registered {
+                    Ok(()) => cx.emit(EditorEvent::Saved),
+                    Err(e) => this.error = Some(e.into()),
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+}
+
+impl ProfileEditor {
+    #[cfg(test)]
+    pub fn name_input(&self) -> &Entity<InputState> {
+        &self.name
     }
 }
 
@@ -287,7 +417,87 @@ impl Render for ProfileEditor {
                             cx.notify();
                         }))
                 }));
-        let dirty = self.dirty(cx);
+        let server = self.setup.as_ref().map(|setup| {
+            let register = setup.register(self.visibility);
+            h_flex()
+                .gap_3()
+                .items_center()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("List me on {}", setup.host())),
+                        )
+                        .child(
+                            div()
+                                .id("server-hint")
+                                .test_support()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "{} You can change this later on the Servers page.",
+                                    setup.hint(self.visibility)
+                                )),
+                        ),
+                )
+                .child(
+                    Switch::new("register-server")
+                        .checked(register)
+                        .disabled(self.visibility == Visibility::Private || self.saving)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(setup) = this.setup.as_mut() {
+                                setup.choice = Some(*checked);
+                            }
+                            cx.notify();
+                        })),
+                )
+        });
+        let busy = self.saving || self.uploading;
+        let buttons = match &self.setup {
+            None => h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("profile-cancel")
+                        .label("Cancel")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancelled))),
+                )
+                .child(
+                    Button::new("profile-save")
+                        .label(if self.saving { "Saving..." } else { "Save" })
+                        .primary()
+                        .small()
+                        .disabled(busy || !self.dirty(cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                ),
+            Some(setup) => h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("setup-back")
+                        .label("Back")
+                        .outline()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancelled))),
+                )
+                .child(
+                    Button::new("get-started")
+                        .label(if setup.registering {
+                            format!("Registering with {}...", setup.host())
+                        } else if self.saving {
+                            "Saving...".to_string()
+                        } else {
+                            "Get Started".to_string()
+                        })
+                        .primary()
+                        .disabled(busy || name.trim().is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                ),
+        };
         v_flex()
             .gap_3()
             .max_w(px(560.))
@@ -295,7 +505,11 @@ impl Render for ProfileEditor {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::BOLD)
-                    .child("Edit profile"),
+                    .child(if self.setup.is_some() {
+                        "Create Your Profile"
+                    } else {
+                        "Edit profile"
+                    }),
             )
             .child(label("Avatar"))
             .child(avatar)
@@ -305,29 +519,18 @@ impl Render for ProfileEditor {
             .child(Textarea::new(&self.bio))
             .child(label("Visibility"))
             .child(visibility)
+            .children(server)
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_sm().text_color(theme.danger).child(error))
+                this.child(
+                    div()
+                        .id("profile-error")
+                        .test_support()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(error),
+                )
             })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("profile-cancel")
-                            .label("Cancel")
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancelled))),
-                    )
-                    .child(
-                        Button::new("profile-save")
-                            .label(if self.saving { "Saving..." } else { "Save" })
-                            .primary()
-                            .small()
-                            .disabled(self.saving || self.uploading || !dirty)
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    ),
-            )
+            .child(buttons)
     }
 }
 

@@ -15,6 +15,7 @@ use crate::preferences::PreferencesView;
 use crate::profile::ProfileView;
 use crate::servers::ServersView;
 use crate::thread::ThreadView;
+use crate::welcome::{Finished, WelcomeView};
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -216,6 +217,8 @@ pub struct AppView {
     devices: Entity<DevicesView>,
     /// Shown instead of the app until the current terms are accepted.
     terms: Option<(Entity<TermsGate>, Subscription)>,
+    /// Shown in place of the feed while the user has no profile.
+    welcome: Option<(Entity<WelcomeView>, Subscription)>,
     /// A picture shown over the window.
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
     /// The lightbox opened and is to take the keyboard focus.
@@ -274,12 +277,40 @@ impl AppView {
             preferences,
             devices,
             terms: None,
+            welcome: None,
             _events: events,
         };
         this.load_mention_users(cx);
         this.load_accent(cx);
         this.load_terms(cx);
+        this.load_welcome(window, cx);
         this
+    }
+
+    /// Show the welcome page in place of the feed if the user has no profile.
+    fn load_welcome(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let profile =
+            Node::global(cx).call(|state| async move { api::get_my_profile(&state).await });
+        cx.spawn_in(window, async move |this, cx| {
+            match profile.await {
+                Ok(Some(_)) => return,
+                Ok(None) => {}
+                Err(e) => log::warn!("loading the own profile: {e}"),
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                let cache = this.cache.clone();
+                let welcome = cx.new(|cx| WelcomeView::new(cache, window, cx));
+                let subscription = cx.subscribe(&welcome, |this, _, _: &Finished, cx| {
+                    this.welcome = None;
+                    this.feed.update(cx, |feed, cx| feed.refresh(cx));
+                    this.load_mention_users(cx);
+                    cx.notify();
+                });
+                this.welcome = Some((welcome, subscription));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Ask for the terms to be accepted unless the stored acceptance names the current
@@ -433,6 +464,11 @@ impl AppView {
     #[cfg(test)]
     pub fn devices(&self) -> &Entity<DevicesView> {
         &self.devices
+    }
+
+    #[cfg(test)]
+    pub fn welcome(&self) -> Option<Entity<WelcomeView>> {
+        self.welcome.as_ref().map(|(welcome, _)| welcome.clone())
     }
 
     /// The thread shown.
@@ -651,7 +687,10 @@ impl Render for AppView {
         let theme = cx.theme();
         let cache = self.cache.read(cx);
         let page = match &self.page {
-            Page::Feed => self.feed.clone().into_any_element(),
+            Page::Feed => match &self.welcome {
+                Some((welcome, _)) => welcome.clone().into_any_element(),
+                None => self.feed.clone().into_any_element(),
+            },
             Page::Activity => self.activity.clone().into_any_element(),
             Page::Messages => self.messages.clone().into_any_element(),
             Page::Discover => self.discover.clone().into_any_element(),
@@ -870,6 +909,7 @@ pub mod tests {
     fn authors_and_the_own_avatar_open_profiles_and_back_returns(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
         let post = node.run(|state| async move {
             api::create_post(&state, "hello".into(), None, None, None, None, None).await
         });
@@ -1126,6 +1166,7 @@ pub mod tests {
     fn deleting_an_own_post_asks_first(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
         let post = node.run(|state| async move {
             api::create_post(&state, "Oops".into(), None, None, None, None, None).await
         });

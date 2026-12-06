@@ -34,6 +34,7 @@ mod test_node;
 mod test_server;
 mod thread;
 mod util;
+mod welcome;
 
 use app::AppView;
 use gpui_kit::component::theme::{Theme, ThemeMode};

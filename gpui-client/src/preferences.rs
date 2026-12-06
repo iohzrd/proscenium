@@ -912,6 +912,7 @@ impl Render for PreferencesView {
 mod tests {
     use super::*;
     use crate::app::tests::{click, open, reveal, shows};
+    use crate::recovery::tests::shown_words;
     use crate::test_node::{TestNode, wait_until};
     use crate::test_server::discovery;
     use gpui_kit::TestAppContext;
@@ -989,24 +990,6 @@ mod tests {
         reveal(window, "preferences-page", "manage-servers", cx);
         click(window, "manage-servers", cx);
         wait_until(cx, |cx| shows(window, "server-open-0", cx));
-    }
-
-    /// The words painted in the phrase's grid, in order.
-    fn shown_words(window: gpui_kit::AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            let texts = gpui_kit::base::test_support::texts(window);
-            (0..24)
-                .map_while(|ix| {
-                    let cell = gpui_kit::ElementId::Name(format!("seed-word-{ix}").into());
-                    texts
-                        .iter()
-                        .find(|text| text.path().contains(&cell))
-                        .map(|text| text.text().to_string())
-                })
-                .collect()
-        })
-        .expect("app window")
     }
 
     #[gpui_kit::test]

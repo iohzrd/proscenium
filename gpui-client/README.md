@@ -229,6 +229,16 @@ plays through a fakesink.
   picked with `App::prompt_for_paths` (pictures only) or removed, display name and bio
   (gpui-component `Input` and `Textarea`), and the Public, Listed or Private visibility,
   saved with `api::save_my_profile` once something changed, as the Svelte editor does.
+  The same form, in its setup mode, creates the profile on the welcome page, with the
+  Svelte setup form's switch that adds the default discovery server and registers with
+  it (off and disabled for Private).
+- `welcome.rs`: the Svelte welcome page, shown in place of the feed while the user has
+  no profile (navigation stays, so that a device can still be linked): the identity's
+  keys, the recovery phrase revealed on request and checked with `recovery.rs` (or
+  skipped), recovering an identity from a typed phrase (the app starts again once the
+  node has replaced it), the notice that another device removed this one, and the
+  profile setup. A phrase already backed up leads straight to the setup. Tests offer a
+  local stand-in server (`OfferedServer`) instead of the default one.
 - `lightbox.rs`: a picture clicked in a post or a message opens over the whole window
   (an absolutely positioned, `occlude`d child of the app view, focused so that Escape
   closes it; a click beside the picture or Close does too), as the Svelte lightbox.
@@ -292,7 +302,7 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 17,000 lines of Rust, tests included, plus
+- **Size of the code.** The client is about 18,100 lines of Rust, tests included, plus
   the 230-line demo peer and the 1,400-line vendored video player.
 
 Problems and gaps:

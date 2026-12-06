@@ -234,3 +234,27 @@ impl Render for Verification {
             )
     }
 }
+
+#[cfg(test)]
+pub mod tests {
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AnyWindowHandle, AppContext, TestAppContext};
+
+    /// The words painted in the phrase's grid, in order.
+    pub fn shown_words(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let texts = gpui_kit::base::test_support::texts(window);
+            (0..24)
+                .map_while(|ix| {
+                    let cell = gpui_kit::ElementId::Name(format!("seed-word-{ix}").into());
+                    texts
+                        .iter()
+                        .find(|text| text.path().contains(&cell))
+                        .map(|text| text.text().to_string())
+                })
+                .collect()
+        })
+        .expect("app window")
+    }
+}
