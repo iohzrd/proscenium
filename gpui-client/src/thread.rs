@@ -1,0 +1,298 @@
+use crate::app::go_back;
+use crate::cache::Cache;
+use crate::node::Node;
+use crate::post_list::{PostList, PostListOwner, load_related};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::{
+    Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Window,
+    div,
+};
+use proscenium_core::api;
+use proscenium_types::Post;
+
+const PAGE_SIZE: u32 = 50;
+
+/// A post and its direct replies, oldest first, as in the Svelte thread page. Replies come
+/// from storage a page at a time.
+pub struct ThreadView {
+    id: String,
+    cache: Entity<Cache>,
+    /// The post, then its replies.
+    posts: PostList,
+    /// Whether the post is stored, once known.
+    found: Option<bool>,
+    loading: bool,
+    /// Whether newer replies may have been stored while a page was loading.
+    stale: bool,
+    exhausted: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ThreadView {
+    pub fn new(id: String, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
+        let posts = PostList::new(cache.clone(), cx).oldest_first();
+        let mut this = Self {
+            id,
+            _subscriptions: vec![cx.observe(&cache, |_, _, cx| cx.notify())],
+            cache,
+            posts,
+            found: None,
+            loading: false,
+            stale: false,
+            exhausted: false,
+        };
+        this.load_post(cx);
+        this
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The user published `post`; a reply to this post goes at the end.
+    pub fn posted(&mut self, post: &Post, cx: &mut Context<Self>) {
+        if post.reply_to.as_deref() == Some(self.id.as_str()) {
+            self.refresh(cx);
+        }
+    }
+
+    fn load_post(&mut self, cx: &mut Context<Self>) {
+        let id = self.id.clone();
+        let fetch =
+            Node::global(cx).call(move |state| async move { api::get_post(&state, id).await });
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Some(post)) => {
+                        this.found = Some(true);
+                        let added = this.posts.append(vec![post]);
+                        load_related(added, &this.cache, cx);
+                        this.load_more(cx);
+                    }
+                    Ok(None) => this.found = Some(false),
+                    Err(e) => {
+                        log::warn!("loading a post: {e}");
+                        this.found = Some(false);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Load the replies after the last one shown.
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        if self.loading || self.exhausted || self.found != Some(true) {
+            return;
+        }
+        let Some(last) = self.posts.last() else {
+            return;
+        };
+        self.loading = true;
+        let (id, after, after_id) = (self.id.clone(), last.timestamp, last.id.clone());
+        let fetch = Node::global(cx).call(move |state| async move {
+            api::get_replies(&state, id, Some(PAGE_SIZE), Some(after), Some(after_id)).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                match result {
+                    Ok(replies) => {
+                        this.exhausted = replies.len() < PAGE_SIZE as usize;
+                        let added = this.posts.append(replies);
+                        load_related(added, &this.cache, cx);
+                    }
+                    Err(e) => log::warn!("loading replies: {e}"),
+                }
+                if std::mem::take(&mut this.stale) {
+                    this.refresh(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Look for replies after the last one shown, once all earlier ones are shown.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.stale = true;
+        } else if self.exhausted {
+            self.exhausted = false;
+            self.load_more(cx);
+        }
+    }
+}
+
+impl PostListOwner for ThreadView {
+    fn posts(&self) -> &PostList {
+        &self.posts
+    }
+
+    fn posts_mut(&mut self) -> &mut PostList {
+        &mut self.posts
+    }
+
+    fn near_end(&mut self, cx: &mut Context<Self>) {
+        self.load_more(cx);
+    }
+}
+
+impl Render for ThreadView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let header = h_flex()
+            .gap_3()
+            .p_3()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                Button::new("thread-back")
+                    .label("Back")
+                    .ghost()
+                    .small()
+                    .on_click(|_, _, cx| go_back(cx)),
+            )
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Post"));
+        let body = match self.found {
+            Some(true) => self.posts.element(cx),
+            Some(false) => div()
+                .p_4()
+                .text_color(theme.muted_foreground)
+                .child("This post is not stored on this device.")
+                .into_any_element(),
+            None => div()
+                .p_4()
+                .text_color(theme.muted_foreground)
+                .child("Loading...")
+                .into_any_element(),
+        };
+        v_flex().size_full().child(header).child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::{click, open, shows};
+    use crate::app::{go_back, open_thread};
+    use crate::post_list::PostListOwner;
+    use crate::test_node::{TestNode, wait_until};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{App, AppContext, TestAppContext};
+    use std::time::Duration;
+
+    #[gpui_kit::test]
+    fn a_post_opens_with_its_replies_oldest_first(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let write = |node: &TestNode, text: &str, reply_to: Option<&Post>| {
+            // Posts written in the same millisecond would be ordered by id.
+            std::thread::sleep(Duration::from_millis(5));
+            let text = text.to_string();
+            let reply = reply_to.map(|p| (p.id.clone(), p.author.clone()));
+            node.run(move |state| async move {
+                let (id, author) = reply.unzip();
+                api::create_post(&state, text, None, id, author, None, None).await
+            })
+        };
+        let post = write(&peer, "From Bea", None);
+        let first = write(&peer, "First reply", Some(&post));
+        let second = write(&peer, "Second reply", Some(&post));
+        node.befriend(&peer);
+        let bea = peer.pubkey();
+        let sync = move |node: &TestNode| {
+            let bea = bea.clone();
+            node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        };
+        sync(&node);
+        let (window, app) = open(cx, node.take_events());
+        let thread = |cx: &mut TestAppContext| app.read_with(cx, |app, _| app.thread());
+        let shown = |cx: &mut TestAppContext| {
+            let thread = thread(cx).expect("a thread is shown");
+            thread.read_with(cx, |thread, _| {
+                thread
+                    .posts
+                    .posts()
+                    .iter()
+                    .map(|p| p.content.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        // The age of a post opens its thread.
+        let time = format!("time-{}", post.id);
+        wait_until(cx, |cx| shows(window, &time, cx));
+        click(window, &time, cx);
+        wait_until(cx, |cx| thread(cx).is_some_and(|_| shown(cx).len() == 3));
+        assert_eq!(shown(cx), ["From Bea", "First reply", "Second reply"]);
+        assert!(shows(window, &format!("author-{}", first.id), cx));
+        assert!(shows(window, &format!("author-{}", second.id), cx));
+
+        // A reply written in the thread shows at its end.
+        click(window, &format!("reply-{}", post.id), cx);
+        cx.run_until_parked();
+        let act = |cx: &mut TestAppContext, action: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, cx| action(window, cx))
+                .expect("app window");
+            cx.run_until_parked();
+        };
+        act(cx, &|window, cx| window.input("Mine", cx));
+        act(cx, &|window, cx| window.press("enter", cx));
+        wait_until(cx, |cx| shown(cx).len() == 4);
+        assert_eq!(shown(cx)[3], "Mine");
+        let feed = app.read_with(cx, |app, _| app.feed().clone());
+        let newest = feed.read_with(cx, |feed, _| {
+            feed.posts().posts().first().map(|p| p.content.clone())
+        });
+        assert_eq!(newest.as_deref(), Some("Mine"));
+
+        // A reply that arrives later shows too.
+        write(&peer, "Third reply", Some(&post));
+        sync(&node);
+        wait_until(cx, |cx| shown(cx).len() == 5);
+        assert_eq!(shown(cx)[4], "Third reply");
+
+        // Back returns to the feed, where a quote opens the thread of the quoted post.
+        cx.update(go_back);
+        cx.run_until_parked();
+        assert!(thread(cx).is_none());
+        let (id, author) = (post.id.clone(), post.author.clone());
+        let quote = peer.run(move |state| async move {
+            api::create_post(
+                &state,
+                "See this".into(),
+                None,
+                None,
+                None,
+                Some(id),
+                Some(author),
+            )
+            .await
+        });
+        sync(&node);
+        let quoted = format!("quoted-{}", quote.id);
+        wait_until(cx, |cx| shows(window, &quoted, cx));
+        click(window, &quoted, cx);
+        wait_until(cx, |cx| thread(cx).is_some_and(|_| shown(cx).len() == 5));
+        let opened = thread(cx).map(|t| t.read_with(cx, |t, _| t.id().to_string()));
+        assert_eq!(opened, Some(post.id.clone()));
+        cx.update(go_back);
+        cx.run_until_parked();
+        assert!(thread(cx).is_none());
+
+        // A post not stored here says so.
+        cx.update(|cx| open_thread("missing".into(), cx));
+        wait_until(cx, |cx| {
+            thread(cx).is_some_and(|t| t.read_with(cx, |t, _| t.found == Some(false)))
+        });
+    }
+}

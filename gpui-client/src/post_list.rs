@@ -6,7 +6,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, IntoElement, ListAlignment,
-    ListState, ParentElement, Styled, Subscription, Window, div, list, px,
+    ListOffset, ListState, ParentElement, Styled, Subscription, Window, div, list, px,
 };
 use proscenium_types::Post;
 use std::collections::HashSet;
@@ -20,14 +20,13 @@ pub trait PostListOwner: Sized + 'static {
     fn posts_mut(&mut self) -> &mut PostList;
     /// The list scrolled to within a few posts of its end.
     fn near_end(&mut self, cx: &mut Context<Self>);
-    /// The user published `post`, a reply or a quote, from a composer in the list.
-    fn posted(&mut self, post: Post, cx: &mut Context<Self>);
 }
 
-/// Posts newest first, by timestamp and then id, in a virtual list. A reply or quote
-/// composer can be open under one of them.
+/// Posts newest first, or oldest first, by timestamp and then id, in a virtual list. A
+/// reply or quote composer can be open under one of them.
 pub struct PostList {
     posts: Vec<Post>,
+    oldest_first: bool,
     list: ListState,
     cache: Entity<Cache>,
     composing: Option<InlineComposer>,
@@ -59,10 +58,17 @@ impl PostList {
         });
         Self {
             posts: Vec::new(),
+            oldest_first: false,
             list,
             cache,
             composing: None,
         }
+    }
+
+    /// Order the posts oldest first.
+    pub fn oldest_first(mut self) -> Self {
+        self.oldest_first = true;
+        self
     }
 
     /// Open a composer for `target` under the post `card`, or close it if that one is
@@ -94,7 +100,7 @@ impl PostList {
                     let (ComposeTarget::Reply { id, .. } | ComposeTarget::Quote { id, .. }) =
                         &target;
                     cache.update(cx, |cache, cx| cache.load_engagement([id.clone()], cx));
-                    this.posted((**post).clone(), cx);
+                    crate::app::posted((**post).clone(), cx);
                 }
                 cx.notify();
             },
@@ -147,8 +153,8 @@ impl PostList {
         self.list.reset(0);
     }
 
-    /// Insert the posts of `posts` that are newer than every shown post at the top.
-    /// Returns the inserted posts.
+    /// Insert the posts of `posts` that are newer than every shown post at the top of a
+    /// newest-first list. Returns the inserted posts.
     pub fn add_newer(&mut self, posts: Vec<Post>) -> &[Post] {
         let shown: HashSet<&str> = self.posts.iter().map(|p| p.id.as_str()).collect();
         let newest = self.posts.first().map(|p| (p.timestamp, p.id.clone()));
@@ -161,10 +167,15 @@ impl PostList {
                     .is_none_or(|(ts, id)| (p.timestamp, &p.id) > (*ts, id))
             })
             .collect();
-        sort_newest_first(&mut fresh);
+        sort(&mut fresh, false);
         let count = fresh.len();
+        // The list keeps the post at its top in place; at the very top the new posts show.
+        let at_top = self.list.logical_scroll_top() == ListOffset::default();
         self.posts.splice(0..0, fresh);
         self.list.splice(0..0, count);
+        if at_top {
+            self.list.scroll_to(ListOffset::default());
+        }
         &self.posts[..count]
     }
 
@@ -200,15 +211,15 @@ impl PostList {
         dropped
     }
 
-    /// Add a page of older posts at the end, without those already shown. Returns the
-    /// added posts.
+    /// Add the next page at the end, without the posts already shown: older posts in a
+    /// newest-first list, newer ones in an oldest-first list. Returns the added posts.
     pub fn append(&mut self, posts: Vec<Post>) -> &[Post] {
         let shown: HashSet<&str> = self.posts.iter().map(|p| p.id.as_str()).collect();
         let mut older: Vec<Post> = posts
             .into_iter()
             .filter(|p| !shown.contains(p.id.as_str()))
             .collect();
-        sort_newest_first(&mut older);
+        sort(&mut older, self.oldest_first);
         let start = self.posts.len();
         let count = older.len();
         self.posts.extend(older);
@@ -273,8 +284,11 @@ fn card_actions<V: PostListOwner>(post: &Post, cx: &mut Context<V>) -> CardActio
     }
 }
 
-fn sort_newest_first(posts: &mut [Post]) {
-    posts.sort_by(|a, b| (b.timestamp, &b.id).cmp(&(a.timestamp, &a.id)));
+fn sort(posts: &mut [Post], oldest_first: bool) {
+    posts.sort_by(|a, b| {
+        let order = (a.timestamp, &a.id).cmp(&(b.timestamp, &b.id));
+        if oldest_first { order } else { order.reverse() }
+    });
 }
 
 /// Start loading the profiles and the automatically fetched images that `posts` show.
@@ -324,8 +338,6 @@ mod tests {
         }
 
         fn near_end(&mut self, _: &mut Context<Self>) {}
-
-        fn posted(&mut self, _: Post, _: &mut Context<Self>) {}
     }
 
     fn post(id: &str, timestamp: u64) -> Post {

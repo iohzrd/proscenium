@@ -4,7 +4,8 @@ use crate::messages::MessagesView;
 use crate::node::{Node, UiMessage};
 use crate::post::avatar;
 use crate::post_list::PostListOwner;
-use crate::profile::{ProfileEvent, ProfileView};
+use crate::profile::ProfileView;
+use crate::thread::ThreadView;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -15,18 +16,28 @@ use gpui_kit::{
 };
 use proscenium_core::api;
 use proscenium_core::host::AppEvent;
-use proscenium_types::short_id;
+use proscenium_types::{Post, short_id};
 use std::collections::BTreeSet;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// Below this window width the navigation is a bar above the page instead of a sidebar.
 const NARROW_WIDTH: Pixels = px(600.);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Most pages kept for going back.
+const MAX_HISTORY: usize = 20;
+
+#[derive(Clone)]
 enum Page {
     Feed,
     Messages,
-    Profile,
+    Profile(Entity<ProfileView>),
+    Thread(Entity<ThreadView>),
+}
+
+impl Page {
+    fn same_kind(&self, other: &Page) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
 }
 
 /// The app view, for navigation started outside it, such as by a link in post text.
@@ -37,6 +48,33 @@ impl Global for Navigator {}
 /// Show the profile of `pubkey`.
 pub fn open_profile(pubkey: String, cx: &mut App) {
     navigate(cx, move |app, cx| app.show_profile(pubkey, cx));
+}
+
+/// Show the post `id` with its replies.
+pub fn open_thread(id: String, cx: &mut App) {
+    navigate(cx, move |app, cx| app.show_thread(id, cx));
+}
+
+/// The user published `post`: show it in the feed and in every profile and thread it
+/// belongs to.
+pub fn posted(post: Post, cx: &mut App) {
+    navigate(cx, move |app, cx| {
+        for profile in app.profiles() {
+            profile.update(cx, |profile, cx| profile.posted(&post, cx));
+        }
+        for thread in app.threads() {
+            thread.update(cx, |thread, cx| thread.posted(&post, cx));
+        }
+        app.feed
+            .update(cx, |feed, cx| feed.add_newer(vec![post], cx));
+    });
+}
+
+/// Load the home feed again from its newest page, after posts left it.
+pub fn reload_feed(cx: &mut App) {
+    navigate(cx, |app, cx| {
+        app.feed.update(cx, |feed, cx| feed.reload(cx))
+    });
 }
 
 /// Show the Messages page with the conversation with `pubkey` open.
@@ -50,7 +88,7 @@ pub fn reposts_changed(target: String, reposted: bool, cx: &mut App) {
     navigate(cx, move |app, cx| {
         app.feed
             .update(cx, |feed, cx| feed.reposts_changed(&target, reposted, cx));
-        if let Some(profile) = &app.profile {
+        for profile in app.profiles() {
             profile.update(cx, |profile, cx| {
                 profile.reposts_changed(&target, reposted, cx)
             });
@@ -66,9 +104,16 @@ pub fn post_deleted(id: String, cx: &mut App) {
                 cx.notify();
             }
         });
-        if let Some(profile) = &app.profile {
+        for profile in app.profiles() {
             profile.update(cx, |profile, cx| {
                 if profile.posts_mut().remove(&id) {
+                    cx.notify();
+                }
+            });
+        }
+        for thread in app.threads() {
+            thread.update(cx, |thread, cx| {
+                if thread.posts_mut().remove(&id) {
                     cx.notify();
                 }
             });
@@ -76,7 +121,7 @@ pub fn post_deleted(id: String, cx: &mut App) {
     });
 }
 
-/// Return from a profile to the page it was opened from.
+/// Return to the page shown before a profile or a thread.
 pub fn go_back(cx: &mut App) {
     navigate(cx, AppView::back);
 }
@@ -93,13 +138,11 @@ fn navigate(cx: &mut App, go: impl FnOnce(&mut AppView, &mut Context<AppView>) +
 /// applies the node's events and answers its confirmation requests.
 pub struct AppView {
     page: Page,
-    /// The page a profile was opened from.
-    previous: Page,
+    /// The pages to go back to, the latest last.
+    history: Vec<Page>,
     cache: Entity<Cache>,
     feed: Entity<FeedView>,
     messages: Entity<MessagesView>,
-    profile: Option<Entity<ProfileView>>,
-    _profile_events: Option<Subscription>,
     _events: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -129,7 +172,7 @@ impl AppView {
         cx.set_global(navigator);
         let this = Self {
             page: Page::Feed,
-            previous: Page::Feed,
+            history: Vec::new(),
             _subscriptions: vec![
                 cx.observe(&cache, |_, _, cx| cx.notify()),
                 // For the unread count on the Messages button.
@@ -138,35 +181,61 @@ impl AppView {
             cache,
             feed,
             messages,
-            profile: None,
-            _profile_events: None,
             _events: events,
         };
         this.load_mention_users(cx);
         this
     }
 
+    /// The page and the pages to go back to.
+    fn pages(&self) -> impl Iterator<Item = &Page> {
+        std::iter::once(&self.page).chain(&self.history)
+    }
+
+    fn profiles(&self) -> Vec<Entity<ProfileView>> {
+        self.pages()
+            .filter_map(|page| match page {
+                Page::Profile(profile) => Some(profile.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn threads(&self) -> Vec<Entity<ThreadView>> {
+        self.pages()
+            .filter_map(|page| match page {
+                Page::Thread(thread) => Some(thread.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn show_profile(&mut self, pubkey: String, cx: &mut Context<Self>) {
-        if self
-            .profile
-            .as_ref()
-            .is_none_or(|profile| profile.read(cx).pubkey() != pubkey)
-        {
-            let cache = self.cache.clone();
-            let profile = cx.new(|cx| ProfileView::new(pubkey, cache, cx));
-            self._profile_events = Some(cx.subscribe(
-                &profile,
-                |this, _, event: &ProfileEvent, cx| match event {
-                    ProfileEvent::FeedChanged => this.feed.update(cx, |feed, cx| feed.reload(cx)),
-                },
-            ));
-            self.profile = Some(profile);
+        if matches!(&self.page, Page::Profile(p) if p.read(cx).pubkey() == pubkey) {
+            return;
         }
-        if self.page != Page::Profile {
-            self.previous = self.page;
-            self.set_page(Page::Profile, cx);
+        let cache = self.cache.clone();
+        let profile = cx.new(|cx| ProfileView::new(pubkey, cache, cx));
+        self.go(Page::Profile(profile), cx);
+    }
+
+    fn show_thread(&mut self, id: String, cx: &mut Context<Self>) {
+        if matches!(&self.page, Page::Thread(t) if t.read(cx).id() == id) {
+            return;
         }
-        cx.notify();
+        let cache = self.cache.clone();
+        let thread = cx.new(|cx| ThreadView::new(id, cache, cx));
+        self.go(Page::Thread(thread), cx);
+    }
+
+    /// Show `page`, keeping the current page to go back to.
+    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        let previous = std::mem::replace(&mut self.page, page);
+        self.history.push(previous);
+        if self.history.len() > MAX_HISTORY {
+            self.history.remove(0);
+        }
+        self.page_changed(cx);
     }
 
     fn show_conversation(&mut self, pubkey: String, cx: &mut Context<Self>) {
@@ -179,13 +248,31 @@ impl AppView {
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
-        self.set_page(self.previous, cx);
+        self.page = self.history.pop().unwrap_or(Page::Feed);
+        self.page_changed(cx);
     }
 
-    /// The profile view last opened.
+    /// The profile shown.
     #[cfg(test)]
     pub fn profile(&self) -> Option<Entity<ProfileView>> {
-        self.profile.clone()
+        match &self.page {
+            Page::Profile(profile) => Some(profile.clone()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn feed(&self) -> &Entity<FeedView> {
+        &self.feed
+    }
+
+    /// The thread shown.
+    #[cfg(test)]
+    pub fn thread(&self) -> Option<Entity<ThreadView>> {
+        match &self.page {
+            Page::Thread(thread) => Some(thread.clone()),
+            _ => None,
+        }
     }
 
     /// Show the Messages page and return its view.
@@ -195,11 +282,17 @@ impl AppView {
         self.messages.clone()
     }
 
+    /// Show a page of the navigation, forgetting the pages to go back to.
     fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.messages.update(cx, |messages, cx| {
-            messages.set_shown(page == Page::Messages, cx)
-        });
+        self.history.clear();
+        self.page_changed(cx);
+    }
+
+    fn page_changed(&mut self, cx: &mut Context<Self>) {
+        let shown = matches!(self.page, Page::Messages);
+        self.messages
+            .update(cx, |messages, cx| messages.set_shown(shown, cx));
         cx.notify();
     }
 
@@ -262,8 +355,11 @@ impl AppView {
                 self.feed.update(cx, |feed, cx| feed.refresh(cx));
                 self.cache
                     .update(cx, |cache, cx| cache.reload_engagement(cx));
-                if let Some(profile) = &self.profile {
+                for profile in self.profiles() {
                     profile.update(cx, |profile, cx| profile.refresh(cx));
+                }
+                for thread in self.threads() {
+                    thread.update(cx, |thread, cx| thread.refresh(cx));
                 }
             }
             AppEvent::InteractionReceived(interaction) => {
@@ -313,10 +409,11 @@ impl AppView {
         page: Page,
         cx: &mut Context<Self>,
     ) -> Button {
+        let active = self.page.same_kind(&page);
         let button = Button::new(id)
             .label(label)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)));
-        if self.page == page {
+            .on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx)));
+        if active {
             button.primary()
         } else {
             button.ghost()
@@ -332,10 +429,11 @@ impl Render for AppView {
         let unread = self.messages.read(cx).unread();
         let theme = cx.theme();
         let cache = self.cache.read(cx);
-        let page = match (self.page, &self.profile) {
-            (Page::Messages, _) => self.messages.clone().into_any_element(),
-            (Page::Profile, Some(profile)) => profile.clone().into_any_element(),
-            _ => self.feed.clone().into_any_element(),
+        let page = match &self.page {
+            Page::Feed => self.feed.clone().into_any_element(),
+            Page::Messages => self.messages.clone().into_any_element(),
+            Page::Profile(profile) => profile.clone().into_any_element(),
+            Page::Thread(thread) => thread.clone().into_any_element(),
         };
         let own_profile = {
             let own = own.clone();
@@ -494,23 +592,19 @@ pub mod tests {
         click(window, &author, cx);
         wait_until(cx, |cx| shows(window, "profile-name", cx));
         app.read_with(cx, |app, cx| {
-            assert!(app.page == Page::Profile);
-            let shown = app
-                .profile
-                .as_ref()
-                .map(|p| p.read(cx).pubkey().to_string());
+            let shown = app.profile().map(|p| p.read(cx).pubkey().to_string());
             assert_eq!(shown, Some(node.pubkey()));
         });
         cx.update(go_back);
         cx.run_until_parked();
-        app.read_with(cx, |app, _| assert!(app.page == Page::Feed));
+        app.read_with(cx, |app, _| assert!(matches!(app.page, Page::Feed)));
 
         app.update(cx, |app, cx| app.set_page(Page::Messages, cx));
         click(window, "own-profile", cx);
         wait_until(cx, |cx| shows(window, "profile-name", cx));
         cx.update(go_back);
         cx.run_until_parked();
-        app.read_with(cx, |app, _| assert!(app.page == Page::Messages));
+        app.read_with(cx, |app, _| assert!(matches!(app.page, Page::Messages)));
     }
 
     #[gpui_kit::test]
@@ -525,7 +619,7 @@ pub mod tests {
         cx.update(|cx| open_conversation(stranger.into(), cx));
         wait_until(cx, |cx| shows(window, "dm-peer", cx));
         app.read_with(cx, |app, cx| {
-            assert!(app.page == Page::Messages);
+            assert!(matches!(app.page, Page::Messages));
             assert_eq!(app.messages.read(cx).active(), Some(stranger));
         });
     }

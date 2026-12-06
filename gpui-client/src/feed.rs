@@ -31,13 +31,10 @@ impl FeedView {
         let posts = PostList::new(cache.clone(), cx);
         let subscriptions = vec![
             cx.observe(&cache, |_, _, cx| cx.notify()),
-            cx.subscribe(
-                &composer,
-                |this, _, event: &ComposerEvent, cx| match event {
-                    ComposerEvent::Posted(post) => this.add_newer(vec![(**post).clone()], cx),
-                    ComposerEvent::Cancelled => {}
-                },
-            ),
+            cx.subscribe(&composer, |_, _, event: &ComposerEvent, cx| match event {
+                ComposerEvent::Posted(post) => crate::app::posted((**post).clone(), cx),
+                ComposerEvent::Cancelled => {}
+            }),
         ];
         let mut this = Self {
             posts,
@@ -128,7 +125,7 @@ impl FeedView {
         .detach();
     }
 
-    fn add_newer(&mut self, posts: Vec<Post>, cx: &mut Context<Self>) {
+    pub fn add_newer(&mut self, posts: Vec<Post>, cx: &mut Context<Self>) {
         let added = self.posts.add_newer(posts);
         if !added.is_empty() {
             load_related(added, &self.cache, cx);
@@ -148,10 +145,6 @@ impl PostListOwner for FeedView {
 
     fn near_end(&mut self, cx: &mut Context<Self>) {
         self.load_more(cx);
-    }
-
-    fn posted(&mut self, post: Post, cx: &mut Context<Self>) {
-        self.add_newer(vec![post], cx);
     }
 }
 

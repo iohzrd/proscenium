@@ -1,4 +1,4 @@
-use crate::app::{go_back, open_conversation};
+use crate::app::{go_back, open_conversation, reload_feed};
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::{avatar, body};
@@ -6,20 +6,14 @@ use crate::post_list::{PostList, PostListOwner, load_related};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, PromptLevel, Render,
-    SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*,
+    Context, Entity, FontWeight, IntoElement, ParentElement, PromptLevel, Render, SharedString,
+    Styled, Subscription, TestSupportExt, Window, div, prelude::*,
 };
 use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::{AppError, CmdResult};
 use proscenium_types::{Post, short_id};
 
 const PAGE_SIZE: usize = 30;
-
-pub enum ProfileEvent {
-    /// Posts of this user left the home feed or came back to it: the user was unfollowed,
-    /// muted, unmuted, blocked or unblocked.
-    FeedChanged,
-}
 
 /// A user's profile: who they are, following them, and their posts, newest first. Posts
 /// come from storage; once it runs out, the user's device is asked for theirs, once.
@@ -48,8 +42,6 @@ struct Moderation {
     muted: bool,
     blocked: bool,
 }
-
-impl EventEmitter<ProfileEvent> for ProfileView {}
 
 impl ProfileView {
     pub fn new(pubkey: String, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
@@ -174,8 +166,7 @@ impl ProfileView {
         );
     }
 
-    /// Wait for `change`; once it succeeded, show `after` and tell the app that the feed
-    /// changed.
+    /// Wait for `change`; once it succeeded, show `after` and reload the feed.
     fn moderate(
         &mut self,
         change: impl Future<Output = CmdResult<()>> + 'static,
@@ -194,7 +185,8 @@ impl ProfileView {
                         if after.blocked {
                             this.following = Some(false);
                         }
-                        cx.emit(ProfileEvent::FeedChanged);
+                        // The feed leaves muted and blocked users out.
+                        reload_feed(cx);
                     }
                     Err(e) => this.notice = Some(format!("That failed: {e}").into()),
                 }
@@ -273,6 +265,13 @@ impl ProfileView {
             });
         })
         .detach();
+    }
+
+    /// The user published `post`, which belongs on the user's own profile only.
+    pub fn posted(&mut self, post: &Post, cx: &mut Context<Self>) {
+        if post.author == self.pubkey {
+            self.refresh(cx);
+        }
     }
 
     /// Add the newest stored posts that are not shown yet above the others.
@@ -396,7 +395,7 @@ impl ProfileView {
                         this.posts.clear();
                         this.exhausted = false;
                         this.load_more(cx);
-                        cx.emit(ProfileEvent::FeedChanged);
+                        reload_feed(cx);
                     }
                     Err(e) => this.notice = Some(format!("Unfollowing failed: {e}").into()),
                 }
@@ -418,13 +417,6 @@ impl PostListOwner for ProfileView {
 
     fn near_end(&mut self, cx: &mut Context<Self>) {
         self.load_more(cx);
-    }
-
-    /// A reply or quote by the user belongs on the user's own profile only.
-    fn posted(&mut self, _: Post, cx: &mut Context<Self>) {
-        if self.own {
-            self.refresh(cx);
-        }
     }
 }
 

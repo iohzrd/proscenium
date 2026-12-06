@@ -3,7 +3,7 @@
 A desktop test client for the Proscenium node, built on [GPUI](https://www.gpui.rs) through
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
 to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
-home feed, the post composer, direct messages and profiles, and nothing else.
+home feed, the post composer, direct messages, profiles and post threads, and nothing else.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
 GPUI dependency tree does not reach the Tauri app.
@@ -55,13 +55,21 @@ other over loopback, with each endpoint told the other's address, so no network 
   gpui-component's `Badge` counting unread messages on the Messages button), the
   node event loop, confirmations (`Window::prompt`) and restart (`App::restart`). The root
   view is padded by `Window::insets()`, which is zero on desktop. Views anywhere in the
-  window open a profile through `app::open_profile`, which reaches the app view through a
-  GPUI `Global`. `main.rs` starts in gpui-component's dark theme and blocks in
+  window open a profile or a thread through `app::open_profile` and `app::open_thread`,
+  which reach the app view through a GPUI `Global`. Each opened profile or thread is a
+  page carrying its own view entity, and Back returns through a history of up to 20
+  pages; the sidebar buttons start a new history. Updates (own posts written anywhere,
+  through `app::posted`; posts from the network; reposts; deletions) go to the feed and
+  to every profile and thread in the history, so going back shows them current.
+  `main.rs` starts in gpui-component's dark theme and blocks in
   `on_app_quit` until the node has shut down, because GPUI gives quit handlers only 200 ms.
 - `post_list.rs` / `feed.rs` / `post.rs`: a variable-height virtual list (`ListState`),
-  newest first, that asks for the next page as the end comes into view and inserts new
-  posts at the top with `splice`; the feed and the profile page share it. Clicking an
-  author opens their profile. Below each post: Like, Reply with the reply count, Repost,
+  newest first (oldest first in a thread), that asks for the next page as the end comes
+  into view and inserts new posts at the top with `splice`; the feed, the profile page and
+  the thread share it. `ListState::splice` moves the scroll position down past the
+  inserted items, which hides new posts even when the list is at the top, so the list
+  scrolls back to the top after inserting when it was there. Clicking an author opens
+  their profile; clicking a post's age or a quoted post opens its thread. Below each post: Like, Reply with the reply count, Repost,
   Quote and Bookmark, and Delete on the user's own posts (confirmed with `Window::prompt`),
   as text labels (Svelte's symbols may have no glyph in GPUI's fonts), with counts read
   from storage again after each action and interaction event, as in the Svelte post
@@ -94,6 +102,10 @@ other over loopback, with each endpoint told the other's address, so no network 
   `Window::prompt`), mute and block, and their stored posts. Unfollowing, muting and
   blocking reload the home feed, whose query leaves those users out; once storage runs out, the user's device is
   asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
+- `thread.rs`: a post and its direct replies, oldest first, as on the Svelte post page:
+  the post from `api::get_post`, then replies a page at a time from `api::get_replies`
+  after the last one shown. Feed updates and own replies look for newer replies.
+  A post that is not in storage says so.
 - `attachments.rs`: files picked with `App::prompt_for_paths` and added to the blob store,
   shown with Remove buttons; the composer and the message input share it. The headless
   tests answer the prompt with `simulate_path_prompt_response`.
@@ -127,7 +139,8 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 3,900 lines of Rust, tests included.
+- **Size of the code.** The client is about 6,100 lines of Rust, tests included, plus
+  the 230-line demo peer.
 
 Problems and gaps:
 

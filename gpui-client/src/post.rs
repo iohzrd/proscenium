@@ -1,4 +1,4 @@
-use crate::app::{open_profile, post_deleted};
+use crate::app::{open_profile, open_thread, post_deleted};
 use crate::cache::{Cache, Media, PostAction};
 use crate::node::Node;
 use crate::util::{
@@ -103,12 +103,21 @@ pub fn post_card(post: &Post, cache: &Entity<Cache>, actions: CardActions, cx: &
                 .truncate()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(format!(
-                    "{} - {}",
-                    short_id(&shown.author),
-                    relative_time(shown.timestamp)
-                )),
-        );
+                .child(format!("{} -", short_id(&shown.author))),
+        )
+        .child({
+            let id = shown.id.clone();
+            div()
+                .id(SharedString::from(format!("time-{}", post.id)))
+                .test_support()
+                .flex_none()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|style| style.underline())
+                .child(relative_time(shown.timestamp))
+                .on_click(move |_, _, cx| open_thread(id.clone(), cx))
+        });
 
     let mut card = v_flex()
         .w_full()
@@ -202,9 +211,12 @@ fn delete(id: String, cache: Entity<Cache>, window: &mut Window, cx: &mut App) {
 /// The post quoted by the list entry `card`: its author and the start of its text.
 fn quoted_post(card: &str, post: &Post, cache: &Cache, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
+    let id = post.id.clone();
     v_flex()
         .id(SharedString::from(format!("quoted-{card}")))
         .test_support()
+        .cursor_pointer()
+        .on_click(move |_, _, cx| open_thread(id.clone(), cx))
         .gap_1()
         .p_2()
         .rounded_md()
