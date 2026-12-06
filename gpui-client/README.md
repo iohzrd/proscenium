@@ -108,9 +108,13 @@ other over loopback, with each endpoint told the other's address, so no network 
   arrives. An own message with no delivery acknowledgement 30 seconds after it was sent
   shows "failed, retry", which asks the node to flush its outbox (one GPUI timer per
   waiting message).
-- `profile.rs`: a user's avatar, name and bio, a Message button that opens the
+- `profile.rs`: a user's avatar, name and bio, their public key and node IDs with Copy
+  buttons (`App::write_to_clipboard`), a Message button that opens the
   conversation (`app::open_conversation`), follow and unfollow (confirmed with
-  `Window::prompt`), mute and block, and their stored posts. Unfollowing, muting and
+  `Window::prompt`), mute and block, and their stored posts under a "Posts (n)" heading
+  with how many are stored and, once their device was asked, how many it has. A filter
+  bar lists only posts with images, videos, audio or other files, or without any
+  (`get_user_posts`' media filter). Unfollowing, muting and
   blocking reload the home feed, whose query leaves those users out; once storage runs out, the user's device is
   asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
 - `thread.rs`: a post and its direct replies, oldest first, as on the Svelte post page:

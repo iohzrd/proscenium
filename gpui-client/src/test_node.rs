@@ -152,3 +152,18 @@ pub fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppCont
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// Write a 3x2 black PNG named `dot.png` into `dir` and return its path.
+pub fn png_file(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("dot.png");
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 3, 2);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder
+        .write_header()
+        .expect("PNG header")
+        .write_image_data(&[0; 18])
+        .expect("PNG data");
+    std::fs::write(&path, png).expect("write the PNG");
+    path
+}

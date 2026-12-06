@@ -6,12 +6,13 @@ use crate::post_list::{PostList, PostListOwner, load_related};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    Context, Entity, FontWeight, IntoElement, ParentElement, PromptLevel, Render, SharedString,
-    Styled, Subscription, TestSupportExt, Window, div, prelude::*,
+    ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement, PromptLevel, Render,
+    SharedString, Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, px,
 };
 use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::{AppError, CmdResult};
 use proscenium_types::{Post, short_id};
+use std::time::Duration;
 
 const PAGE_SIZE: usize = 30;
 /// Most posts one refresh reads again.
@@ -36,7 +37,66 @@ pub struct ProfileView {
     synced: bool,
     syncing: bool,
     notice: Option<SharedString>,
+    filter: MediaFilter,
+    /// Counts filter changes, so that pages requested before one are dropped.
+    generation: u64,
+    /// Posts of this user in storage, once known.
+    stored: Option<u64>,
+    /// Posts of this user that their device reported, once asked.
+    remote_total: Option<u64>,
+    /// The user's transport node IDs.
+    node_ids: Vec<String>,
+    /// The ID copied last, to show "Copied" beside it for a while.
+    copied: Option<String>,
+    _copied_reset: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Which of a user's posts the profile lists, by their attachments, as in the Svelte
+/// profile.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MediaFilter {
+    All,
+    Images,
+    Videos,
+    Audio,
+    Files,
+    Text,
+}
+
+impl MediaFilter {
+    const ALL: [MediaFilter; 6] = [
+        MediaFilter::All,
+        MediaFilter::Images,
+        MediaFilter::Videos,
+        MediaFilter::Audio,
+        MediaFilter::Files,
+        MediaFilter::Text,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            MediaFilter::All => "All",
+            MediaFilter::Images => "Images",
+            MediaFilter::Videos => "Videos",
+            MediaFilter::Audio => "Audio",
+            MediaFilter::Files => "Files",
+            MediaFilter::Text => "Text",
+        }
+    }
+
+    /// The `media_filter` argument of `api::get_user_posts`.
+    fn arg(self) -> Option<String> {
+        let arg = match self {
+            MediaFilter::All => return None,
+            MediaFilter::Images => "images",
+            MediaFilter::Videos => "videos",
+            MediaFilter::Audio => "audio",
+            MediaFilter::Files => "files",
+            MediaFilter::Text => "text",
+        };
+        Some(arg.to_string())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -65,11 +125,90 @@ impl ProfileView {
             synced: false,
             syncing: false,
             notice: None,
+            filter: MediaFilter::All,
+            generation: 0,
+            stored: None,
+            remote_total: None,
+            node_ids: Vec::new(),
+            copied: None,
+            _copied_reset: None,
         };
         this.load_following(cx);
         this.load_moderation(cx);
+        this.load_ids(cx);
+        this.load_sync_status(cx);
         this.load_more(cx);
         this
+    }
+
+    /// Load the user's transport node IDs: the node's own for the user's profile.
+    fn load_ids(&mut self, cx: &mut Context<Self>) {
+        let (pubkey, own) = (self.pubkey.clone(), self.own);
+        let lookup = Node::global(cx).call(move |state| async move {
+            if own {
+                Ok(vec![api::get_node_id(&state).await?])
+            } else {
+                api::get_peer_node_ids(&state, pubkey).await
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = lookup.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(ids) => this.node_ids = ids,
+                    Err(e) => log::warn!("loading node IDs: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Load how many of the user's posts are stored.
+    fn load_sync_status(&mut self, cx: &mut Context<Self>) {
+        if self.own {
+            return;
+        }
+        let pubkey = self.pubkey.clone();
+        let lookup = Node::global(cx)
+            .call(move |state| async move { api::get_sync_status(&state, pubkey).await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(status) = lookup.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.stored = Some(status.local_count);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Copy `text` and show "Copied" beside the button `key` for two seconds.
+    fn copy(&mut self, key: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied = Some(key);
+        self._copied_reset = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// List only the posts that `filter` selects.
+    pub fn set_filter(&mut self, filter: MediaFilter, cx: &mut Context<Self>) {
+        if filter == self.filter {
+            return;
+        }
+        self.filter = filter;
+        self.generation += 1;
+        self.posts.clear();
+        self.loading = false;
+        self.exhausted = false;
+        self.load_more(cx);
+        cx.notify();
     }
 
     pub fn pubkey(&self) -> &str {
@@ -212,12 +351,24 @@ impl ProfileView {
             .last()
             .map(|p| (p.timestamp, p.id.clone()))
             .unzip();
+        let (filter, generation) = (self.filter, self.generation);
         let fetch = Node::global(cx).call(move |state| async move {
-            api::get_user_posts(&state, pubkey, Some(PAGE_SIZE), before, before_id, None).await
+            api::get_user_posts(
+                &state,
+                pubkey,
+                Some(PAGE_SIZE),
+                before,
+                before_id,
+                filter.arg(),
+            )
+            .await
         });
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
             let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
                 this.loading = false;
                 match result {
                     Ok(posts) => {
@@ -225,7 +376,8 @@ impl ProfileView {
                         let added = this.posts.append(posts);
                         load_related(added, &this.cache, cx);
                         if !full {
-                            if this.own || this.synced {
+                            // The user's device is asked once, for all of their posts.
+                            if this.own || this.synced || this.filter != MediaFilter::All {
                                 this.exhausted = true;
                             } else {
                                 this.sync(cx);
@@ -251,8 +403,12 @@ impl ProfileView {
             let result = sync.await;
             let _ = this.update(cx, |this, cx| {
                 this.syncing = false;
+                if let Ok(result) = &result {
+                    this.remote_total = result.remote_total;
+                }
                 match result {
                     Ok(result) if !result.posts.is_empty() => {
+                        this.load_sync_status(cx);
                         this.refresh(cx);
                         this.load_more(cx);
                     }
@@ -282,12 +438,16 @@ impl ProfileView {
         let pubkey = self.pubkey.clone();
         let who = short_id(&pubkey).to_string();
         let limit = self.posts.len().clamp(PAGE_SIZE, REFRESH_MAX);
+        let (filter, generation) = (self.filter, self.generation);
         let fetch = Node::global(cx).call(move |state| async move {
-            api::get_user_posts(&state, pubkey, Some(limit), None, None, None).await
+            api::get_user_posts(&state, pubkey, Some(limit), None, None, filter.arg()).await
         });
         cx.spawn(async move |this, cx| match fetch.await {
             Ok(posts) => {
                 let _ = this.update(cx, |this, cx| {
+                    if this.generation != generation {
+                        return;
+                    }
                     let (added, _) = this.posts.merge_head(posts, limit);
                     load_related(&added, &this.cache, cx);
                     cx.notify();
@@ -528,20 +688,108 @@ impl Render for ProfileView {
                         .child(notice),
                 )
             });
+        let mut ids = vec![(
+            "pubkey".to_string(),
+            "Public key".to_string(),
+            self.pubkey.clone(),
+        )];
+        for (ix, id) in self.node_ids.iter().enumerate() {
+            let label = if self.node_ids.len() > 1 {
+                format!("Node ID {}", ix + 1)
+            } else {
+                "Node ID".to_string()
+            };
+            ids.push((format!("node-{ix}"), label, id.clone()));
+        }
+        let ids = v_flex()
+            .gap_1()
+            .children(ids.into_iter().map(|(key, label, id)| {
+                let copied = self.copied.as_deref() == Some(key.as_str());
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .text_xs()
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .child(label),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(id.clone()))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("copy-{key}")))
+                            .test_support()
+                            .flex_none()
+                            .cursor_pointer()
+                            .text_color(theme.link)
+                            .child(if copied { "Copied" } else { "Copy" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy(key.clone(), id.clone(), cx)
+                            })),
+                    )
+            }));
+        let header = header.child(ids);
+
+        let mut heading = if self.posts.is_empty() {
+            "Posts".to_string()
+        } else {
+            let more = if self.exhausted { "" } else { "+" };
+            format!("Posts ({}{more})", self.posts.len())
+        };
+        if let Some(stored) = self.stored {
+            let total = self
+                .remote_total
+                .map(|t| format!(" / {t}"))
+                .unwrap_or_default();
+            heading.push_str(&format!(" - {stored}{total} synced"));
+        }
+        let filters = h_flex()
+            .gap_3()
+            .px_4()
+            .py_2()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(heading),
+            )
+            .children(MediaFilter::ALL.into_iter().map(|filter| {
+                let selected = filter == self.filter;
+                div()
+                    .id(SharedString::from(format!("filter-{}", filter.label())))
+                    .test_support()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(selected, |this| this.font_weight(FontWeight::SEMIBOLD))
+                    .when(!selected, |this| this.text_color(theme.muted_foreground))
+                    .child(filter.label())
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
+            }));
         let posts = if self.posts.is_empty() {
             div()
                 .p_4()
                 .text_color(theme.muted_foreground)
                 .child(if self.loading || self.syncing {
                     "Loading posts..."
-                } else {
+                } else if self.filter == MediaFilter::All {
                     "No posts yet."
+                } else {
+                    "No posts of this kind."
                 })
                 .into_any_element()
         } else {
             self.posts.element(cx)
         };
-        v_flex().size_full().child(header).child(posts)
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(filters)
+            .child(posts)
     }
 }
 
@@ -724,5 +972,76 @@ mod tests {
             assert!(p.moderation.is_some_and(|m| m.blocked && !m.muted));
             assert_eq!(p.following, Some(false));
         });
+    }
+
+    #[gpui_kit::test]
+    fn posts_are_filtered_by_their_attachments_and_ids_copied(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let node = TestNode::start(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::test_node::png_file(dir.path());
+        node.run(move |state| async move {
+            api::create_post(&state, "Words".into(), None, None, None, None, None).await?;
+            let picture = api::add_blob_from_file(&state, &path).await?;
+            api::create_post(
+                &state,
+                "A picture".into(),
+                Some(vec![picture]),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+        });
+        let (window, view) = open(node.pubkey(), cx);
+        let listed = |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, _| {
+                let posts: Vec<String> = view
+                    .posts
+                    .posts()
+                    .iter()
+                    .map(|p| p.content.clone())
+                    .collect();
+                (settled(view), posts)
+            })
+        };
+        let expect = |cx: &mut TestAppContext, posts: &[&str]| {
+            wait_until(cx, |cx| {
+                listed(cx)
+                    == (
+                        true,
+                        posts.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+                    )
+            });
+        };
+        expect(cx, &["A picture", "Words"]);
+        let pick = |cx: &mut TestAppContext, label: &str| {
+            let id = SharedString::from(format!("filter-{label}"));
+            cx.update_window(window, |_, window, cx| window.click(id, cx))
+                .expect("profile window");
+            cx.run_until_parked();
+        };
+        pick(cx, "Images");
+        expect(cx, &["A picture"]);
+        pick(cx, "Text");
+        expect(cx, &["Words"]);
+        pick(cx, "Videos");
+        expect(cx, &[]);
+        pick(cx, "All");
+        expect(cx, &["A picture", "Words"]);
+
+        cx.update_window(window, |_, window, cx| window.click("copy-pubkey", cx))
+            .expect("profile window");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, Some(node.pubkey()));
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| !view.node_ids.is_empty())
+        });
+        cx.update_window(window, |_, window, cx| window.click("copy-node-0", cx))
+            .expect("profile window");
+        let node_id = view.read_with(cx, |view, _| view.node_ids[0].clone());
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, Some(node_id));
     }
 }

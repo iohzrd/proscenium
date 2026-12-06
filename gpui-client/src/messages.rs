@@ -1154,16 +1154,7 @@ mod tests {
     fn a_picked_picture_reaches_the_peer(cx: &mut TestAppContext) {
         let (node, peer, window, view) = conversation(cx);
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("dot.png");
-        let mut png = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png, 3, 2);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder
-            .write_header()
-            .unwrap()
-            .write_image_data(&[0; 18])
-            .unwrap();
-        std::fs::write(&path, png).unwrap();
+        let path = crate::test_node::png_file(dir.path());
 
         let attachments = view.read_with(cx, |view, _| view.attachments.clone());
         attachments.update(cx, |attachments, cx| attachments.pick(cx));
