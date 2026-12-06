@@ -3,8 +3,8 @@
 A desktop test client for the Proscenium node, built on [GPUI](https://www.gpui.rs) through
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
 to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
-home feed, the post composer, direct messages, profiles (with editing one's own), post
-threads and video and audio attachments, and nothing else.
+home feed, the post composer, notifications, direct messages, profiles (with editing
+one's own), post threads and video and audio attachments, and nothing else.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
 GPUI dependency tree does not reach the Tauri app.
@@ -57,7 +57,8 @@ other over loopback, with each endpoint told the other's address, so no network 
   poll. `GpuiFrontend` implements `proscenium_core::host::Frontend` by sending events,
   confirmations and restart requests over a channel that the window's task drains.
 - `app.rs`: navigation (a sidebar, or a top bar in a window narrower than 600 px, with
-  gpui-component's `Badge` counting unread messages on the Messages button), the
+  gpui-component's `Badge` counting unread notifications and messages on the Activity
+  and Messages buttons), the
   node event loop, confirmations (`Window::prompt`) and restart (`App::restart`). The root
   view is padded by `Window::insets()`, which is zero on desktop. Views anywhere in the
   window open a profile or a thread through `app::open_profile` and `app::open_thread`,
@@ -115,6 +116,22 @@ other over loopback, with each endpoint told the other's address, so no network 
   arrives. An own message with no delivery acknowledgement 30 seconds after it was sent
   shows "failed, retry", which asks the node to flush its outbox (one GPUI timer per
   waiting message).
+- `activity.rs`: the Svelte notifications page: mentions, likes, replies, quotes, new
+  followers and follow requests, newest first, under filter buttons by kind. A row names
+  its actor ("You" for the user), what they did and when, then the post it is about (the
+  liked post for a like) as a card without Reply and Quote, as the Svelte page shows
+  `PostCard` without `onreply` and `onquote`, or "Post no longer available"; a follower
+  links to their profile. A bar at the left marks the ones unread when loaded. The view
+  lives as long as the window, for the unread count (`get_unread_notification_count`,
+  read again on each notification event and after marking), and marks everything read
+  while the page is shown in the active window: on showing, on activation and after
+  each refresh. Each notification event reads the first rows again (up to 90) and
+  merges them as `mergeFirstPage` does. Its list ends with a loading entry while older
+  notifications remain; GPUI's list reports scrolling only for wheel events, so the
+  entry asks for the next page when the list lays it out, which also keeps loading
+  while a filter leaves too few rows to scroll, the case Svelte's `checkSentinel`
+  handles. Each row's elements sit under its own id, so a post shown by two
+  notifications keeps separate element state.
 - `profile.rs`: a user's avatar, name and bio, their public key and node IDs with Copy
   buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that opens the
   conversation (`app::open_conversation`), follow and unfollow (confirmed with
@@ -208,7 +225,7 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 9,400 lines of Rust, tests included, plus
+- **Size of the code.** The client is about 10,900 lines of Rust, tests included, plus
   the 230-line demo peer and the 1,400-line vendored video player.
 
 Problems and gaps:

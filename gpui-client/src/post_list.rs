@@ -444,8 +444,8 @@ fn card_actions<V: PostListOwner>(
         )
     };
     CardActions {
-        reply,
-        quote: open(ComposeTarget::Quote { id, author }, cx),
+        reply: Some(reply),
+        quote: Some(open(ComposeTarget::Quote { id, author }, cx)),
     }
 }
 

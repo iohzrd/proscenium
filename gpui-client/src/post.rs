@@ -70,10 +70,12 @@ pub fn body(id: impl Into<ElementId>, text: &str, cache: &Cache) -> TextView {
 
 pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// Handlers of the card actions that open a composer.
+/// Handlers of the card actions that open a composer. Without a Reply handler the card
+/// shows only the number of replies, and without a Quote handler no Quote action, as the
+/// Svelte card without `onreply` and `onquote`.
 pub struct CardActions {
-    pub reply: ClickHandler,
-    pub quote: ClickHandler,
+    pub reply: Option<ClickHandler>,
+    pub quote: Option<ClickHandler>,
 }
 
 /// Whether `post` only reposts another post: it quotes one and adds nothing.
@@ -380,19 +382,29 @@ fn post_actions(
             counts.likes,
             counts.liked_by_me,
         ))
-        .child(
-            div()
-                .id(SharedString::from(format!("reply-{card}")))
-                .test_support()
-                .cursor_pointer()
-                .hover(|this| this.text_color(theme.foreground))
-                .child(if counts.replies > 0 {
-                    format!("Reply {}", counts.replies)
-                } else {
-                    "Reply".into()
-                })
-                .on_click(composing.reply),
-        )
+        .map(|row| match composing.reply {
+            Some(reply) => row.child(
+                div()
+                    .id(SharedString::from(format!("reply-{card}")))
+                    .test_support()
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(theme.foreground))
+                    .child(if counts.replies > 0 {
+                        format!("Reply {}", counts.replies)
+                    } else {
+                        "Reply".into()
+                    })
+                    .on_click(reply),
+            ),
+            None => row.when(counts.replies > 0, |row| {
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("replies-{card}")))
+                        .test_support()
+                        .child(format!("Replies {}", counts.replies)),
+                )
+            }),
+        })
         .child(action(
             PostAction::Repost,
             if counts.reposted_by_me {
@@ -403,15 +415,17 @@ fn post_actions(
             counts.reposts,
             counts.reposted_by_me,
         ))
-        .child(
-            div()
-                .id(SharedString::from(format!("quote-{card}")))
-                .test_support()
-                .cursor_pointer()
-                .hover(|this| this.text_color(theme.foreground))
-                .child("Quote")
-                .on_click(composing.quote),
-        )
+        .when_some(composing.quote, |row, quote| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!("quote-{card}")))
+                    .test_support()
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(theme.foreground))
+                    .child("Quote")
+                    .on_click(quote),
+            )
+        })
         .child(action(
             PostAction::Bookmark,
             if engagement.bookmarked {

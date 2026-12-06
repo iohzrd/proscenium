@@ -1,3 +1,4 @@
+use crate::activity::ActivityView;
 use crate::cache::Cache;
 use crate::feed::FeedView;
 use crate::lightbox::{Lightbox, LightboxEvent};
@@ -30,6 +31,7 @@ const MAX_HISTORY: usize = 20;
 #[derive(Clone)]
 enum Page {
     Feed,
+    Activity,
     Messages,
     Profile(Entity<ProfileView>),
     Thread(Entity<ThreadView>),
@@ -139,6 +141,8 @@ pub fn post_deleted(id: String, cx: &mut App) {
                 }
             });
         }
+        app.activity
+            .update(cx, |activity, cx| activity.post_deleted(&id, cx));
     });
 }
 
@@ -163,6 +167,7 @@ pub struct AppView {
     history: Vec<Page>,
     cache: Entity<Cache>,
     feed: Entity<FeedView>,
+    activity: Entity<ActivityView>,
     messages: Entity<MessagesView>,
     /// A picture shown over the window.
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
@@ -182,6 +187,7 @@ impl AppView {
         let own = Node::global(cx).pubkey().to_string();
         cache.update(cx, |cache, cx| cache.load_profiles([own], cx));
         let feed = cx.new(|cx| FeedView::new(cache.clone(), window, cx));
+        let activity = cx.new(|cx| ActivityView::new(cache.clone(), window, cx));
         let messages = cx.new(|cx| MessagesView::new(cache.clone(), window, cx));
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(message) = node_messages.recv().await {
@@ -202,11 +208,13 @@ impl AppView {
             focus_lightbox: false,
             _subscriptions: vec![
                 cx.observe(&cache, |_, _, cx| cx.notify()),
-                // For the unread count on the Messages button.
+                // For the unread counts on the Activity and Messages buttons.
+                cx.observe(&activity, |_, _, cx| cx.notify()),
                 cx.observe(&messages, |_, _, cx| cx.notify()),
             ],
             cache,
             feed,
+            activity,
             messages,
             _events: events,
         };
@@ -298,6 +306,11 @@ impl AppView {
         &self.feed
     }
 
+    #[cfg(test)]
+    pub fn activity(&self) -> &Entity<ActivityView> {
+        &self.activity
+    }
+
     /// The thread shown.
     #[cfg(test)]
     pub fn thread(&self) -> Option<Entity<ThreadView>> {
@@ -327,6 +340,9 @@ impl AppView {
         let shown = matches!(self.page, Page::Messages);
         self.messages
             .update(cx, |messages, cx| messages.set_shown(shown, cx));
+        let shown = matches!(self.page, Page::Activity);
+        self.activity
+            .update(cx, |activity, cx| activity.set_shown(shown, cx));
         cx.notify();
     }
 
@@ -385,6 +401,10 @@ impl AppView {
 
     fn apply(&mut self, event: AppEvent, cx: &mut Context<Self>) {
         match event {
+            AppEvent::NotificationReceived => {
+                self.activity
+                    .update(cx, |activity, cx| activity.on_notification(cx));
+            }
             AppEvent::FeedUpdated | AppEvent::MentionedInPost(_) => {
                 self.feed.update(cx, |feed, cx| feed.refresh(cx));
                 self.cache.update(cx, |cache, cx| {
@@ -467,12 +487,15 @@ impl Render for AppView {
         }
         let own = Node::global(cx).pubkey().to_string();
         let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
+        let activity_button = self.nav_button("nav-activity", "Activity", Page::Activity, cx);
         let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
         let unread = self.messages.read(cx).unread();
+        let unread_notifications = self.activity.read(cx).unread() as usize;
         let theme = cx.theme();
         let cache = self.cache.read(cx);
         let page = match &self.page {
             Page::Feed => self.feed.clone().into_any_element(),
+            Page::Activity => self.activity.clone().into_any_element(),
             Page::Messages => self.messages.clone().into_any_element(),
             Page::Profile(profile) => profile.clone().into_any_element(),
             Page::Thread(thread) => thread.clone().into_any_element(),
@@ -519,6 +542,11 @@ impl Render for AppView {
                 )
                 .child(title.flex_1().min_w_0().truncate())
                 .child(feed_button)
+                .child(
+                    Badge::new()
+                        .count(unread_notifications)
+                        .child(activity_button),
+                )
                 .child(Badge::new().count(unread).child(messages_button));
             return root
                 .child(
@@ -542,6 +570,11 @@ impl Render for AppView {
             .border_color(theme.sidebar_border)
             .child(title.pb_3())
             .child(feed_button.w_full())
+            .child(
+                Badge::new()
+                    .count(unread_notifications)
+                    .child(activity_button.w_full()),
+            )
             .child(Badge::new().count(unread).child(messages_button.w_full()))
             .child(div().flex_1())
             .child(

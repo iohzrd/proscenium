@@ -5,6 +5,7 @@
 //! messages. The data directory is `$PROSCENIUM_DATA_DIR`, or `com.proscenium.gpui` in the
 //! platform data directory, so it never shares an identity with the Tauri app.
 
+mod activity;
 mod app;
 mod attachments;
 mod cache;
