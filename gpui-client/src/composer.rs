@@ -1,4 +1,4 @@
-use crate::attachments::Attachments;
+use crate::attachments::{Attachments, take_paste};
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::avatar;
@@ -7,13 +7,14 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
     Enter, Escape, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
 };
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window,
-    deferred, div, prelude::*, px,
+    App, AppContext, Context, Entity, EventEmitter, ExternalPaths, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    TestSupportExt, Window, deferred, div, prelude::*, px,
 };
 use proscenium_core::api;
+use proscenium_types::validation::MAX_POST_CONTENT_LEN;
 use proscenium_types::{Post, short_id};
 use std::ops::Range;
 
@@ -115,7 +116,11 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Change => self.update_popup(cx),
+            InputEvent::Change => {
+                self.update_popup(cx);
+                // The byte count changed.
+                cx.notify();
+            }
             InputEvent::PressEnter { shift: false, .. } => self.submit(window, cx),
             _ => {}
         }
@@ -180,7 +185,7 @@ impl Composer {
         let content = self.input.read(cx).value().trim().to_string();
         let media = self.attachments.read(cx).media();
         let quote = matches!(self.target, Some(ComposeTarget::Quote { .. }));
-        if self.posting || (content.is_empty() && media.is_none() && !quote) {
+        if !self.can_submit(cx) || (content.is_empty() && media.is_none() && !quote) {
             return;
         }
         self.posting = true;
@@ -221,6 +226,17 @@ impl Composer {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Bytes of the text, which the core limits to `MAX_POST_CONTENT_LEN`.
+    fn content_bytes(&self, cx: &App) -> usize {
+        self.input.read(cx).value().len()
+    }
+
+    fn can_submit(&self, cx: &App) -> bool {
+        !self.posting
+            && !self.attachments.read(cx).is_uploading()
+            && self.content_bytes(cx) <= MAX_POST_CONTENT_LEN
     }
 
     fn render_popup(
@@ -345,17 +361,51 @@ impl Render for Composer {
                     cx.stop_propagation();
                 }
             }))
-            .child(Textarea::new(&self.input))
+            .child(Textarea::new(&self.input).on_paste({
+                let attachments = self.attachments.clone();
+                move |item, _, cx| take_paste(&attachments, item, cx)
+            }))
             .children(popup);
+        let bytes = self.content_bytes(cx);
+        let count_color = if bytes > MAX_POST_CONTENT_LEN {
+            theme.danger
+        } else if bytes * 10 > MAX_POST_CONTENT_LEN * 9 {
+            theme.warning
+        } else {
+            theme.muted_foreground
+        };
+        let can_submit = self.can_submit(cx);
 
         v_flex()
+            .id("composer")
+            .test_support()
             .w_full()
             .gap_2()
             .p_3()
             .border_b_1()
             .border_color(theme.border)
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().accent))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                let paths = paths.paths().to_vec();
+                this.attachments
+                    .update(cx, |attachments, cx| attachments.add_paths(paths, cx));
+            }))
             .children(heading)
             .child(editor)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Shift+Enter for a new line")
+                    .child(
+                        div()
+                            .id("content-bytes")
+                            .test_support()
+                            .text_color(count_color)
+                            .child(format!("{bytes}/{MAX_POST_CONTENT_LEN} bytes")),
+                    ),
+            )
             .child(self.attachments.clone())
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().text_sm().text_color(theme.danger).child(error))
@@ -378,6 +428,7 @@ impl Render for Composer {
                             .label(submit_label)
                             .primary()
                             .loading(self.posting)
+                            .disabled(!can_submit)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
@@ -539,5 +590,87 @@ mod tests {
 
         act(cx, window, |window, cx| window.press("enter", cx));
         assert_eq!(cx.read(|cx| text(&composer, cx)), format!("@{taro} "));
+    }
+
+    #[gpui_kit::test]
+    fn pasted_images_and_dropped_files_become_attachments(cx: &mut TestAppContext) {
+        use crate::test_node::{TestNode, png_file, wait_until};
+        use gpui_kit::{
+            ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat, MouseMoveEvent,
+            PlatformInput, point,
+        };
+
+        let _node = TestNode::start(cx);
+        let (window, composer, input) = mount(cx, &[]);
+        let attached = |cx: &mut TestAppContext| {
+            composer.read_with(cx, |c, cx| {
+                c.attachments
+                    .read(cx)
+                    .media()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|m| (m.filename, m.mime_type))
+                    .collect::<Vec<_>>()
+            })
+        };
+        act(cx, window, |window, cx| window.click(input.clone(), cx));
+
+        // Text on the clipboard is pasted as text.
+        cx.write_to_clipboard(ClipboardItem::new_string("words".into()));
+        act(cx, window, |window, cx| window.press("ctrl-v", cx));
+        assert_eq!(cx.read(|cx| text(&composer, cx)), "words");
+        assert!(attached(cx).is_empty());
+
+        // An image is attached instead.
+        let dir = tempfile::tempdir().unwrap();
+        let path = png_file(dir.path());
+        let png = std::fs::read(&path).unwrap();
+        cx.write_to_clipboard(Image::from_bytes(ImageFormat::Png, png).into());
+        act(cx, window, |window, cx| window.press("ctrl-v", cx));
+        wait_until(cx, |cx| attached(cx).len() == 1);
+        assert_eq!(attached(cx)[0], ("pasted.png".into(), "image/png".into()));
+        assert_eq!(cx.read(|cx| text(&composer, cx)), "words");
+
+        // So is a file dropped on the composer, after the pointer left the text area.
+        let bounds = act(cx, window, |window, _| window.find("composer").bounds());
+        let position = bounds.origin + point(px(4.), px(4.));
+        act(cx, window, |window, cx| {
+            let pointer = MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Default::default(),
+            };
+            window.dispatch_event(PlatformInput::MouseMove(pointer), cx)
+        });
+        act(cx, window, |window, cx| {
+            let paths = ExternalPaths([path.clone()].into_iter().collect());
+            let entered = FileDropEvent::Entered { position, paths };
+            window.dispatch_event(PlatformInput::FileDrop(entered), cx)
+        });
+        act(cx, window, |window, cx| {
+            let dropped = FileDropEvent::Submit { position };
+            window.dispatch_event(PlatformInput::FileDrop(dropped), cx)
+        });
+        wait_until(cx, |cx| attached(cx).len() == 2);
+        assert_eq!(attached(cx)[1], ("dot.png".into(), "image/png".into()));
+    }
+
+    #[gpui_kit::test]
+    fn text_over_the_limit_is_not_posted(cx: &mut TestAppContext) {
+        let (window, composer, _) = mount(cx, &[]);
+        let long = "x".repeat(MAX_POST_CONTENT_LEN + 1);
+        act(cx, window, |window, cx| {
+            composer.update(cx, |c, cx| {
+                c.input
+                    .update(cx, |input, cx| input.set_value(long, window, cx))
+            })
+        });
+        assert!(shown(cx, window, "content-bytes"));
+        assert!(!composer.read_with(cx, |c, cx| c.can_submit(cx)));
+        // Submitting does nothing: with no node, posting would fail loudly.
+        act(cx, window, |window, cx| {
+            composer.update(cx, |c, cx| c.submit(window, cx))
+        });
+        assert!(!composer.read_with(cx, |c, _| c.posting));
     }
 }

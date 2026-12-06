@@ -95,7 +95,9 @@ other over loopback, with each endpoint told the other's address, so no network 
   `gpui::Image`s from blob bytes, sized from their headers (`util::probe_image`).
 - `composer.rs`: posts, replies and quotes: a `Textarea` that submits on Enter (Shift+Enter adds a line), with a
   mention list drawn with `deferred`. Capture-phase action handlers give the arrow keys,
-  Enter and Escape to the list while it is open.
+  Enter and Escape to the list while it is open. A byte count warns at 90% of the core's
+  10,000-byte limit and Post is disabled over it; the message input shows the count only
+  over its limit, as the Svelte composers do.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
   following, prepending older pages) with `Bubble`s; below 900 px, one of the two with a
   Back button. Attach and Send buttons sit beside the input. Messages show their local time on a
@@ -128,9 +130,14 @@ other over loopback, with each endpoint told the other's address, so no network 
   picked with `App::prompt_for_paths` (pictures only) or removed, display name and bio
   (gpui-component `Input` and `Textarea`), and the Public, Listed or Private visibility,
   saved with `api::save_my_profile` once something changed, as the Svelte editor does.
-- `attachments.rs`: files picked with `App::prompt_for_paths` and added to the blob store,
-  shown with Remove buttons; the composer and the message input share it. The headless
-  tests answer the prompt with `simulate_path_prompt_response`.
+- `attachments.rs`: files picked with `App::prompt_for_paths`, dropped on a composer
+  (`on_drop::<ExternalPaths>`, highlighted with `drag_over`), or pasted (the `Textarea`
+  paste hook takes an image without text, or copied files), added to the blob store and
+  shown with Remove buttons, at most 10; the composer and the message input share it. A
+  pasted image has no file, so it is written to a temporary `pasted.png` (or its format's
+  extension) for `api::add_blob_from_file`. The headless tests answer the prompt with
+  `simulate_path_prompt_response`, write to the test clipboard and dispatch
+  `FileDropEvent`s.
 - `cache.rs`: profiles, images with their sizes, quoted posts, post counts and bookmark
   state, and the users offered for mentions, shared by all views; the post actions run here so every card of a post updates.
 

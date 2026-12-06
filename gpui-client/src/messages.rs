@@ -1,4 +1,4 @@
-use crate::attachments::Attachments;
+use crate::attachments::{Attachments, take_paste};
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::{attachment_view, author, avatar, body};
@@ -11,11 +11,12 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::message::MessageAlignment;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, TestSupportExt, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, ExternalPaths, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window, div,
+    prelude::*, px,
 };
 use jiff::tz::TimeZone;
 use proscenium_core::api;
@@ -27,6 +28,8 @@ const PAGE_SIZE: usize = 50;
 
 /// Bound on remembered delivery notices whose message is not in the list yet.
 const MAX_DELIVERED_EARLY: usize = 200;
+/// Most bytes of message text the core sends, as the Svelte message composer counts.
+const MAX_MESSAGE_BYTES: usize = 10_000;
 
 /// An own message without a delivery acknowledgement this long after it was sent is shown
 /// as failed, with a retry, as in the Svelte view.
@@ -100,7 +103,11 @@ impl MessagesView {
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-                    InputEvent::Change => this.send_typing(cx),
+                    InputEvent::Change => {
+                        this.send_typing(cx);
+                        // The text may have gone over or back under the limit.
+                        cx.notify();
+                    }
                     _ => {}
                 },
             ),
@@ -280,13 +287,22 @@ impl MessagesView {
         .detach();
     }
 
+    /// Bytes of the message text.
+    fn content_bytes(&self, cx: &App) -> usize {
+        self.input.read(cx).value().len()
+    }
+
+    fn can_send(&self, cx: &App) -> bool {
+        !self.attachments.read(cx).is_uploading() && self.content_bytes(cx) <= MAX_MESSAGE_BYTES
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(peer) = self.active.clone() else {
             return;
         };
         let content = self.input.read(cx).value().trim().to_string();
         let media = self.attachments.read(cx).media();
-        if content.is_empty() && media.is_none() {
+        if !self.can_send(cx) || (content.is_empty() && media.is_none()) {
             return;
         }
         self.input.update(cx, |input, cx| input.clean(window, cx));
@@ -721,6 +737,8 @@ impl MessagesView {
     }
 
     fn render_thread(&self, peer: &str, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let bytes = self.content_bytes(cx);
+        let can_send = self.can_send(cx);
         let theme = cx.theme();
         let view = cx.entity();
         let thread = MessageScroller::new("dm-thread", self.scroller.clone(), move |ix, _, cx| {
@@ -782,20 +800,41 @@ impl MessagesView {
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().px_3().text_sm().text_color(theme.danger).child(error))
             })
+            .when(bytes > MAX_MESSAGE_BYTES, |this| {
+                this.child(
+                    div()
+                        .id("message-bytes")
+                        .test_support()
+                        .px_3()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(format!("{bytes}/{MAX_MESSAGE_BYTES} bytes")),
+                )
+            })
             .child(
                 h_flex()
+                    .id("message-composer")
                     .gap_2()
                     .p_3()
                     .items_end()
                     .border_t_1()
                     .border_color(theme.border)
+                    .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().accent))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        let paths = paths.paths().to_vec();
+                        this.attachments
+                            .update(cx, |attachments, cx| attachments.add_paths(paths, cx));
+                    }))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .gap_2()
                             .child(self.attachments.clone())
-                            .child(Textarea::new(&self.input)),
+                            .child(Textarea::new(&self.input).on_paste({
+                                let attachments = self.attachments.clone();
+                                move |item, _, cx| take_paste(&attachments, item, cx)
+                            })),
                     )
                     .child(
                         Button::new("dm-attach")
@@ -810,6 +849,7 @@ impl MessagesView {
                         Button::new("dm-send")
                             .label("Send")
                             .primary()
+                            .disabled(!can_send)
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),
             )

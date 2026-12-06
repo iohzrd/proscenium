@@ -23,11 +23,11 @@ jiff = "1.1"
 log = "0.4"
 proscenium-core = { path = "../crates/proscenium-core" }
 proscenium-types = { path = "../crates/proscenium-types" }
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+tempfile = "3.27.0"
+tokio = { version = "1", features = ["fs", "rt-multi-thread", "sync"] }
 
 [dev-dependencies]
 gpui-kit = { version = "0.12", features = ["test-support"] }
 png = "0.18"
 iroh = "1.6"
-tempfile = "3.27.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
