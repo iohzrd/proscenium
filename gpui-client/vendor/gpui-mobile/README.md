@@ -70,6 +70,13 @@ app. This copy is moved to 0.3.15.
   that could not be configured) closes it and reaches the app. `request_permission`
   asks for `CAMERA`. Upstream's `camera` package gives a preview and
   `take_picture`, not frames.
+- **Saving documents.** `android::document_picker::create_document` asks where to save
+  a new document with `ACTION_CREATE_DOCUMENT`, through `GpuiPathPicker` as for opening
+  files, and resolves to it open for writing: the helper opens the returned URI with
+  `openFileDescriptor(uri, "wt")` and detaches the descriptor, which becomes a
+  `std::fs::File`. A document the helper cannot open is deleted. GPUI's
+  `prompt_for_new_path` answers with an error, as such a document has no path; upstream
+  answered `None`, as if the user had cancelled.
 - **Back.** When nothing in the app consumed Back (see `key_falls_through_to_activity`),
   `GpuiActivity.onBackPressed` moves the task to the back rather than finishing the
   activity: the event loop runs GPUI once per process, and an activity created again

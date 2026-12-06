@@ -10,6 +10,8 @@ use gpui_kit::{
 use proscenium_core::api;
 use proscenium_core::error::AppError;
 use proscenium_types::MediaAttachment;
+use std::future::Future;
+#[cfg(not(target_os = "android"))]
 use std::path::PathBuf;
 
 pub enum LightboxEvent {
@@ -125,27 +127,25 @@ impl Render for Lightbox {
 /// Ask where to save `attachment`, suggesting its name made safe, then write its bytes
 /// there. A failure is shown in a dialog.
 pub fn save_attachment(attachment: &MediaAttachment, window: &mut Window, cx: &mut App) {
-    let directory = dirs::download_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
     let name = sanitize_filename(&attachment.filename);
-    let chosen = cx.prompt_for_new_path(&directory, Some(&name));
+    let chosen = ask_destination(&name, &attachment.mime_type, cx);
     let node = Node::global(cx);
     let ticket = attachment.ticket.clone();
     let window = window.window_handle();
     cx.spawn(async move |cx| {
         let saved = match chosen.await {
-            Ok(Ok(Some(path))) => {
+            Ok(Some(destination)) => {
                 node.call(move |state| async move {
                     let bytes = api::fetch_blob_bytes(&state, ticket, None).await?;
-                    tokio::fs::write(&path, bytes)
+                    tokio::task::spawn_blocking(move || destination.write(&bytes))
                         .await
-                        .map_err(|e| AppError::Other(format!("writing {}: {e}", path.display())))
+                        .map_err(|e| AppError::Other(format!("task join error: {e}")))?
+                        .map_err(AppError::Other)
                 })
                 .await
             }
-            Ok(Ok(None)) | Err(_) => return,
-            Ok(Err(e)) => Err(AppError::Other(format!("the save dialog failed: {e}"))),
+            Ok(None) => return,
+            Err(e) => Err(AppError::Other(e)),
         };
         if let Err(e) = saved {
             log::warn!("saving an attachment: {e}");
@@ -165,6 +165,96 @@ pub fn save_attachment(attachment: &MediaAttachment, window: &mut Window, cx: &m
     .detach();
 }
 
+/// Where a saved file goes.
+enum Destination {
+    /// A path chosen in the desktop's save dialog.
+    #[cfg(not(target_os = "android"))]
+    Path(PathBuf),
+    /// A document created through Android's save dialog, open for writing. It has a
+    /// content URI rather than a path.
+    #[cfg(target_os = "android")]
+    Document(std::fs::File),
+}
+
+impl Destination {
+    fn write(self, bytes: &[u8]) -> Result<(), String> {
+        match self {
+            #[cfg(not(target_os = "android"))]
+            Self::Path(path) => {
+                std::fs::write(&path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))
+            }
+            // No `sync_all`: a provider can hand out a pipe, on which it fails after the
+            // bytes were written. Closing the file completes the document.
+            #[cfg(target_os = "android")]
+            Self::Document(mut file) => std::io::Write::write_all(&mut file, bytes)
+                .map_err(|e| format!("writing the document: {e}")),
+        }
+    }
+}
+
+/// Ask where to save a file named `name`, in the Downloads folder if there is one; `None`
+/// when the user cancels.
+#[cfg(not(target_os = "android"))]
+fn ask_destination(
+    name: &str,
+    _mime_type: &str,
+    cx: &mut App,
+) -> impl Future<Output = Result<Option<Destination>, String>> + 'static {
+    let directory = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let chosen = cx.prompt_for_new_path(&directory, Some(name));
+    async move {
+        match chosen.await {
+            Ok(Ok(path)) => Ok(path.map(Destination::Path)),
+            Ok(Err(e)) => Err(format!("the save dialog failed: {e}")),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+/// Ask through Android's save dialog where to create a document named `name` of the
+/// type `mime_type`; `None` when the user cancels.
+#[cfg(target_os = "android")]
+fn ask_destination(
+    name: &str,
+    mime_type: &str,
+    _cx: &mut App,
+) -> impl Future<Output = Result<Option<Destination>, String>> + 'static {
+    let chosen =
+        gpui_mobile::android::document_picker::create_document(name, &document_type(mime_type));
+    async move {
+        match chosen.await {
+            Ok(Ok(file)) => Ok(file.map(Destination::Document)),
+            Ok(Err(e)) => Err(format!("the save dialog failed: {e}")),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+/// The type of a document to create for an attachment of the sender's `mime_type`:
+/// without parameters, trimmed and in lowercase, if its type and subtype are names as
+/// RFC 6838 section 4.2 restricts them, else `application/octet-stream`.
+#[cfg_attr(
+    not(any(target_os = "android", test)),
+    expect(dead_code, reason = "only Android creates documents")
+)]
+fn document_type(mime_type: &str) -> String {
+    fn restricted_name(name: &str) -> bool {
+        let mut chars = name.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && name.len() <= 127
+            && chars.all(|c| c.is_ascii_alphanumeric() || "!#$&-^_.+".contains(c))
+    }
+    let essence = mime_type.split(';').next().unwrap_or_default().trim();
+    match essence.split_once('/') {
+        Some((kind, subtype)) if restricted_name(kind) && restricted_name(subtype) => {
+            essence.to_ascii_lowercase()
+        }
+        _ => "application/octet-stream".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::app::tests::{click, open, shows};
@@ -177,6 +267,43 @@ mod tests {
         cx.update_window(window, |_, window, cx| window.press(key, cx))
             .expect("app window");
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn documents_are_created_with_the_attachment_type_when_it_is_well_formed() {
+        use super::document_type;
+        assert_eq!(document_type("image/png"), "image/png");
+        assert_eq!(
+            document_type(" Image/SVG+XML ; charset=utf-8"),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            document_type("application/vnd.oasis.opendocument.text"),
+            "application/vnd.oasis.opendocument.text"
+        );
+        for malformed in [
+            "",
+            "image",
+            "image/",
+            "*/*",
+            "image/*",
+            "image/png/x",
+            "-image/png",
+            "image/p ng",
+            "image/p\u{e9}ng",
+        ] {
+            assert_eq!(
+                document_type(malformed),
+                "application/octet-stream",
+                "{malformed}"
+            );
+        }
+        let long = format!("image/{}", "a".repeat(128));
+        assert_eq!(document_type(&long), "application/octet-stream");
+        assert_eq!(
+            document_type(&long[..long.len() - 1]),
+            &long[..long.len() - 1]
+        );
     }
 
     #[gpui_kit::test]

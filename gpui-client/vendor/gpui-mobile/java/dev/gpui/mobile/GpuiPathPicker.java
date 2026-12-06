@@ -1,3 +1,4 @@
+// Modified by Proscenium: see the README of the vendored gpui-mobile.
 package dev.gpui.mobile;
 
 import android.app.Activity;
@@ -6,6 +7,8 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 
 import java.io.File;
@@ -16,34 +19,73 @@ import java.util.ArrayList;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 
-/** GPUI file prompts import SAF documents into cache before releasing URI access. */
+/**
+ * GPUI file prompts import SAF documents into cache before releasing URI access.
+ * Saving creates a document with ACTION_CREATE_DOCUMENT and hands back a file
+ * descriptor open on it for writing.
+ */
 public final class GpuiPathPicker extends Activity {
     private static final int PICK_FILES = 9010;
+    private static final int CREATE_DOCUMENT = 9011;
     private static Request pending;
     private Request request;
 
     private static final class Request {
         final CountDownLatch done = new CountDownLatch(1);
         final boolean multiple;
+        /** The suggested name and the MIME type of a document to create, or null. */
+        final String createName;
+        final String createType;
         String[] paths;
+        int fd = -1;
         Exception error;
 
-        Request(boolean multiple) { this.multiple = multiple; }
+        Request(boolean multiple) {
+            this.multiple = multiple;
+            this.createName = null;
+            this.createType = null;
+        }
 
-        synchronized void complete(String[] paths, Exception error) {
-            if (done.getCount() == 0) return;
+        Request(String createName, String createType) {
+            this.multiple = false;
+            this.createName = createName;
+            this.createType = createType;
+        }
+
+        boolean creates() { return createType != null; }
+
+        synchronized boolean complete(String[] paths, int fd, Exception error) {
+            if (done.getCount() == 0) return false;
             this.paths = paths;
+            this.fd = fd;
             this.error = error;
             done.countDown();
+            return true;
         }
+
+        void complete(String[] paths, Exception error) { complete(paths, -1, error); }
     }
 
     /** Called by a Rust worker, never the UI or GPUI event thread. */
     public static String[] openFiles(Activity activity, boolean multiple) throws Exception {
+        return run(activity, new Request(multiple)).paths;
+    }
+
+    /**
+     * Asks where to save a new document of the MIME type `type`, suggesting `name`,
+     * and returns a file descriptor open on it for writing (mode "wt"), which the
+     * caller owns, or -1 when the user cancels. Called by a Rust worker, never the UI
+     * or GPUI event thread.
+     */
+    public static int createDocument(Activity activity, String name, String type)
+            throws Exception {
+        return run(activity, new Request(name, type)).fd;
+    }
+
+    private static Request run(Activity activity, Request current) throws Exception {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             throw new IllegalStateException("File prompts must run on a worker thread");
         }
-        final Request current = new Request(multiple);
         synchronized (GpuiPathPicker.class) {
             if (pending != null) throw new IllegalStateException("A file picker is already open");
             pending = current;
@@ -58,7 +100,7 @@ public final class GpuiPathPicker extends Activity {
             });
             current.done.await();
             if (current.error != null) throw current.error;
-            return current.paths;
+            return current;
         } finally {
             synchronized (GpuiPathPicker.class) {
                 if (pending == current) pending = null;
@@ -72,6 +114,19 @@ public final class GpuiPathPicker extends Activity {
         // After process death the original GPUI request no longer exists.
         if (request == null) { finish(); return; }
         if (state != null) return;
+        if (request.creates()) {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType(request.createType);
+            intent.putExtra(Intent.EXTRA_TITLE, request.createName);
+            try {
+                startActivityForResult(intent, CREATE_DOCUMENT);
+            } catch (Exception error) {
+                request.complete(null, error);
+                finish();
+            }
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
@@ -87,6 +142,10 @@ public final class GpuiPathPicker extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == CREATE_DOCUMENT && request != null) {
+            created(result == RESULT_OK && data != null ? data.getData() : null);
+            return;
+        }
         if (code != PICK_FILES || request == null) return;
         if (result != RESULT_OK || data == null) {
             request.complete(null, null);
@@ -121,6 +180,35 @@ public final class GpuiPathPicker extends Activity {
                 runOnUiThread(this::finish);
             }
         }, "gpui-file-import").start();
+    }
+
+    /** Opens the document the user created, off the UI thread, as a provider may be slow. */
+    private void created(Uri uri) {
+        if (uri == null) {
+            request.complete(null, null);
+            finish();
+            return;
+        }
+        new Thread(() -> {
+            try {
+                ParcelFileDescriptor file = getContentResolver().openFileDescriptor(uri, "wt");
+                if (file == null) throw new IOException("Could not open the new document");
+                int fd = file.detachFd();
+                if (request.complete(null, fd, null)) return;
+                // The prompt ended meanwhile (the activity went away): nobody takes the fd.
+                ParcelFileDescriptor.adoptFd(fd).close();
+                throw new IOException("The save prompt ended before the document was opened");
+            } catch (Exception error) {
+                // Remove the empty document that will not be written.
+                try {
+                    DocumentsContract.deleteDocument(getContentResolver(), uri);
+                } catch (Exception ignored) {
+                }
+                request.complete(null, error);
+            } finally {
+                runOnUiThread(this::finish);
+            }
+        }, "gpui-document-create").start();
     }
 
     private File importFile(Uri uri) throws IOException {

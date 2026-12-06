@@ -1167,8 +1167,12 @@ impl Platform for AndroidPlatform {
         _directory: &Path,
         _suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
+        // A document created through Android's save dialog has a content URI, not a
+        // path; `document_picker::create_document` opens it instead.
         let (tx, rx) = oneshot::channel();
-        let _ = tx.send(Ok(None));
+        let _ = tx.send(Err(anyhow::anyhow!(
+            "Android saves through document_picker::create_document, which has no path"
+        )));
         rx
     }
 

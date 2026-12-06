@@ -1,10 +1,15 @@
-//! Android Storage Access Framework bridge returning readable local files.
+// Modified by Proscenium: see the README of the vendored gpui-mobile.
+
+//! Android Storage Access Framework bridge returning readable local files, and new
+//! documents open for writing.
 
 use super::jni::{self as jni_helpers, JniExt};
 use anyhow::{anyhow, Result};
 use futures::channel::oneshot;
 use gpui::PathPromptOptions;
 use jni::objects::{JObject, JObjectArray, JValue};
+use std::fs::File;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::PathBuf;
 
 pub(super) fn prompt(
@@ -53,4 +58,56 @@ fn pick_files(multiple: bool) -> std::result::Result<Option<Vec<PathBuf>>, Strin
         }
         Ok((!paths.is_empty()).then_some(paths))
     })
+}
+
+/// Ask the user where to save a new document through Android's save dialog
+/// (`ACTION_CREATE_DOCUMENT`), suggesting `name`, and resolve to the document open for
+/// writing, or `None` when the user cancels. `mime_type` must be a concrete type such
+/// as `image/png`, or `application/octet-stream` when none is known: the provider keeps
+/// it, and may append its extension to a name that lacks it.
+///
+/// The document is complete once the `File` is closed. A provider can hand out a pipe,
+/// on which `sync_all` may fail after the bytes were written.
+pub fn create_document(name: &str, mime_type: &str) -> oneshot::Receiver<Result<Option<File>>> {
+    let (sender, receiver) = oneshot::channel();
+    let (name, mime_type) = (name.to_owned(), mime_type.to_owned());
+    // As in `prompt`: the Java helper waits for the Activity result on this worker.
+    std::thread::spawn(move || {
+        let result = create(&name, &mime_type).map_err(|error| anyhow!(error));
+        let _ = sender.send(result);
+    });
+    receiver
+}
+
+fn create(name: &str, mime_type: &str) -> std::result::Result<Option<File>, String> {
+    let fd = jni_helpers::with_env(|env| {
+        let activity = jni_helpers::activity(env)?;
+        let class = jni_helpers::find_app_class(env, "dev.gpui.mobile.GpuiPathPicker")?;
+        let name = env.new_string(name).e()?;
+        let mime_type = env.new_string(mime_type).e()?;
+        env.call_static_method(
+            &class,
+            jni::jni_str!("createDocument"),
+            jni::jni_sig!("(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)I"),
+            &[
+                JValue::Object(&activity),
+                JValue::Object(&name),
+                JValue::Object(&mime_type),
+            ],
+        )
+        .and_then(|value| value.i())
+        .map_err(|error| match env.exception_catch() {
+            Err(jni::errors::Error::CaughtJavaException { name, msg, .. }) => {
+                format!("{name}: {msg}")
+            }
+            _ => error.to_string(),
+        })
+    })?;
+    if fd < 0 {
+        return Ok(None);
+    }
+    // SAFETY: `createDocument` detached the descriptor from its ParcelFileDescriptor,
+    // which leaves it open and owned by the caller alone.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    Ok(Some(File::from(fd)))
 }

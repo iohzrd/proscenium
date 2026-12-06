@@ -8,7 +8,6 @@ publish = false
 name = "proscenium_gpui"
 
 [dependencies]
-dirs = "7"
 futures-lite = "2"
 gpui-kit = "0.12"
 image = { version = "0.25", default-features = false, features = [
@@ -34,6 +33,7 @@ tokio = { version = "1", features = ["fs", "rt-multi-thread", "sync"] }
 url = "2.5.9"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+dirs = "7"
 env_logger = "0.11"
 gpui-video-player = { path = "vendor/gpui-video-player" }
 

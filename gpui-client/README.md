@@ -352,9 +352,9 @@ plays through a fakesink.
   (an absolutely positioned, `occlude`d child of the app view, focused so that Escape
   closes it; a click beside the picture or Close does too), as the Svelte lightbox.
   Save as there, and beside every attachment that is not a shown picture, asks for a
-  file with `App::prompt_for_new_path`, suggesting the sender's file name made safe
-  (`util::sanitize_filename`, as Svelte's `sanitizeFilename`), and writes the blob's
-  bytes there (`api::fetch_blob_bytes`).
+  file with `App::prompt_for_new_path` (on Android, see below, Android's save dialog),
+  suggesting the sender's file name made safe (`util::sanitize_filename`, as Svelte's
+  `sanitizeFilename`), and writes the blob's bytes there (`api::fetch_blob_bytes`).
 - `attachments.rs`: files picked with `App::prompt_for_paths`, dropped on a composer
   (`on_drop::<ExternalPaths>`, highlighted with `drag_over`), or pasted (the `Textarea`
   paste hook takes an image without text, or copied files), added to the blob store and
@@ -453,9 +453,9 @@ Problems and gaps:
   have default implementations. The fork leaves out iOS, gpui-mobile's UI components and
   its optional packages (camera and the rest), brings back the Android halves of runtime
   permissions and notifications, adds the keyboard inset, opening URLs, the system
-  clipboard and camera frames, and keeps the Java half of the platform (eight files)
-  beside the Rust. Every
-  gpui-kit upgrade that moves GPUI means moving the fork too.
+  clipboard, camera frames and saving documents, and keeps the Java half of the
+  platform (eight files) beside the Rust. Every gpui-kit upgrade that moves GPUI means
+  moving the fork too.
   On the x86_64 Android 16 (API 36) image in Android Emulator 37.3.10, the current client
   runs from the APK that `android/build.sh` builds:
   - Seen working: the node starts; the terms, welcome, recovery phrase, profile setup and
@@ -524,6 +524,18 @@ Problems and gaps:
     from an open scanner, dialog or prompt. Leaving the app moves its task to the back,
     as GPUI cannot start again in the same process. Checked: Back closes the scanner
     and a dialog with its keyboard, and then leaves the app, which comes back as it was.
+  - Saving files. The Tauri app asks with `tauri-plugin-dialog` (`ACTION_CREATE_DOCUMENT`)
+    and writes to the `content://` document it returns through `tauri-plugin-fs`. A
+    document has no path, which is all `App::prompt_for_new_path` can return, so the fork
+    answers that prompt with an error and offers `document_picker::create_document`
+    instead: it asks in the same dialog and hands back the document open for writing
+    (mode `wt`, as `tauri-plugin-fs` opens it), which `save_attachment` writes and
+    closes. The document's type is the attachment's MIME type if it is well formed (RFC
+    6838 §4.2), else `application/octet-stream`; Android requires a concrete type,
+    where the Tauri app passes `*/*`. Checked by saving a posted picture: the dialog
+    opens in Downloads with the file's name, the saved file matches the original byte
+    for byte, a second save of the same name becomes `name (1).png`, and Back in the
+    dialog saves nothing and shows no error.
   - Opening URLs (links in posts) starts an `ACTION_VIEW` intent; it has not been
     exercised, as that needs a post with a link.
   - The API 36.1 and 37 images abort surfaceflinger every few seconds in the guest gralloc
@@ -545,8 +557,6 @@ Problems and gaps:
     - The core's own JNI code (`audio/android.rs`, through `ndk_context`): android-activity
       0.6.1, which gpui-mobile runs on, initializes `ndk-context` (`src/init.rs`).
     - Haptics (`tauri-plugin-haptics`): `vibration`, with `haptic_feedback`.
-    - Saving files (`tauri-plugin-dialog`): `file_selector`'s `get_save_path`. Picking
-      files is in the platform (`GpuiPathPicker`).
 - **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
   0.3.9, so it is vendored in `vendor/gpui-video-player`, moved to 0.3.15 (its README
   lists the changes). GStreamer decodes into NV12 in an appsink on a worker thread; on
