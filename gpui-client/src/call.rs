@@ -2,6 +2,7 @@
 //! its state, with Answer and Decline, Cancel, Mute, the audio devices and Hang up.
 
 use crate::cache::Cache;
+use crate::microphone;
 use crate::node::Node;
 use crate::post::avatar;
 use crate::scale::ScaledAvatar;
@@ -140,7 +141,10 @@ impl CallView {
         let call_id = self.call_id.clone();
         self.run(
             "Failed to answer",
-            |state| async move { api::accept_call(&state, call_id).await },
+            |state| async move {
+                microphone::ensure_permission().await?;
+                api::accept_call(&state, call_id).await
+            },
             |_, (), _| {},
             cx,
         );

@@ -236,6 +236,9 @@ plays through a fakesink.
   active call's duration with Mute, Audio (the devices, listed only when opened) and
   Hang up, and Call ended or Call failed, removed two seconds later. Profiles of other
   users have a Call button (`api::start_call`).
+- `microphone.rs`: the Svelte `ensureMicrophonePermission`. On Android it asks for
+  `RECORD_AUDIO` before creating a stage, raising a hand, and placing or answering a
+  call, and fails the action if it is denied; elsewhere it does nothing.
 - `stage.rs`: the Svelte stage (`stage.svelte.ts`, `/stage`, `src/lib/stage`). A model
   applies the node's stage events on every page: the snapshot, joins and departures,
   roles, mutes, raised hands, chat (200 messages of at most 500 characters) and
@@ -374,7 +377,7 @@ What works well:
   other pages were not looked at at large sizes. A headless test checks the sizes, the
   layout switch and the keys.
 - **Size of the code.** The client is about 21,700 lines of Rust, tests included, plus
-  the 230-line demo peer, the 1,400-line vendored video player and the 11,200 lines
+  the 230-line demo peer, the 1,400-line vendored video player and the 11,400 lines
   (Rust and Java) of the vendored gpui-mobile fork.
 
 Problems and gaps:
@@ -387,10 +390,10 @@ Problems and gaps:
   gpui-kit 0.10, so the client carries an Android-only fork in `vendor/gpui-mobile`, moved
   to 0.3.15. The move itself needed no code changes: the platform methods GPUI added since
   have default implementations. The fork leaves out iOS, gpui-mobile's UI components and
-  its optional packages (notifications, permissions, camera and the rest), adds the
-  keyboard inset, opening URLs and the system clipboard, and keeps the Java half of the
-  platform (five classes) beside the Rust. Every gpui-kit upgrade that moves GPUI means
-  moving the fork too.
+  its optional packages (notifications, camera and the rest), brings back the Android
+  half of runtime permissions, adds the keyboard inset, opening URLs and the system
+  clipboard, and keeps the Java half of the platform (six files) beside the Rust. Every
+  gpui-kit upgrade that moves GPUI means moving the fork too.
   On the x86_64 Android 16 (API 36) image in Android Emulator 37.3.10, the current client
   runs from the APK that `android/build.sh` builds:
   - Seen working: the node starts; the terms, welcome, recovery phrase, profile setup and
@@ -410,6 +413,17 @@ Problems and gaps:
     that does not scroll can still end up under the bottom bar when the keyboard is tall.
   - Emoji: Android 16's own emoji font is COLRv1, which the text system cannot draw;
     gpui-mobile falls back to a color-bitmap Noto Color Emoji in the APK's assets.
+  - The microphone permission. The Tauri app gets `RECORD_AUDIO` granted by calling the
+    webview's `getUserMedia` (`src/lib/microphone.ts`), because the Rust side cannot ask.
+    The fork asks directly (`android::permissions`, from upstream's `permission_handler`):
+    `NativeActivity` does not receive `onRequestPermissionsResult`, so a translucent
+    `GpuiPermissionActivity` asks and hands the answer back to a thread of its own, since
+    blocking the event loop while Android pauses the activity would deadlock. Checked
+    with a build that asked at startup: the system dialog shows over the app; "Don't
+    allow" fails with the Svelte client's message, a second denial and every later
+    request with the one pointing to Android's settings, without a dialog; "While using
+    the app" resolves, and so does every later request without a dialog. Creating a stage,
+    raising a hand and calls have not been tried on Android.
   - Opening URLs (links in posts) starts an `ACTION_VIEW` intent; it has not been
     exercised, as that needs a post with a link.
   - The API 36.1 and 37 images abort surfaceflinger every few seconds in the guest gralloc
@@ -433,11 +447,6 @@ Problems and gaps:
     - `proscenium://` links (`tauri-plugin-deep-link` and the manifest's intent filter):
       `deeplink`, with `set_deep_link_handler` and `get_initial_link`; the intent filter
       would move to the app's manifest.
-    - The microphone permission. The Tauri app gets `RECORD_AUDIO` granted by calling the
-      webview's `getUserMedia` (`src/lib/microphone.ts`), because the Rust side cannot ask.
-      gpui-mobile's `permission_handler` asks directly
-      (`Permission::Microphone` is `android.permission.RECORD_AUDIO`). Until then a stage
-      or call on Android has no microphone.
     - The core's own JNI code (`audio/android.rs`, through `ndk_context`): android-activity
       0.6.1, which gpui-mobile runs on, initializes `ndk-context` (`src/init.rs`).
     - Haptics (`tauri-plugin-haptics`): `vibration`, with `haptic_feedback`.

@@ -1,3 +1,5 @@
+// Modified by Proscenium: see the README of the vendored gpui-mobile.
+
 //! Android platform implementation for GPUI.
 //!
 //! This module wires together all Android-specific sub-modules and exposes the
@@ -156,6 +158,7 @@ pub(crate) mod frame_source;
 pub mod host;
 pub mod jni;
 pub mod keyboard;
+pub mod permissions;
 pub mod platform;
 pub mod platform_view;
 mod text_input;

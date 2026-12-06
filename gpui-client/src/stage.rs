@@ -4,6 +4,7 @@
 //! (`StageIndicator.svelte`) and the live stage cards (`StageCard.svelte`).
 
 use crate::app::open_stage;
+use crate::microphone;
 use crate::node::Node;
 use crate::scale::ScaledAvatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -357,10 +358,14 @@ impl StageModel {
         })
     }
 
-    /// Create a stage; returns its invite ticket.
+    /// Create a stage; returns its invite ticket. The host speaks from the start, so the
+    /// microphone permission is asked for first.
     pub fn create(&mut self, title: String, cx: &mut Context<Self>) -> Task<CmdResult<String>> {
         self.command(
-            |state| async move { api::create_stage(&state, title).await },
+            |state| async move {
+                microphone::ensure_permission().await?;
+                api::create_stage(&state, title).await
+            },
             cx,
         )
     }
@@ -434,6 +439,8 @@ impl StageModel {
         let raise = !stage.hand_raised;
         let toggle = Node::global(cx).call(move |state| async move {
             if raise {
+                // A raised hand asks to speak, and capture starts on promotion.
+                microphone::ensure_permission().await?;
                 api::stage_raise_hand(&state).await
             } else {
                 api::stage_lower_hand(&state).await

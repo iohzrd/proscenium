@@ -21,17 +21,28 @@ app. This copy is moved to 0.3.15.
   is unchanged.
 - **Android only.** Removed: the iOS platform (`src/ios`), the UI components
   (`src/components`, `src/momentum.rs`), the feature-gated packages (`src/packages`:
-  camera, notifications, permissions, sensors and the rest), `src/target_platform.rs`,
-  `src/frame_demand.rs` (iOS display link), the example app and its Java classes except
-  the five below. The deep-link and media-session hooks in `jni.rs` that called into the
-  packages are removed; `nativeOnDeepLink` only logs.
+  camera, notifications, permissions, sensors and the rest; part of permissions is back,
+  see below), `src/target_platform.rs`, `src/frame_demand.rs` (iOS display link), and the
+  example app with its Java classes other than those listed below. The deep-link and
+  media-session hooks in `jni.rs` that called into the packages are removed;
+  `nativeOnDeepLink` only logs.
 - **Java.** `java/dev/gpui/mobile` holds the platform's Java half, compiled into the
   app's APK: `GpuiActivity` (without the media session), `GpuiInputActivity`,
-  `GpuiPathPicker`, and `GpuiPlatformView` with only the `container` view type.
+  `GpuiPathPicker`, `GpuiPlatformView` with only the `container` view type, and the
+  permission helpers `GpuiPermissions` and `GpuiPermissionActivity`.
 - **Soft keyboard inset.** `GpuiInputActivity` passes `WindowInsets.Type.ime()` from a
   window-insets listener to the native side, which reports it as the window's `ime`
   inset and through `keyboard_height()`. Upstream leaves it at zero, so with
   edge-to-edge layout the keyboard covers the bottom of the window.
+- **Runtime permissions.** `android::permissions` checks and requests one permission at
+  a time, from upstream's `permission_handler` package (its Android half) with its Java
+  helpers `GpuiPermissions` and `GpuiPermissionActivity`, cut down to that.
+  `request_permission` returns a future and runs the blocking request on a thread of its
+  own: upstream blocks the caller, and on the event loop's thread that deadlocks, since
+  `android-activity` holds the Java UI thread in `onPause` until the event loop
+  acknowledges the pause. The helper activity releases the caller as soon as the answer
+  arrives, or when it ends without one. The app's manifest declares
+  `GpuiPermissionActivity`.
 - **URLs and the clipboard.** `open_url` starts an `ACTION_VIEW` intent, and the
   clipboard is the system `ClipboardManager`. Upstream logs URLs and keeps the clipboard
   inside the process.

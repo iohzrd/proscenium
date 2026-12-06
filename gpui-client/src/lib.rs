@@ -21,6 +21,7 @@ mod follows;
 mod legal;
 mod lightbox;
 mod messages;
+mod microphone;
 mod node;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod player;

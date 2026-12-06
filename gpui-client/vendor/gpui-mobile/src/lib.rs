@@ -12,6 +12,7 @@
 //! - `dispatcher` — `AndroidDispatcher` using `ALooper` + thread pool
 //! - `keyboard`   — Android NDK key code → GPUI `Keystroke` mapping
 //! - `jni`        — `ANativeActivity_onCreate` / JNI entry points + event loop
+//! - `permissions` — runtime permissions (`android::permissions`)
 //!
 //! ```rust,no_run
 //! # #[cfg(target_os = "android")]

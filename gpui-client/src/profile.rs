@@ -1,5 +1,6 @@
 use crate::app::{go_back, open_conversation, reload_feed};
 use crate::cache::Cache;
+use crate::microphone;
 use crate::node::Node;
 use crate::post::{author, avatar, body};
 use crate::post_list::{PostList, PostListOwner, load_related};
@@ -430,8 +431,10 @@ impl ProfileView {
     fn start_call(&mut self, cx: &mut Context<Self>) {
         self.notice = None;
         let pubkey = self.pubkey.clone();
-        let call =
-            Node::global(cx).call(|state| async move { api::start_call(&state, pubkey).await });
+        let call = Node::global(cx).call(|state| async move {
+            microphone::ensure_permission().await?;
+            api::start_call(&state, pubkey).await
+        });
         cx.spawn(async move |this, cx| {
             if let Err(e) = call.await {
                 let _ = this.update(cx, |this, cx| {

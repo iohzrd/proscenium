@@ -5,6 +5,11 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- Stages and calls: asked for at runtime (microphone.rs) before capture starts. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Declared as in the Tauri app, which runs the same core audio routing
+         (AudioManager's mode and communication device). -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- wgpu renders through Vulkan, or OpenGL ES 3 where there is no Vulkan. -->
     <uses-feature android:name="android.hardware.vulkan.level" android:required="false" android:version="0" />
@@ -39,6 +44,12 @@
         <activity
             android:name="dev.gpui.mobile.GpuiPathPicker"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Asks for runtime permissions, whose results NativeActivity does not receive. -->
+        <activity
+            android:name="dev.gpui.mobile.GpuiPermissionActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
