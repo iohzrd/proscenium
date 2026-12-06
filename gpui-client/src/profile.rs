@@ -6,14 +6,20 @@ use crate::post_list::{PostList, load_related};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    Context, Entity, FontWeight, IntoElement, ParentElement, PromptLevel, Render, SharedString,
-    Styled, Subscription, TestSupportExt, Window, div, prelude::*,
+    Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, PromptLevel, Render,
+    SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*,
 };
 use proscenium_core::api::{self, FollowOutcome};
-use proscenium_core::error::AppError;
+use proscenium_core::error::{AppError, CmdResult};
 use proscenium_types::short_id;
 
 const PAGE_SIZE: usize = 30;
+
+pub enum ProfileEvent {
+    /// Posts of this user left the home feed or came back to it: the user was unfollowed,
+    /// muted, unmuted, blocked or unblocked.
+    FeedChanged,
+}
 
 /// A user's profile: who they are, following them, and their posts, newest first. Posts
 /// come from storage; once it runs out, the user's device is asked for theirs, once.
@@ -25,6 +31,9 @@ pub struct ProfileView {
     /// Whether the user follows this profile, once known.
     following: Option<bool>,
     toggling: bool,
+    /// Whether the user muted and blocked this profile, once known.
+    moderation: Option<Moderation>,
+    moderating: bool,
     loading: bool,
     exhausted: bool,
     /// The user's device was asked for their posts.
@@ -33,6 +42,14 @@ pub struct ProfileView {
     notice: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
+
+#[derive(Clone, Copy)]
+struct Moderation {
+    muted: bool,
+    blocked: bool,
+}
+
+impl EventEmitter<ProfileEvent> for ProfileView {}
 
 impl ProfileView {
     pub fn new(pubkey: String, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
@@ -47,6 +64,8 @@ impl ProfileView {
             posts,
             following: None,
             toggling: false,
+            moderation: None,
+            moderating: false,
             loading: false,
             exhausted: false,
             synced: false,
@@ -54,6 +73,7 @@ impl ProfileView {
             notice: None,
         };
         this.load_following(cx);
+        this.load_moderation(cx);
         this.load_more(cx);
         this
     }
@@ -82,6 +102,107 @@ impl ProfileView {
             });
         })
         .detach();
+    }
+
+    fn load_moderation(&mut self, cx: &mut Context<Self>) {
+        if self.own {
+            return;
+        }
+        let pubkey = self.pubkey.clone();
+        let lookup = Node::global(cx).call(move |state| async move {
+            Ok(Moderation {
+                muted: api::is_muted(&state, pubkey.clone()).await?,
+                blocked: api::is_blocked(&state, pubkey).await?,
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = lookup.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(moderation) => this.moderation = Some(moderation),
+                    Err(e) => log::warn!("loading mute and block state: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Mute or unmute the user. Muted users' posts are left out of the home feed.
+    fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        let Some(moderation) = self.moderation.filter(|_| !self.moderating) else {
+            return;
+        };
+        let (pubkey, mute) = (self.pubkey.clone(), !moderation.muted);
+        let change = Node::global(cx).call(move |state| async move {
+            if mute {
+                api::mute_user(&state, pubkey).await
+            } else {
+                api::unmute_user(&state, pubkey).await
+            }
+        });
+        self.moderate(
+            change,
+            Moderation {
+                muted: mute,
+                ..moderation
+            },
+            cx,
+        );
+    }
+
+    /// Block or unblock the user. Blocking also unfollows them, as in the core.
+    fn toggle_block(&mut self, cx: &mut Context<Self>) {
+        let Some(moderation) = self.moderation.filter(|_| !self.moderating) else {
+            return;
+        };
+        let (pubkey, block) = (self.pubkey.clone(), !moderation.blocked);
+        let change = Node::global(cx).call(move |state| async move {
+            if block {
+                api::block_user(&state, pubkey).await
+            } else {
+                api::unblock_user(&state, pubkey).await
+            }
+        });
+        self.moderate(
+            change,
+            Moderation {
+                blocked: block,
+                ..moderation
+            },
+            cx,
+        );
+    }
+
+    /// Wait for `change`; once it succeeded, show `after` and tell the app that the feed
+    /// changed.
+    fn moderate(
+        &mut self,
+        change: impl Future<Output = CmdResult<()>> + 'static,
+        after: Moderation,
+        cx: &mut Context<Self>,
+    ) {
+        self.moderating = true;
+        self.notice = None;
+        cx.spawn(async move |this, cx| {
+            let result = change.await;
+            let _ = this.update(cx, |this, cx| {
+                this.moderating = false;
+                match result {
+                    Ok(()) => {
+                        this.moderation = Some(after);
+                        if after.blocked {
+                            this.following = Some(false);
+                        }
+                        cx.emit(ProfileEvent::FeedChanged);
+                    }
+                    Err(e) => this.notice = Some(format!("That failed: {e}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Load the stored posts after the last one shown, or the newest when none are shown.
@@ -263,6 +384,7 @@ impl ProfileView {
                         this.posts.clear();
                         this.exhausted = false;
                         this.load_more(cx);
+                        cx.emit(ProfileEvent::FeedChanged);
                     }
                     Err(e) => this.notice = Some(format!("Unfollowing failed: {e}").into()),
                 }
@@ -283,10 +405,11 @@ impl Render for ProfileView {
             .filter(|bio| !bio.is_empty());
         let actions = (!self.own).then(|| {
             let following = self.following == Some(true);
+            let blocked = self.moderation.is_some_and(|m| m.blocked);
             let follow = Button::new("follow")
                 .label(if following { "Unfollow" } else { "Follow" })
                 .small()
-                .disabled(self.following.is_none() || self.toggling)
+                .disabled(self.following.is_none() || self.toggling || blocked)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_follow(window, cx)));
             let pubkey = self.pubkey.clone();
             h_flex()
@@ -304,6 +427,29 @@ impl Render for ProfileView {
                 } else {
                     follow.primary()
                 })
+        });
+        let moderation = (!self.own).then(|| {
+            let disabled = self.moderation.is_none() || self.moderating;
+            let muted = self.moderation.is_some_and(|m| m.muted);
+            let blocked = self.moderation.is_some_and(|m| m.blocked);
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("mute")
+                        .label(if muted { "Unmute" } else { "Mute" })
+                        .ghost()
+                        .xsmall()
+                        .disabled(disabled)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
+                )
+                .child(
+                    Button::new("block")
+                        .label(if blocked { "Unblock" } else { "Block" })
+                        .ghost()
+                        .xsmall()
+                        .disabled(disabled)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_block(cx))),
+                )
         });
         let header = v_flex()
             .gap_3()
@@ -346,6 +492,7 @@ impl Render for ProfileView {
                     .children(actions),
             )
             .when_some(bio, |this, bio| this.child(body("profile-bio", bio, cache)))
+            .children(moderation)
             .when_some(self.notice.clone(), |this, notice| {
                 this.child(
                     div()
@@ -375,6 +522,7 @@ impl Render for ProfileView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app;
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
@@ -484,6 +632,71 @@ mod tests {
             assert_eq!(view.following, Some(false));
             let notice = view.notice.as_deref().unwrap_or_default();
             assert!(notice.starts_with("Following failed"), "{notice}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn unfollowing_muting_and_blocking_update_the_feed(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let post = peer.run(|state| async move {
+            api::create_post(&state, "From Bea".into(), None, None, None, None, None).await
+        });
+        node.befriend(&peer);
+        // Fetch Bea's posts now instead of waiting for the background sync.
+        let bea = peer.pubkey();
+        node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        let (window, app) = app::tests::open(cx, node.take_events());
+        let in_feed =
+            |cx: &mut TestAppContext| app::tests::shows(window, &format!("author-{}", post.id), cx);
+        wait_until(cx, |cx| in_feed(cx));
+
+        let bea = peer.pubkey();
+        cx.update(|cx| app::open_profile(bea, cx));
+        cx.run_until_parked();
+        let profile = app
+            .read_with(cx, |app, _| app.profile())
+            .expect("profile view");
+        wait_until(cx, |cx| {
+            profile.read_with(cx, |p, _| p.moderation.is_some())
+        });
+        let moderate =
+            |cx: &mut TestAppContext, change: fn(&mut ProfileView, &mut Context<ProfileView>)| {
+                profile.update(cx, change);
+                wait_until(cx, |cx| profile.read_with(cx, |p, _| !p.moderating));
+                cx.update(app::go_back);
+            };
+
+        moderate(cx, ProfileView::toggle_mute);
+        wait_until(cx, |cx| !in_feed(cx));
+        cx.update(|cx| app::open_profile(peer.pubkey(), cx));
+        moderate(cx, ProfileView::toggle_mute);
+        wait_until(cx, |cx| in_feed(cx));
+
+        // Unfollowing deletes the user's posts once the prompt is confirmed.
+        cx.update(|cx| app::open_profile(peer.pubkey(), cx));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            profile.update(cx, |p, cx| p.toggle_follow(window, cx));
+        })
+        .expect("app window");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Unfollow");
+        wait_until(cx, |cx| {
+            profile.read_with(cx, |p, _| p.following == Some(false))
+        });
+        cx.update(app::go_back);
+        wait_until(cx, |cx| !in_feed(cx));
+
+        cx.update(|cx| app::open_profile(peer.pubkey(), cx));
+        moderate(cx, ProfileView::toggle_block);
+        profile.read_with(cx, |p, _| {
+            assert!(p.moderation.is_some_and(|m| m.blocked && !m.muted));
+            assert_eq!(p.following, Some(false));
         });
     }
 }

@@ -83,7 +83,8 @@ other over loopback, with each endpoint told the other's address, so no network 
   waiting message).
 - `profile.rs`: a user's avatar, name and bio, a Message button that opens the
   conversation (`app::open_conversation`), follow and unfollow (confirmed with
-  `Window::prompt`), and their stored posts; once storage runs out, the user's device is
+  `Window::prompt`), mute and block, and their stored posts. Unfollowing, muting and
+  blocking reload the home feed, whose query leaves those users out; once storage runs out, the user's device is
   asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
 - `attachments.rs`: files picked with `App::prompt_for_paths` and added to the blob store,
   shown with Remove buttons; the composer and the message input share it. The headless
@@ -170,8 +171,9 @@ Problems and gaps:
   native Wayland. The DM screens, the narrow layouts and the image sizing have been
   exercised by touch on the Android emulator, not yet by hand on desktop. The profile page
   is tested headlessly against a real node (paging the own posts, an unreachable user,
-  following without a known device, clicking an author and the own avatar), but not yet
-  against a peer or by hand. Direct messages are tested headlessly between two real nodes:
+  following without a known device, clicking an author and the own avatar) and against a
+  peer (unfollowing, answering the prompt, muting and blocking take the peer's post out of
+  the feed), but not yet by hand. Direct messages are tested headlessly between two real nodes:
   a message typed and sent with Enter is delivered, the peer's read receipt, reply and
   later message arrive, a read receipt goes back only while the window is active, and
   typing signals travel both ways, and a picked picture is sent without text. A message to a user with no known device shows as

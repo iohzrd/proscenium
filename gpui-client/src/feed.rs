@@ -20,6 +20,8 @@ pub struct FeedView {
     cache: Entity<Cache>,
     loading: bool,
     exhausted: bool,
+    /// Counts reloads, so that pages requested before one are dropped.
+    generation: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -42,6 +44,7 @@ impl FeedView {
             cache,
             loading: false,
             exhausted: false,
+            generation: 0,
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -52,13 +55,28 @@ impl FeedView {
         &self.composer
     }
 
+    /// Show the feed from its newest page again, for when posts left it: their author
+    /// was unfollowed, muted or blocked.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.posts.clear();
+        self.loading = false;
+        self.exhausted = false;
+        self.refresh(cx);
+        cx.notify();
+    }
+
     /// Load the newest page and add the posts that are not shown yet above the others.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let fetch = Node::global(cx)
             .call(|state| async move { api::get_feed(&state, Some(PAGE_SIZE), None, None).await });
+        let generation = self.generation;
         cx.spawn(async move |this, cx| match fetch.await {
             Ok(posts) => {
                 let _ = this.update(cx, |this, cx| {
+                    if this.generation != generation {
+                        return;
+                    }
                     if this.posts.is_empty() && posts.len() < PAGE_SIZE {
                         this.exhausted = true;
                     }
@@ -82,9 +100,13 @@ impl FeedView {
         let fetch = Node::global(cx).call(move |state| async move {
             api::get_feed(&state, Some(PAGE_SIZE), Some(before), Some(before_id)).await
         });
+        let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
             let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
                 this.loading = false;
                 match result {
                     Ok(posts) => {

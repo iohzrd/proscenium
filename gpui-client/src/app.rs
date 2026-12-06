@@ -3,7 +3,7 @@ use crate::feed::FeedView;
 use crate::messages::MessagesView;
 use crate::node::{Node, UiMessage};
 use crate::post::avatar;
-use crate::profile::ProfileView;
+use crate::profile::{ProfileEvent, ProfileView};
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -66,6 +66,7 @@ pub struct AppView {
     feed: Entity<FeedView>,
     messages: Entity<MessagesView>,
     profile: Option<Entity<ProfileView>>,
+    _profile_events: Option<Subscription>,
     _events: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -105,6 +106,7 @@ impl AppView {
             feed,
             messages,
             profile: None,
+            _profile_events: None,
             _events: events,
         };
         this.load_mention_users(cx);
@@ -118,7 +120,14 @@ impl AppView {
             .is_none_or(|profile| profile.read(cx).pubkey() != pubkey)
         {
             let cache = self.cache.clone();
-            self.profile = Some(cx.new(|cx| ProfileView::new(pubkey, cache, cx)));
+            let profile = cx.new(|cx| ProfileView::new(pubkey, cache, cx));
+            self._profile_events = Some(cx.subscribe(
+                &profile,
+                |this, _, event: &ProfileEvent, cx| match event {
+                    ProfileEvent::FeedChanged => this.feed.update(cx, |feed, cx| feed.reload(cx)),
+                },
+            ));
+            self.profile = Some(profile);
         }
         if self.page != Page::Profile {
             self.previous = self.page;
@@ -138,6 +147,12 @@ impl AppView {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         self.set_page(self.previous, cx);
+    }
+
+    /// The profile view last opened.
+    #[cfg(test)]
+    pub fn profile(&self) -> Option<Entity<ProfileView>> {
+        self.profile.clone()
     }
 
     /// Show the Messages page and return its view.
