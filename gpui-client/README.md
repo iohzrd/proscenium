@@ -128,8 +128,10 @@ other over loopback, with each endpoint told the other's address, so no network 
   asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
 - `thread.rs`: a post and its direct replies, oldest first, as on the Svelte post page:
   the post from `api::get_post`, then replies a page at a time from `api::get_replies`
-  after the last one shown, under a "Replies (n)" heading counted from storage. A post
-  that is not in storage, or was deleted while shown, says so.
+  after the last one shown, under a "Replies (n)" heading counted from storage. Under the
+  heading a reply composer is always open, without Cancel, and Reply on the post focuses
+  it; the view creates it while rendering, the first place it has a `Window` once the
+  post is loaded. A post that is not in storage, or was deleted while shown, says so.
 - `profile_editor.rs`: the user's own profile, opened with Edit profile: an avatar
   picked with `App::prompt_for_paths` (pictures only) or removed, display name and bio
   (gpui-component `Input` and `Textarea`), and the Public, Listed or Private visibility,

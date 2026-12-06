@@ -1,12 +1,13 @@
 use crate::app::go_back;
 use crate::cache::Cache;
+use crate::composer::{ComposeTarget, Composer, ComposerEvent};
 use crate::node::Node;
 use crate::post_list::{PostList, PostListOwner, load_related};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-    div,
+    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
+    Subscription, Window, div,
 };
 use proscenium_core::api;
 use proscenium_types::Post;
@@ -26,6 +27,8 @@ pub struct ThreadView {
     found: Option<bool>,
     loading: bool,
     exhausted: bool,
+    /// Events of the reply composer under the replies heading.
+    _reply: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -40,6 +43,7 @@ impl ThreadView {
             found: None,
             loading: false,
             exhausted: false,
+            _reply: None,
         };
         this.load_post(cx);
         this
@@ -178,8 +182,43 @@ impl PostListOwner for ThreadView {
     }
 }
 
+impl ThreadView {
+    /// Put the reply composer under the replies heading once the post is shown, as the
+    /// Svelte thread does. A reply written there goes to the end of the thread.
+    fn add_reply_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.posts.reply_composer().is_some() {
+            return;
+        }
+        let Some(post) = self.posts.first() else {
+            return;
+        };
+        let target = ComposeTarget::Reply {
+            id: post.id.clone(),
+            author: post.author.clone(),
+        };
+        let cache = self.cache.clone();
+        let composer = cx.new(|cx| Composer::new(cache, Some(target), window, cx).permanent());
+        self._reply = Some(cx.subscribe_in(
+            &composer,
+            window,
+            |this, _, event: &ComposerEvent, _, cx| {
+                if let ComposerEvent::Posted(post) = event {
+                    let id = this.id.clone();
+                    this.cache
+                        .update(cx, |cache, cx| cache.load_engagement([id], cx));
+                    crate::app::posted((**post).clone(), cx);
+                }
+            },
+        ));
+        self.posts.set_reply_composer(composer);
+    }
+}
+
 impl Render for ThreadView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.found == Some(true) {
+            self.add_reply_composer(window, cx);
+        }
         let theme = cx.theme();
         let header = h_flex()
             .gap_3()
@@ -281,18 +320,34 @@ mod tests {
         // Replies to the post do not repeat it above themselves.
         assert!(!shows(window, &format!("context-{}", first.id), cx));
 
-        // A reply written in the thread shows at its end.
+        // The reply composer under the heading stays open, without Cancel; Reply on the
+        // post focuses it rather than opening another.
+        let reply_composer = |cx: &mut TestAppContext| {
+            thread(cx)
+                .expect("a thread is shown")
+                .read_with(cx, |thread, _| thread.posts.reply_composer().cloned())
+                .expect("a reply composer")
+        };
+        assert!(!shows(window, "cancel-compose", cx));
         click(window, &format!("reply-{}", post.id), cx);
         cx.run_until_parked();
+        let inline = thread(cx)
+            .unwrap()
+            .read_with(cx, |thread, _| thread.posts.composer().is_some());
+        assert!(!inline);
+
+        // A reply written there shows at the end, and the composer empties.
         let act = |cx: &mut TestAppContext, action: &dyn Fn(&mut Window, &mut App)| {
             cx.update_window(window, |_, window, cx| action(window, cx))
                 .expect("app window");
             cx.run_until_parked();
         };
         act(cx, &|window, cx| window.input("Mine", cx));
+        assert_eq!(reply_composer(cx).read_with(cx, |c, cx| c.text(cx)), "Mine");
         act(cx, &|window, cx| window.press("enter", cx));
         wait_until(cx, |cx| shown(cx).len() == 4);
         assert_eq!(shown(cx)[3], "Mine");
+        assert_eq!(reply_composer(cx).read_with(cx, |c, cx| c.text(cx)), "");
         let newest = app
             .read_with(cx, |app, _| app.feed().clone())
             .read_with(cx, |feed, _| {

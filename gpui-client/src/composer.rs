@@ -55,6 +55,8 @@ pub struct Composer {
     input: Entity<TextareaState>,
     cache: Entity<Cache>,
     target: Option<ComposeTarget>,
+    /// A reply or quote composer offers Cancel unless it stays open for good.
+    cancellable: bool,
     attachments: Entity<Attachments>,
     popup: Option<MentionPopup>,
     posting: bool,
@@ -92,12 +94,24 @@ impl Composer {
             input,
             cache,
             target,
+            cancellable: true,
             attachments,
             popup: None,
             posting: false,
             error: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Leave out Cancel, for a composer that is always shown.
+    pub fn permanent(mut self) -> Self {
+        self.cancellable = false;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
     }
 
     pub fn target(&self) -> Option<&ComposeTarget> {
@@ -313,13 +327,15 @@ impl Render for Composer {
                 .text_sm()
                 .text_color(theme.muted_foreground)
                 .child(text)
-                .child(
-                    Button::new("cancel-compose")
-                        .label("Cancel")
-                        .ghost()
-                        .xsmall()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Cancelled))),
-                )
+                .when(self.cancellable, |this| {
+                    this.child(
+                        Button::new("cancel-compose")
+                            .label("Cancel")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Cancelled))),
+                    )
+                })
         });
         let submit_label = match self.target {
             None => "Post",

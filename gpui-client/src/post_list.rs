@@ -34,6 +34,8 @@ pub struct PostList {
     list: ListState,
     cache: Entity<Cache>,
     composing: Option<InlineComposer>,
+    /// In a thread, the reply composer always shown under the replies heading.
+    reply_composer: Option<Entity<Composer>>,
 }
 
 /// A composer under the post `card`.
@@ -73,6 +75,7 @@ impl PostList {
             list,
             cache,
             composing: None,
+            reply_composer: None,
         }
     }
 
@@ -128,6 +131,18 @@ impl PostList {
         cx.notify();
     }
 
+    /// Show `composer` under the replies heading of a thread.
+    pub fn set_reply_composer(&mut self, composer: Entity<Composer>) {
+        self.reply_composer = Some(composer);
+        if !self.posts.is_empty() {
+            self.list.remeasure_items(0..1);
+        }
+    }
+
+    pub fn reply_composer(&self) -> Option<&Entity<Composer>> {
+        self.reply_composer.as_ref()
+    }
+
     fn close_composer(&mut self) {
         self.remeasure_composer_row();
         self.composing = None;
@@ -165,6 +180,10 @@ impl PostList {
         &self.posts
     }
 
+    pub fn first(&self) -> Option<&Post> {
+        self.posts.first()
+    }
+
     pub fn last(&self) -> Option<&Post> {
         self.posts.last()
     }
@@ -173,6 +192,7 @@ impl PostList {
         self.posts.clear();
         self.scrolled_away = false;
         self.composing = None;
+        self.reply_composer = None;
         self.list.reset(0);
     }
 
@@ -324,7 +344,8 @@ impl PostList {
                     cx.processor(move |this: &mut V, ix: usize, _, cx| {
                         let list = this.posts();
                         let post = &list.posts[ix];
-                        let actions = card_actions(post, cx);
+                        let thread_post = list.thread.as_ref() == Some(&post.id);
+                        let actions = card_actions(post, thread_post, cx);
                         let context = list.thread.is_none() || post.reply_to != list.thread;
                         let card = post_card(post, &list.cache, actions, context, cx);
                         let composer = list
@@ -332,8 +353,9 @@ impl PostList {
                             .as_ref()
                             .filter(|inline| inline.card == post.id)
                             .map(|inline| inline.composer.clone());
-                        let heading = (list.thread.as_ref() == Some(&post.id))
-                            .then(|| replies_heading(&post.id, &list.cache, cx));
+                        let heading =
+                            thread_post.then(|| replies_heading(&post.id, &list.cache, cx));
+                        let reply_composer = list.reply_composer.clone().filter(|_| thread_post);
                         if composer.is_none() && heading.is_none() {
                             return card.into_any_element();
                         }
@@ -341,6 +363,7 @@ impl PostList {
                             .child(card)
                             .children(composer)
                             .children(heading)
+                            .children(reply_composer.map(|composer| div().p_3().child(composer)))
                             .into_any_element()
                     }),
                 )
@@ -377,8 +400,12 @@ impl PostList {
 }
 
 /// The Reply and Quote actions of the card of `post`. For a repost they answer the post
-/// reposted.
-fn card_actions<V: PostListOwner>(post: &Post, cx: &mut Context<V>) -> CardActions {
+/// reposted. Reply on the post of a thread focuses the thread's reply composer.
+fn card_actions<V: PostListOwner>(
+    post: &Post,
+    thread_post: bool,
+    cx: &mut Context<V>,
+) -> CardActions {
     let (id, author) = match (&post.quote_of, &post.quote_of_author) {
         (Some(id), Some(author)) if is_repost(post) => (id.clone(), author.clone()),
         _ => (post.id.clone(), post.author.clone()),
@@ -391,14 +418,23 @@ fn card_actions<V: PostListOwner>(post: &Post, cx: &mut Context<V>) -> CardActio
             }),
         ) as ClickHandler
     };
-    CardActions {
-        reply: open(
+    let reply = if thread_post && !is_repost(post) {
+        Box::new(cx.listener(|this: &mut V, _: &ClickEvent, window, cx| {
+            if let Some(composer) = this.posts().reply_composer.clone() {
+                composer.update(cx, |composer, cx| composer.focus(window, cx));
+            }
+        })) as ClickHandler
+    } else {
+        open(
             ComposeTarget::Reply {
                 id: id.clone(),
                 author: author.clone(),
             },
             cx,
-        ),
+        )
+    };
+    CardActions {
+        reply,
         quote: open(ComposeTarget::Quote { id, author }, cx),
     }
 }
