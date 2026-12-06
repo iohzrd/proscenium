@@ -9,6 +9,7 @@ use crate::node::{Node, UiMessage};
 use crate::post::avatar;
 use crate::post_list::PostListOwner;
 use crate::profile::ProfileView;
+use crate::servers::ServersView;
 use crate::thread::ThreadView;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -36,6 +37,7 @@ enum Page {
     Activity,
     Messages,
     Discover,
+    Servers,
     Follows,
     Profile(Entity<ProfileView>),
     Thread(Entity<ThreadView>),
@@ -150,6 +152,16 @@ pub fn post_deleted(id: String, cx: &mut App) {
     });
 }
 
+/// Show the Servers page with its list of servers.
+pub fn open_servers(cx: &mut App) {
+    navigate(cx, |app, cx| {
+        app.servers.update(cx, |servers, cx| servers.open(cx));
+        if !matches!(app.page, Page::Servers) {
+            app.go(Page::Servers, cx);
+        }
+    });
+}
+
 /// Show the Follows page with its follow requests.
 pub fn open_follow_requests(cx: &mut App) {
     navigate(cx, |app, cx| {
@@ -183,6 +195,7 @@ pub struct AppView {
     activity: Entity<ActivityView>,
     messages: Entity<MessagesView>,
     discover: Entity<DiscoverView>,
+    servers: Entity<ServersView>,
     follows: Entity<FollowsView>,
     /// A picture shown over the window.
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
@@ -205,6 +218,7 @@ impl AppView {
         let activity = cx.new(|cx| ActivityView::new(cache.clone(), window, cx));
         let messages = cx.new(|cx| MessagesView::new(cache.clone(), window, cx));
         let discover = cx.new(|cx| DiscoverView::new(window, cx));
+        let servers = cx.new(|cx| ServersView::new(window, cx));
         let follows = cx.new(|cx| FollowsView::new(cache.clone(), window, cx));
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(message) = node_messages.recv().await {
@@ -234,6 +248,7 @@ impl AppView {
             activity,
             messages,
             discover,
+            servers,
             follows,
             _events: events,
         };
@@ -338,6 +353,11 @@ impl AppView {
     #[cfg(test)]
     pub fn discover(&self) -> &Entity<DiscoverView> {
         &self.discover
+    }
+
+    #[cfg(test)]
+    pub fn servers(&self) -> &Entity<ServersView> {
+        &self.servers
     }
 
     /// The thread shown.
@@ -542,6 +562,7 @@ impl Render for AppView {
             Page::Activity => self.activity.clone().into_any_element(),
             Page::Messages => self.messages.clone().into_any_element(),
             Page::Discover => self.discover.clone().into_any_element(),
+            Page::Servers => self.servers.clone().into_any_element(),
             Page::Follows => self.follows.clone().into_any_element(),
             Page::Profile(profile) => profile.clone().into_any_element(),
             Page::Thread(thread) => thread.clone().into_any_element(),

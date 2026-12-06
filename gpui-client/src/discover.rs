@@ -1,7 +1,7 @@
 //! The Discover page, as the Svelte one: the users, posts and trending tags of a
 //! discovery server the user added, with search.
 
-use crate::app::{open_profile, reload_feed};
+use crate::app::{open_profile, open_servers, reload_feed};
 use crate::node::Node;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -709,6 +709,12 @@ impl Render for DiscoverView {
                         div()
                             .text_color(theme.muted_foreground)
                             .child("Add a discovery server to discover users and content."),
+                    )
+                    .child(
+                        Button::new("open-servers")
+                            .label("Servers")
+                            .small()
+                            .on_click(|_, _, cx| open_servers(cx)),
                     ),
             );
         }
@@ -791,76 +797,9 @@ mod tests {
     use super::*;
     use crate::app::tests::{click, open, shows};
     use crate::test_node::{TestNode, wait_until};
-    use crate::test_server::{Reply, TestServer};
+    use crate::test_server::{TestServer, discovery, row, user};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
-    use proscenium_types::{Post, ServerFeedPost};
-    use serde_json::json;
-
-    fn user(pubkey: &str, name: &str, node_id: Option<&str>) -> serde_json::Value {
-        json!({
-            "pubkey": pubkey,
-            "display_name": name,
-            "bio": format!("{name}'s bio"),
-            "avatar_hash": null,
-            "visibility": "public",
-            "registered_at": 0,
-            "post_count": 1,
-            "latest_post_at": null,
-            "transport_node_id": node_id,
-        })
-    }
-
-    fn row(post: &Post) -> ServerFeedPost {
-        ServerFeedPost {
-            id: post.id.clone(),
-            author: post.author.clone(),
-            content: post.content.clone(),
-            timestamp: post.timestamp as i64,
-            media_json: None,
-            reply_to: None,
-            reply_to_author: None,
-            quote_of: None,
-            quote_of_author: None,
-            signature: post.signature.clone(),
-            indexed_at: 0,
-        }
-    }
-
-    /// A server named `name` that lists `users` and has `posts`, all tagged #rust.
-    fn server(name: &str, users: Vec<serde_json::Value>, posts: Vec<ServerFeedPost>) -> TestServer {
-        let name = name.to_string();
-        TestServer::start(move |_, path| -> Reply {
-            let body = if path.starts_with("/api/v1/info") {
-                json!({
-                    "name": name,
-                    "description": "",
-                    "version": "1",
-                    "node_id": "",
-                    "registered_users": users.len(),
-                    "total_posts": posts.len(),
-                    "uptime_seconds": 1,
-                    "registration_open": true,
-                })
-            } else if path.starts_with("/api/v1/users/search") {
-                json!({ "users": users[..1], "total": 1, "query": "" })
-            } else if path.starts_with("/api/v1/users") {
-                json!({ "users": users, "total": users.len() })
-            } else if path.starts_with("/api/v1/feed") {
-                json!({ "posts": posts })
-            } else if path.starts_with("/api/v1/posts/search") {
-                json!({ "posts": posts, "total": posts.len(), "query": "" })
-            } else if path.starts_with("/api/v1/trending") {
-                json!({
-                    "hashtags": [{ "tag": "rust", "post_count": 3, "computed_at": 0 }],
-                    "computed_at": null,
-                })
-            } else {
-                return (404, "{}".into());
-            };
-            (200, body.to_string())
-        })
-    }
 
     fn act(
         window: AnyWindowHandle,
@@ -894,7 +833,7 @@ mod tests {
         });
         let (tess, b) = (node.pubkey(), bea.pubkey());
         let nameless = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
-        let first = server(
+        let first = discovery(
             "First",
             vec![
                 user(&b, "Bea", Some(&bea.node_id())),
@@ -903,7 +842,7 @@ mod tests {
             ],
             vec![row(&post)],
         );
-        let second = server("Second", vec![user(nameless, "Other", None)], Vec::new());
+        let second = discovery("Second", vec![user(nameless, "Other", None)], Vec::new());
         let (window, app) = open(cx, node.take_events());
         let view = app.read_with(cx, |app, _| app.discover().clone());
 

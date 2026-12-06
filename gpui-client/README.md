@@ -3,8 +3,8 @@
 A desktop test client for the Proscenium node, built on [GPUI](https://www.gpui.rs) through
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
 to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
-home feed, the post composer, notifications, direct messages, discovery servers'
-users, posts and tags, follows, profiles (with editing one's own), post threads and
+home feed, the post composer, notifications, direct messages, discovery servers (their
+users, posts and tags, and registering with them), follows, profiles (with editing one's own), post threads and
 video and audio attachments, and nothing else.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
@@ -156,6 +156,12 @@ each request with what the test routes it to, as the core's server client tests 
   dropped. The server list and follows are read again each time the page is shown,
   keeping the server shown if it is still listed; the view keeps its window's handle so
   that this reload, started by navigation, can clear the search input.
+- `servers.rs`: the Svelte Servers page, opened from Discover while no server is added
+  (`app::open_servers`, keeping the page to go back to): adding a server by URL (with
+  the Svelte page's warning for `http://`), removing one (confirmed), and a server's
+  details: its statistics (`refresh_server_info`), registration as Public, Listed or
+  Private and unregistration, trending tags and recent posts. Answers for a server no
+  longer shown are dropped.
 - `profile.rs`: a user's avatar, name and bio, their public key and node IDs with Copy
   buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that opens the
   conversation (`app::open_conversation`), follow and unfollow (confirmed with

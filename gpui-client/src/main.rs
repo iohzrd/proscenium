@@ -22,6 +22,7 @@ mod post_list;
 mod profile;
 mod profile_editor;
 mod qr;
+mod servers;
 #[cfg(test)]
 mod test_node;
 #[cfg(test)]

@@ -100,3 +100,80 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<(String, Str
     let mut parts = head.split_whitespace();
     Some((parts.next()?.to_string(), parts.next()?.to_string()))
 }
+
+/// A server user named `name` (empty for none) with a device `node_id`.
+pub fn user(pubkey: &str, name: &str, node_id: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "pubkey": pubkey,
+        "display_name": name,
+        "bio": format!("{name}'s bio"),
+        "avatar_hash": null,
+        "visibility": "public",
+        "registered_at": 0,
+        "post_count": 1,
+        "latest_post_at": null,
+        "transport_node_id": node_id,
+    })
+}
+
+/// The server's row of `post`.
+pub fn row(post: &proscenium_types::Post) -> proscenium_types::ServerFeedPost {
+    proscenium_types::ServerFeedPost {
+        id: post.id.clone(),
+        author: post.author.clone(),
+        content: post.content.clone(),
+        timestamp: post.timestamp as i64,
+        media_json: None,
+        reply_to: None,
+        reply_to_author: None,
+        quote_of: None,
+        quote_of_author: None,
+        signature: post.signature.clone(),
+        indexed_at: 0,
+    }
+}
+
+/// A discovery server named `name` that lists `users` (a user search finds the first),
+/// has `posts` (a post search finds them all), trends #rust and accepts every
+/// registration.
+pub fn discovery(
+    name: &str,
+    users: Vec<serde_json::Value>,
+    posts: Vec<proscenium_types::ServerFeedPost>,
+) -> TestServer {
+    use serde_json::json;
+    let name = name.to_string();
+    TestServer::start(move |_, path| -> Reply {
+        let body = if path.starts_with("/api/v1/info") {
+            json!({
+                "name": name,
+                "description": format!("{name} description"),
+                "version": "1.2",
+                "node_id": "",
+                "registered_users": users.len(),
+                "total_posts": posts.len(),
+                "uptime_seconds": 1,
+                "registration_open": true,
+                "retention_days": 30,
+            })
+        } else if path.starts_with("/api/v1/users/search") {
+            json!({ "users": users[..1], "total": 1, "query": "" })
+        } else if path.starts_with("/api/v1/users") {
+            json!({ "users": users, "total": users.len() })
+        } else if path.starts_with("/api/v1/feed") {
+            json!({ "posts": posts })
+        } else if path.starts_with("/api/v1/posts/search") {
+            json!({ "posts": posts, "total": posts.len(), "query": "" })
+        } else if path.starts_with("/api/v1/trending") {
+            json!({
+                "hashtags": [{ "tag": "rust", "post_count": 3, "computed_at": 0 }],
+                "computed_at": null,
+            })
+        } else if path.starts_with("/api/v1/register") {
+            json!({})
+        } else {
+            return (404, "{}".into());
+        };
+        (200, body.to_string())
+    })
+}
