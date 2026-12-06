@@ -53,6 +53,11 @@ app. This copy is moved to 0.3.15.
   reported to `on_system_notification_response`, and action buttons are not shown.
   `request_permission` asks for `POST_NOTIFICATIONS` from Android 13 and resolves to
   granted before it. The app's manifest declares the permission.
+- **API level.** `request_high_frame_rate` reads the device's API level with
+  `AndroidApp::sdk_version()` (the `ro.build.version.sdk` property). Upstream calls
+  `android_get_device_api_level`, which libc exports only from API 29 (the NDK's
+  `android/api-level.h` defines it inline below that), so the library did not load on
+  API 26 to 28.
 - **URLs and the clipboard.** `open_url` starts an `ACTION_VIEW` intent, and the
   clipboard is the system `ClipboardManager`. Upstream logs URLs and keeps the clipboard
   inside the process.

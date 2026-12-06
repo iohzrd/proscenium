@@ -143,9 +143,10 @@ fn load_set_frame_rate_with_change_strategy() -> Option<SetFrameRateWithChangeSt
 /// Request 120 Hz refresh rate from the native window when the platform exposes the API.
 ///
 /// The NDK entry points are resolved with `dlsym` so this library still loads
-/// on pre-API-30/31 devices where the symbols do not exist.
+/// on pre-API-30/31 devices where the symbols do not exist. The API level is read from
+/// the system property, as `android_get_device_api_level` is in libc only from API 29.
 fn request_high_frame_rate(window: &NativeWindow) {
-    let api_level = unsafe { ndk_sys::android_get_device_api_level() };
+    let api_level = android_activity::AndroidApp::sdk_version();
     let native_window = window.ptr().as_ptr();
 
     let status = if api_level >= 31 {
