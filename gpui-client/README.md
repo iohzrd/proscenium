@@ -220,7 +220,9 @@ plays through a fakesink.
   actions for a participant (promote, demote, mute, remove, ban after a confirmation).
   Other pages show a bar with the stage, Mute and Leave. Stages announced by followed
   users are shown above the feed with Join, which opens the Stage page with the ticket
-  filled in, until the stage ends or its announcement is not repeated for two minutes.
+  filled in, until the stage ends or its announcement is not repeated for two minutes;
+  a window at least 1150 px wide also shows them beside every page, as the Svelte
+  `RightSidebar`.
 - `accent.rs`: the Svelte accent presets (`src/lib/accent.ts`), applied to
   gpui-component's theme: primary buttons, focus rings and links. The stored accent is
   applied at startup.

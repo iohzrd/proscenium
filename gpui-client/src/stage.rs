@@ -531,19 +531,69 @@ pub fn elapsed_label(started_at: u64, now: u64) -> String {
     format!("{}h {}m", mins / 60, mins % 60)
 }
 
-/// The cards of the stages followed users announced, each with Join, which opens the
-/// stage page with its ticket filled in.
+/// The cards of the stages followed users announced, above the feed, each with Join,
+/// which opens the stage page with its ticket filled in.
 pub fn live_cards(model: &StageModel, cx: &App) -> Option<AnyElement> {
     if model.live.is_empty() {
         return None;
     }
+    Some(
+        v_flex()
+            .gap_2()
+            .px_4()
+            .pt_3()
+            .children(cards(model, "live", cx))
+            .into_any_element(),
+    )
+}
+
+/// The Svelte right sidebar: the same cards under a "Live Stages" heading, beside every
+/// page of a wide window.
+pub fn live_panel(model: &StageModel, cx: &App) -> Option<AnyElement> {
+    if model.live.is_empty() {
+        return None;
+    }
+    let theme = cx.theme();
+    Some(
+        v_flex()
+            .id("live-panel")
+            .test_support()
+            .w(px(280.))
+            .h_full()
+            .flex_none()
+            .gap_3()
+            .p_4()
+            .border_l_1()
+            .border_color(theme.border)
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child("LIVE STAGES"),
+            )
+            .children(cards(model, "panel", cx))
+            .into_any_element(),
+    )
+}
+
+/// The cards, with ids `{prefix}-{stage id}` and Join buttons `{prefix}-join-{stage id}`.
+fn cards<'a>(
+    model: &'a StageModel,
+    prefix: &'static str,
+    cx: &App,
+) -> impl Iterator<Item = AnyElement> + 'a {
     let theme = cx.theme();
     let (border, danger, muted) = (theme.border, theme.danger, theme.muted_foreground);
     let now = now_millis();
-    let cards = model.live.iter().map(|live| {
+    model.live.iter().map(move |live| {
         let ticket = live.ticket.clone();
         h_flex()
-            .id(SharedString::from(format!("live-{}", live.stage_id)))
+            .id(SharedString::from(format!("{prefix}-{}", live.stage_id)))
             .test_support()
             .gap_3()
             .px_3()
@@ -575,21 +625,17 @@ pub fn live_cards(model: &StageModel, cx: &App) -> Option<AnyElement> {
                     ))),
             )
             .child(
-                Button::new(SharedString::from(format!("live-join-{}", live.stage_id)))
-                    .label("Join")
-                    .small()
-                    .primary()
-                    .on_click(move |_, _, cx| open_stage(Some(ticket.clone()), cx)),
+                Button::new(SharedString::from(format!(
+                    "{prefix}-join-{}",
+                    live.stage_id
+                )))
+                .label("Join")
+                .small()
+                .primary()
+                .on_click(move |_, _, cx| open_stage(Some(ticket.clone()), cx)),
             )
-    });
-    Some(
-        v_flex()
-            .gap_2()
-            .px_4()
-            .pt_3()
-            .children(cards)
-            .into_any_element(),
-    )
+            .into_any_element()
+    })
 }
 
 /// The bar shown on other pages while the user is in a stage: its title and the user's
@@ -1724,10 +1770,10 @@ impl Render for StageView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::{click, open, shows};
+    use crate::app::tests::{click, open, open_sized, shows};
     use crate::test_node::{TestNode, wait_until};
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{TestAppContext, size};
     use proscenium_core::host::AppEvent;
 
     fn pubkey() -> String {
@@ -2065,6 +2111,8 @@ mod tests {
         announce("b");
         wait_until(cx, |cx| shows(window, "live-b", cx));
         assert!(shows(window, "live-a", cx));
+        // The window is too narrow for the panel beside the page.
+        assert!(!shows(window, "live-panel", cx));
         click(window, "live-join-a", cx);
         wait_until(cx, |cx| shows(window, "stage-landing", cx));
         let ticket = app.read_with(cx, |app, cx| {
@@ -2104,6 +2152,33 @@ mod tests {
                 .collect()
         });
         assert_eq!(live, ["c"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_wide_window_shows_live_stages_beside_every_page(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let (window, _) = open_sized(cx, node.take_events(), size(px(1200.), px(800.)));
+        wait_until(cx, |cx| shows(window, "nav-discover", cx));
+        cx.run_until_parked();
+        assert!(!shows(window, "live-panel", cx));
+        node.emit(AppEvent::StageAnnounced {
+            stage_id: "a".into(),
+            title: "Stage a".into(),
+            ticket: "ticket-a".into(),
+            host_pubkey: pubkey(),
+            started_at: now_millis(),
+        });
+        wait_until(cx, |cx| shows(window, "panel-a", cx));
+        assert!(shows(window, "live-a", cx), "the feed shows it too");
+        click(window, "nav-discover", cx);
+        cx.run_until_parked();
+        assert!(shows(window, "panel-a", cx));
+        assert!(!shows(window, "live-a", cx));
+        click(window, "panel-join-a", cx);
+        wait_until(cx, |cx| shows(window, "stage-landing", cx));
+        assert!(shows(window, "live-panel", cx));
     }
 
     #[test]

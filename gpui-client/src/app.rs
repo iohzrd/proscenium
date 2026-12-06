@@ -36,6 +36,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 /// Below this window width the navigation is a bar below the page instead of a sidebar.
 const NARROW_WIDTH: Pixels = px(600.);
 
+/// From this window width the live stages are also shown in a panel beside the page.
+const WIDE_WIDTH: Pixels = px(1150.);
+
 /// The height of the bottom navigation bar.
 const TAB_BAR_HEIGHT: Pixels = px(56.);
 
@@ -1081,11 +1084,15 @@ impl Render for AppView {
                             ),
                     ),
             );
+        let panel = (window.viewport_size().width >= WIDE_WIDTH)
+            .then(|| stage::live_panel(self.stage.read(cx), cx))
+            .flatten();
         root.child(
             h_flex()
                 .size_full()
                 .child(sidebar)
-                .child(div().flex_1().h_full().min_w_0().child(page)),
+                .child(div().flex_1().h_full().min_w_0().child(page))
+                .children(panel),
         )
         .children(lightbox)
         .children(self.call.clone())
