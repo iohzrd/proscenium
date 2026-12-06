@@ -722,6 +722,7 @@ impl Render for FollowsView {
         v_flex().size_full().child(tabs).children(notice).child(
             div()
                 .id("follows-list")
+                .test_support()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

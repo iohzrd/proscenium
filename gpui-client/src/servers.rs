@@ -749,6 +749,7 @@ impl Render for ServersView {
             .child(
                 div()
                     .id("servers-page")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

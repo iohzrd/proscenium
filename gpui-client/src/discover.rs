@@ -784,6 +784,7 @@ impl Render for DiscoverView {
             .child(
                 div()
                     .id("discover-results")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

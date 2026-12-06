@@ -4,6 +4,7 @@
 //! the Svelte client that it has been given so far; see the README. The data directory is `$PROSCENIUM_DATA_DIR`, or `com.proscenium.gpui` in the
 //! platform data directory, so it never shares an identity with the Tauri app.
 
+mod accent;
 mod activity;
 mod app;
 mod attachments;
@@ -19,6 +20,7 @@ mod node;
 mod player;
 mod post;
 mod post_list;
+mod preferences;
 mod profile;
 mod profile_editor;
 mod qr;

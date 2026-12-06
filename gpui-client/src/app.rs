@@ -1,3 +1,4 @@
+use crate::accent;
 use crate::activity::ActivityView;
 use crate::cache::Cache;
 use crate::discover::DiscoverView;
@@ -8,6 +9,7 @@ use crate::messages::MessagesView;
 use crate::node::{Node, UiMessage};
 use crate::post::avatar;
 use crate::post_list::PostListOwner;
+use crate::preferences::PreferencesView;
 use crate::profile::ProfileView;
 use crate::servers::ServersView;
 use crate::thread::ThreadView;
@@ -39,6 +41,7 @@ enum Page {
     Discover,
     Servers,
     Follows,
+    Preferences,
     Profile(Entity<ProfileView>),
     Thread(Entity<ThreadView>),
 }
@@ -197,6 +200,7 @@ pub struct AppView {
     discover: Entity<DiscoverView>,
     servers: Entity<ServersView>,
     follows: Entity<FollowsView>,
+    preferences: Entity<PreferencesView>,
     /// A picture shown over the window.
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
     /// The lightbox opened and is to take the keyboard focus.
@@ -220,6 +224,7 @@ impl AppView {
         let discover = cx.new(|cx| DiscoverView::new(window, cx));
         let servers = cx.new(|cx| ServersView::new(window, cx));
         let follows = cx.new(|cx| FollowsView::new(cache.clone(), window, cx));
+        let preferences = cx.new(|_| PreferencesView::new());
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(message) = node_messages.recv().await {
                 if this
@@ -250,10 +255,26 @@ impl AppView {
             discover,
             servers,
             follows,
+            preferences,
             _events: events,
         };
         this.load_mention_users(cx);
+        this.load_accent(cx);
         this
+    }
+
+    /// Color the theme with the stored accent, or the default one.
+    fn load_accent(&self, cx: &mut Context<Self>) {
+        let stored =
+            Node::global(cx).call(|state| async move { api::get_accent_color(&state).await });
+        cx.spawn(async move |_, cx| {
+            let name = stored.await.unwrap_or_else(|e| {
+                log::warn!("loading the accent color: {e}");
+                None
+            });
+            cx.update(|cx| accent::apply(name.as_deref().unwrap_or(""), cx));
+        })
+        .detach();
     }
 
     /// The page and the pages to go back to.
@@ -360,6 +381,11 @@ impl AppView {
         &self.servers
     }
 
+    #[cfg(test)]
+    pub fn preferences(&self) -> &Entity<PreferencesView> {
+        &self.preferences
+    }
+
     /// The thread shown.
     #[cfg(test)]
     pub fn thread(&self) -> Option<Entity<ThreadView>> {
@@ -397,6 +423,9 @@ impl AppView {
             Page::Follows => self.follows.update(cx, |follows, cx| follows.reload(cx)),
             // Servers are added and removed on the Servers page.
             Page::Discover => self.discover.update(cx, |discover, cx| discover.reload(cx)),
+            Page::Preferences => self
+                .preferences
+                .update(cx, |preferences, cx| preferences.reload(cx)),
             _ => {}
         }
         cx.notify();
@@ -553,6 +582,8 @@ impl Render for AppView {
         let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
         let discover_button = self.nav_button("nav-discover", "Discover", Page::Discover, cx);
         let follows_button = self.nav_button("nav-follows", "Follows", Page::Follows, cx);
+        let preferences_button =
+            self.nav_button("nav-preferences", "Preferences", Page::Preferences, cx);
         let unread = self.messages.read(cx).unread();
         let unread_notifications = self.activity.read(cx).unread() as usize;
         let theme = cx.theme();
@@ -564,6 +595,7 @@ impl Render for AppView {
             Page::Discover => self.discover.clone().into_any_element(),
             Page::Servers => self.servers.clone().into_any_element(),
             Page::Follows => self.follows.clone().into_any_element(),
+            Page::Preferences => self.preferences.clone().into_any_element(),
             Page::Profile(profile) => profile.clone().into_any_element(),
             Page::Thread(thread) => thread.clone().into_any_element(),
         };
@@ -616,7 +648,8 @@ impl Render for AppView {
                 )
                 .child(Badge::new().count(unread).child(messages_button))
                 .child(discover_button)
-                .child(follows_button);
+                .child(follows_button)
+                .child(preferences_button);
             return root
                 .child(
                     v_flex()
@@ -647,6 +680,7 @@ impl Render for AppView {
             .child(Badge::new().count(unread).child(messages_button.w_full()))
             .child(discover_button.w_full())
             .child(follows_button.w_full())
+            .child(preferences_button.w_full())
             .child(div().flex_1())
             .child(
                 h_flex()
@@ -687,8 +721,8 @@ pub mod tests {
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AnyWindowHandle, Bounds, Point, SharedString, TestAppContext, WindowBounds, WindowOptions,
-        size,
+        AnyWindowHandle, Bounds, Point, ScrollDelta, SharedString, TestAppContext, WindowBounds,
+        WindowOptions, point, size,
     };
 
     /// Open the app's window, fed by `node_messages`.
@@ -719,6 +753,45 @@ pub mod tests {
             window.try_find(id).is_some()
         })
         .expect("app window")
+    }
+
+    /// Scroll `scroller` until the element `id` is wholly inside it and the window.
+    pub fn reveal(window: AnyWindowHandle, scroller: &str, id: &str, cx: &mut TestAppContext) {
+        let (scroller, id) = (
+            SharedString::from(scroller.to_string()),
+            SharedString::from(id.to_string()),
+        );
+        for _ in 0..50 {
+            // Pixels to scroll the content down by: positive while the element is above.
+            let delta = cx
+                .update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    let area = window.find(scroller.clone()).bounds();
+                    let bottom = area.bottom().min(window.viewport_size().height);
+                    let element = window.find(id.clone()).bounds();
+                    if element.top() < area.top() {
+                        px(150.)
+                    } else if element.bottom() > bottom {
+                        px(-150.)
+                    } else {
+                        px(0.)
+                    }
+                })
+                .expect("app window");
+            if delta == px(0.) {
+                return;
+            }
+            cx.update_window(window, |_, window, cx| {
+                window.scroll(
+                    scroller.clone(),
+                    ScrollDelta::Pixels(point(px(0.), delta)),
+                    cx,
+                )
+            })
+            .expect("app window");
+            cx.run_until_parked();
+        }
+        panic!("{id} did not scroll into view");
     }
 
     pub fn click(window: AnyWindowHandle, id: &str, cx: &mut TestAppContext) {
