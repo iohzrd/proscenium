@@ -32,9 +32,11 @@ mod post_list;
 mod preferences;
 mod profile;
 mod profile_editor;
+mod prompt;
 mod qr;
 mod recovery;
 mod scale;
+mod scanner;
 #[cfg(target_os = "linux")]
 mod scheme;
 mod servers;
@@ -122,6 +124,7 @@ fn launch(
     scale::apply(scale.unwrap_or(scale::DEFAULT_SCALE), cx);
     cx.set_global(node);
     notifications::init(cx);
+    prompt::init(cx);
 
     // GPUI gives quit handlers a fraction of a second, and the node may need several
     // seconds to close its connections, so the handler blocks until it is done.

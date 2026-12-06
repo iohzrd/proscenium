@@ -90,8 +90,20 @@ impl QrMatrix {
     }
 
     /// Modules along a side, quiet zone included.
-    fn side(&self) -> usize {
+    pub fn side(&self) -> usize {
         self.width + 2 * QUIET_ZONE
+    }
+
+    /// Whether the module at `column` and `row`, counted from the quiet zone's corner, is
+    /// dark.
+    #[cfg(test)]
+    pub fn is_dark_with_quiet_zone(&self, column: usize, row: usize) -> bool {
+        let (Some(column), Some(row)) =
+            (column.checked_sub(QUIET_ZONE), row.checked_sub(QUIET_ZONE))
+        else {
+            return false;
+        };
+        column < self.width && row < self.width && self.dark[row * self.width + column]
     }
 }
 
@@ -270,11 +282,7 @@ pub mod tests {
                 pixels[y * side + x..y * side + x + length * scale].fill(0);
             }
         }
-        let mut image =
-            rqrr::PreparedImage::prepare_from_greyscale(side, side, |x, y| pixels[y * side + x]);
-        let grids = image.detect_grids();
-        assert_eq!(grids.len(), 1);
-        grids[0].decode().expect("a readable code").1
+        crate::scanner::decode_luma(pixels, side as u32, side as u32).expect("a readable code")
     }
 
     #[test]

@@ -55,6 +55,17 @@ pub fn parse(link: &str) -> Option<ProfileLink> {
     })
 }
 
+/// The profile a scanned code names, as the Svelte `ScannerModal` reads it: as `parse`,
+/// but a code whose `transport` is not a node ID is refused rather than read without it.
+pub fn parse_scanned(text: &str) -> Option<ProfileLink> {
+    let link = parse(text)?;
+    let named = Url::parse(text)
+        .ok()?
+        .query_pairs()
+        .any(|(key, _)| key == "transport");
+    (link.transport.is_some() || !named).then_some(link)
+}
+
 /// The link among the command-line arguments `args` (the program first): the only
 /// argument, if it is a `proscenium:` URL, which is how the desktop starts the app for a
 /// link.
@@ -114,10 +125,6 @@ fn is_pubkey_format(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::{click, open, shows};
-    use crate::test_node::{TestNode, wait_until};
-    use gpui_kit::{AppContext, TestAppContext};
-    use proscenium_core::api;
 
     #[test]
     fn profile_links_as_the_svelte_layout_reads_them() {
@@ -161,8 +168,24 @@ mod tests {
         ] {
             assert_eq!(link(&other), None, "{other}");
         }
+
+        // A scanned code with a transport that is no node ID is refused.
+        assert_eq!(
+            parse_scanned(&format!("proscenium://user/{a}?transport={b}")),
+            profile(&a, Some(&b))
+        );
+        assert_eq!(
+            parse_scanned(&format!("proscenium://profile/{a}")),
+            profile(&a, None)
+        );
+        assert_eq!(
+            parse_scanned(&format!("proscenium://profile/{a}?transport=x")),
+            None
+        );
+        assert_eq!(parse_scanned("not a link"), None);
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn the_desktop_starts_the_app_with_the_link_as_its_only_argument() {
         let args = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
@@ -173,8 +196,16 @@ mod tests {
         assert_eq!(from_args(&args(&["app", "https://example.com"])), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[gpui_kit::test]
-    fn a_link_opens_the_profile_which_follows_through_the_device_it_names(cx: &mut TestAppContext) {
+    fn a_link_opens_the_profile_which_follows_through_the_device_it_names(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::app::tests::{click, open, shows};
+        use crate::test_node::{TestNode, wait_until};
+        use gpui_kit::{AppContext, TestAppContext};
+        use proscenium_core::api;
+
         cx.update(gpui_kit::init);
         let mut node = TestNode::start(cx);
         let peer = TestNode::start_peer();

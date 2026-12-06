@@ -138,6 +138,29 @@ public class GpuiActivity extends GpuiInputActivity {
         }
     }
 
+    @Override
+    protected void onPause() {
+        GpuiCamera.onPause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        GpuiCamera.onResume();
+    }
+
+    /**
+     * Back that nothing in the app consumed: leave the app without finishing the
+     * activity. GPUI runs once per process, so an activity created again in the same
+     * process could not start it.
+     */
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        moveTaskToBack(true);
+    }
+
     /**
      * JNI bridge to check if the Rust NATIVE_INITIALIZED flag is set.
      */

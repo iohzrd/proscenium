@@ -91,6 +91,7 @@ impl Render for Lightbox {
             .bg(hsla(0., 0., 0., 0.85))
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
                     cx.emit(LightboxEvent::Close);
                 }
             }))

@@ -187,13 +187,14 @@ plays through a fakesink.
   with an input that follows a pasted Node ID (`follow_user` without an expected key,
   reporting a request sent or denied as the Svelte toast does), Copy key and Unfollow
   (confirmed with `Window::prompt`; the feed is reloaded, as unfollowing deletes the
-  user's posts); Followers, with their online state; and Requests, with Approve and
+  user's posts); Scan, on Android, which reads a profile code with the camera
+  (`scanner.rs`) and, once the key is confirmed, follows through the device the code
+  names, checked against that key, as the Svelte `ScannerModal` does; Followers, with
+  their online state; and Requests, with Approve and
   Deny and the resolved ones under a collapsible "Resolved (n)". Muted and blocked
   users are listed under every tab in collapsible sections with Unmute and Unblock.
   The lists are read again each time the page is shown, since follows, mutes and blocks
-  also change on profiles, and the followers and requests on their node events. The
-  Svelte page's Scan button (mobile only) is left out: it needs a camera and a QR
-  decoder.
+  also change on profiles, and the followers and requests on their node events.
 - `discover.rs`: the Svelte Discover page for the discovery servers the user added: a
   chip per server when there are several, a search input, and Users (with Follow
   through the device the server names, checked against the key it lists, and Following,
@@ -229,11 +230,24 @@ plays through a fakesink.
   Preferences: the devices of the identity, with Remove (confirmed by the node);
   "Generate link code", which shows the node's link code as a QR code (`qr.rs`) with
   its countdown and a button that copies it as text (the clipboard is cleared when the
-  dialog closes), and follows the link's progress events; and "Paste link code", which
-  checks a pasted code as the Svelte scanner does, asks to acknowledge losing an
-  identity whose phrase is not backed up, and once the node has replaced the identity
-  starts the app again, as every view holds the old one. The camera scanner is left
-  out.
+  dialog closes), and follows the link's progress events; and "Scan / Paste" ("Paste
+  link code" without a camera), which reads the code with the camera and, as the Svelte
+  page does, falls back to pasting it when the camera is refused or fails, or the code
+  read is not a link code. The code is checked as the Svelte scanner does; the page
+  asks to acknowledge losing an identity whose phrase is not backed up, and once the
+  node has replaced the identity starts the app again, as every view holds the old one.
+- `scanner.rs`: the QR code scanner, over the whole window like the lightbox: the
+  camera's picture, dimmed outside a viewfinder, with a hint and Cancel (or Escape,
+  which Android's Back is). The camera is a `Global` that only the Android app sets
+  (`android::camera` of the fork, see the Android notes below), so the Scan buttons
+  show only there. Each frame's luma is read with `rxing` and turned into the picture
+  (upright, BGRA, full-range YCbCr as T.871 §7) on a background thread, always from
+  the newest frame. The tests feed the scanner frames drawn from QR codes of `qr.rs`, never
+  a real camera.
+- `prompt.rs`: the app's prompts (`Window::prompt`), drawn in the window with the theme
+  and wrapping their text. GPUI asks the platform first; Linux and Android have no
+  prompt of their own, which left GPUI's fallback, a fixed-width box whose message and
+  detail are cut off. Escape answers with the Cancel button and Enter with the first.
 - `legal.rs`: the terms of use and the privacy policy, compiled in from `docs/` and
   parsed as the Svelte client parses their Markdown subset, shown in a dialog; and the
   screen shown instead of the app until the terms dated by their "Last updated:" line
@@ -319,7 +333,7 @@ plays through a fakesink.
   `qrcode` crate encodes it with error correction level H, `@svelte-put/qr`'s default,
   and a `canvas` paints each row's runs of dark modules as quads, whole pixels each,
   inside a four-module quiet zone. A test draws the runs into a bitmap and reads the link
-  back with `rqrr`.
+  back with the scanner's decoder.
 - `profile_editor.rs`: the user's own profile, opened with Edit profile: an avatar
   picked with `App::prompt_for_paths` (pictures only) or removed, display name and bio
   (gpui-component `Input` and `Textarea`), and the Public, Listed or Private visibility,
@@ -423,8 +437,8 @@ What works well:
   link from a browser are untried, as is Windows, where the client neither registers
   the scheme nor stays single (the Tauri app does both); macOS would need an app bundle
   declaring the scheme.
-- **Size of the code.** The client is about 22,600 lines of Rust, tests included, plus
-  the 230-line demo peer, the 1,400-line vendored video player and the 11,600 lines
+- **Size of the code.** The client is about 23,800 lines of Rust, tests included, plus
+  the 230-line demo peer, the 1,400-line vendored video player and the 12,200 lines
   (Rust and Java) of the vendored gpui-mobile fork.
 
 Problems and gaps:
@@ -438,8 +452,9 @@ Problems and gaps:
   to 0.3.15. The move itself needed no code changes: the platform methods GPUI added since
   have default implementations. The fork leaves out iOS, gpui-mobile's UI components and
   its optional packages (camera and the rest), brings back the Android halves of runtime
-  permissions and notifications, adds the keyboard inset, opening URLs and the system
-  clipboard, and keeps the Java half of the platform (seven files) beside the Rust. Every
+  permissions and notifications, adds the keyboard inset, opening URLs, the system
+  clipboard and camera frames, and keeps the Java half of the platform (eight files)
+  beside the Rust. Every
   gpui-kit upgrade that moves GPUI means moving the fork too.
   On the x86_64 Android 16 (API 36) image in Android Emulator 37.3.10, the current client
   runs from the APK that `android/build.sh` builds:
@@ -488,6 +503,27 @@ Problems and gaps:
     while the app was stopped started it on the profile, one while it ran in the
     background brought the same process to the front on the next profile, and a link to
     no profile was logged and ignored.
+  - The QR scanner. The Tauri app uses `tauri-plugin-barcode-scanner`, whose manifest
+    requires a camera; the client's declares the camera not required, and without one
+    a link code can still be pasted. Upstream's `camera` package gives a preview and
+    `take_picture`, not frames, so the fork streams frames from Camera2 to the app
+    (`android::camera`), which decodes them in Rust. `rxing` reads codes that `rqrr`
+    did not: of the emulator's camera picture of a profile code, `rqrr` read 2 of 13
+    scalings and `rxing` all of them. Checked with the emulator's virtual scene camera
+    (`-camera-back virtualscene`, a code as the wall poster): the camera permission
+    asked on the first Scan, "Don't allow" giving "Camera permission denied"; the
+    picture upright and in colour; a profile code read into the confirmation; a code
+    that is not a link code opening the paste dialog with "Not a device link code.";
+    Back closing the scanner and the camera; and the camera closed while the app is in
+    the background and opened again on its return. The picture in landscape is
+    unchecked: the virtual scene turns with the emulated device and lost the poster.
+  - Back. The fork hands Back to GPUI as the Escape key and leaves the app only when
+    nothing consumed it. Targeting API 36, Android 16 sends predictive back to the
+    activity instead of `KEYCODE_BACK` unless it opts out, which the client's manifest
+    does (`android:enableOnBackInvokedCallback="false"`); otherwise Back left the app
+    from an open scanner, dialog or prompt. Leaving the app moves its task to the back,
+    as GPUI cannot start again in the same process. Checked: Back closes the scanner
+    and a dialog with its keyboard, and then leaves the app, which comes back as it was.
   - Opening URLs (links in posts) starts an `ACTION_VIEW` intent; it has not been
     exercised, as that needs a post with a link.
   - The API 36.1 and 37 images abort surfaceflinger every few seconds in the guest gralloc
@@ -511,10 +547,6 @@ Problems and gaps:
     - Haptics (`tauri-plugin-haptics`): `vibration`, with `haptic_feedback`.
     - Saving files (`tauri-plugin-dialog`): `file_selector`'s `get_save_path`. Picking
       files is in the platform (`GpuiPathPicker`).
-    - The QR scanner (`tauri-plugin-barcode-scanner`, used to follow a profile and to link
-      a device): no equivalent. `camera` gives a preview and `take_picture`; decoding
-      would be done in Rust, such as with `rqrr`, which this client's QR test already
-      uses.
 - **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
   0.3.9, so it is vendored in `vendor/gpui-video-player`, moved to 0.3.15 (its README
   lists the changes). GStreamer decodes into NV12 in an appsink on a worker thread; on

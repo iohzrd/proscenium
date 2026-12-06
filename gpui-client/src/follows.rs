@@ -1,19 +1,22 @@
 //! The Follows page, as the Svelte one: whom the user follows (with following by Node
-//! ID), who follows them, follow requests, and the muted and blocked users.
+//! ID, or by scanning a profile's QR code where there is a camera), who follows them,
+//! follow requests, and the muted and blocked users.
 
-use crate::app::{open_profile, reload_feed};
+use crate::app::{close_scanner, open_profile, reload_feed, show_scanner};
 use crate::cache::Cache;
+use crate::links::{ProfileLink, parse_scanned};
 use crate::node::Node;
 use crate::post::avatar;
 use crate::scale::ScaledAvatar;
+use crate::scanner::{self, ScanEvent, Scanner, Unavailable};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement,
-    PromptLevel, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div,
-    prelude::*,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement,
+    ParentElement, PromptLevel, Render, SharedString, Styled, Subscription, Task, TestSupportExt,
+    Window, div, prelude::*,
 };
 use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::CmdResult;
@@ -70,11 +73,32 @@ pub struct FollowsView {
     open_sections: HashSet<&'static str>,
     input: Entity<InputState>,
     adding: bool,
+    /// The scanner is open.
+    scan: Option<Subscription>,
     notice: Option<Notice>,
     /// The pubkey last copied, shown as "Copied!" for a moment.
     copied: Option<String>,
     _copied_reset: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Tell the user why a scan gave nothing to follow, as the Svelte scanner's error dialog.
+fn scan_error(message: &str, window: &mut Window, cx: &mut App) {
+    let answer = window.prompt(PromptLevel::Warning, message, None, &["Close"], cx);
+    cx.spawn(async move |_| {
+        let _ = answer.await;
+    })
+    .detach();
+}
+
+/// `key` in groups of eight characters.
+fn grouped(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    chars
+        .chunks(8)
+        .map(|group| group.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Each user once, in the order first listed: a device can list a user twice.
@@ -111,6 +135,7 @@ impl FollowsView {
             open_sections: HashSet::new(),
             input,
             adding: false,
+            scan: None,
             notice: None,
             copied: None,
             _copied_reset: None,
@@ -248,10 +273,27 @@ impl FollowsView {
             cx.notify();
             return;
         }
+        self.follow_node(node_id, None, true, window, cx);
+    }
+
+    /// Follow the user whose device has `node_id`. With `expected`, the node refuses
+    /// unless the device reports that public key. `from_input`: the input is cleared
+    /// once followed.
+    fn follow_node(
+        &mut self,
+        node_id: String,
+        expected: Option<String>,
+        from_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.adding {
+            return;
+        }
         self.adding = true;
         self.notice = None;
         let follow = Node::global(cx)
-            .call(move |state| async move { api::follow_user(&state, node_id, None).await });
+            .call(move |state| async move { api::follow_user(&state, node_id, expected).await });
         cx.spawn_in(window, async move |this, cx| {
             let result = follow.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -278,8 +320,10 @@ impl FollowsView {
                     }
                 };
                 if clear {
-                    this.input
-                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    if from_input {
+                        this.input
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    }
                     this.load_follows(cx);
                 }
                 cx.notify();
@@ -287,6 +331,107 @@ impl FollowsView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Open the scanner for a profile's QR code, as the Svelte `ScannerModal`.
+    fn scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scan.is_some() {
+            return;
+        }
+        let scanner = cx.new(|cx| Scanner::new("Point camera at a QR code", cx));
+        let events = cx.subscribe_in(
+            &scanner,
+            window,
+            |this, _, event: &ScanEvent, window, cx| {
+                this.scan = None;
+                close_scanner(cx);
+                match event {
+                    ScanEvent::Scanned(text) => this.scanned(text, window, cx),
+                    ScanEvent::Unavailable(Unavailable::Denied) => {
+                        scan_error("Camera permission denied", window, cx)
+                    }
+                    ScanEvent::Unavailable(Unavailable::Error(e)) => {
+                        scan_error(&format!("Scan error: {e}"), window, cx)
+                    }
+                    ScanEvent::Cancel => {}
+                }
+            },
+        );
+        self.scan = Some(events);
+        show_scanner(scanner, cx);
+    }
+
+    /// Read the profile link scanned, as the Svelte page's `handleScanned`: without a
+    /// device in the link, the first device of the user that the node knows; then ask
+    /// whether to follow.
+    fn scanned(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ProfileLink { pubkey, transport }) = parse_scanned(text) else {
+            scan_error("The scanned code is not an invite link.", window, cx);
+            return;
+        };
+        let user = pubkey.clone();
+        let device = Node::global(cx).call(move |state| async move {
+            Ok(match transport {
+                Some(node_id) => Some(node_id),
+                None => api::get_peer_node_ids(&state, user)
+                    .await
+                    .ok()
+                    .and_then(|ids| ids.into_iter().next()),
+            })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let node_id = device.await.ok().flatten();
+            let _ = this.update_in(cx, |this, window, cx| match node_id {
+                Some(node_id) if is_valid_pubkey(&node_id) => {
+                    this.confirm_scanned(pubkey, node_id, window, cx)
+                }
+                _ => {
+                    this.show("The code does not contain a Node ID for this user", true);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Follow the scanned user through `node_id` once the user confirms their key.
+    fn confirm_scanned(
+        &mut self,
+        pubkey: String,
+        node_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        const HINT: &str = "Compare it with the key the user shows on their profile. The \
+                            follow is rejected if the scanned device reports another key.";
+        let name = self
+            .cache
+            .read(cx)
+            .profile(&pubkey)
+            .map(|profile| profile.display_name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        // In groups, which are easier to compare, and which a narrow prompt can wrap.
+        let key = grouped(&pubkey);
+        let detail = match name {
+            Some(name) => format!("{name}\n{key}\n\n{HINT}"),
+            None => format!("{key}\n\n{HINT}"),
+        };
+        let answer = window.prompt(
+            PromptLevel::Info,
+            "Follow the user with this public key?",
+            Some(&detail),
+            &["Follow", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.follow_node(node_id, Some(pubkey), false, window, cx)
+            });
+        })
+        .detach();
     }
 
     /// Unfollow `pubkey` once the user confirms; their posts leave storage and the feed.
@@ -493,6 +638,15 @@ impl FollowsView {
             .px_4()
             .py_2()
             .child(div().flex_1().child(Input::new(&self.input)))
+            .when(scanner::available(cx), |row| {
+                row.child(
+                    Button::new("scan-node")
+                        .label("Scan")
+                        .small()
+                        .outline()
+                        .on_click(cx.listener(|this, _, window, cx| this.scan(window, cx))),
+                )
+            })
             .child(
                 Button::new("follow-node")
                     .label(if self.adding {
@@ -736,6 +890,7 @@ impl Render for FollowsView {
 mod tests {
     use super::*;
     use crate::app::tests::{click, open, shows};
+    use crate::scanner::FeedSender;
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
@@ -824,6 +979,105 @@ mod tests {
         cx.simulate_prompt_answer("Unfollow");
         wait_until(cx, |cx| !shows(window, &format!("following-{bea}"), cx));
         assert!(view.read_with(cx, |view, _| view.follows().is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn a_scanned_profile_code_is_followed_once_confirmed(cx: &mut TestAppContext) {
+        use crate::scanner::Feed;
+        use crate::scanner::tests::{code_frame, frame, test_camera};
+        use std::sync::Arc;
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        node.introduce(&peer);
+        let (camera, camera_sender) = test_camera(None);
+        cx.update(|cx| cx.set_global(camera));
+        let (window, app) = open(cx, node.take_events());
+        let view = app.read_with(cx, |app, _| app.follows().clone());
+        click(window, "nav-follows", cx);
+        cx.run_until_parked();
+
+        let scan = |cx: &mut TestAppContext| {
+            click(window, "scan-node", cx);
+            wait_until(cx, |cx| shows(window, "scanner", cx));
+            camera_sender.borrow().clone().expect("the camera started")
+        };
+        let show = |sender: &FeedSender, text: &str| {
+            sender.send_replace(Some(Feed::Frame(Arc::new(code_frame(text, 4, (500, 150))))));
+        };
+        let prompt = |cx: &mut TestAppContext| {
+            wait_until(cx, |cx| cx.has_pending_prompt());
+            cx.pending_prompt().expect("a prompt")
+        };
+
+        // A frame without a code is shown; a code that is no profile link is reported,
+        // and the scanner closes with its camera.
+        let sender = scan(cx);
+        sender.send_replace(Some(Feed::Frame(Arc::new(frame(
+            64,
+            48,
+            0,
+            |_, _| 90,
+            (128, 128),
+        )))));
+        wait_until(cx, |cx| shows(window, "scanner-picture", cx));
+        show(&sender, "https://example.com");
+        let (message, _) = prompt(cx);
+        assert_eq!(message, "The scanned code is not an invite link.");
+        assert!(!shows(window, "scanner", cx));
+        assert!(sender.is_closed());
+        cx.simulate_prompt_answer("Close");
+
+        // Cancel closes the scanner.
+        let sender = scan(cx);
+        click(window, "scanner-cancel", cx);
+        wait_until(cx, |cx| !shows(window, "scanner", cx));
+        assert!(sender.is_closed());
+        assert!(!cx.has_pending_prompt());
+
+        // Bea's code is followed through the device it names once her key is confirmed.
+        let bea = peer.pubkey();
+        let link = crate::qr::profile_link(&bea, Some(&peer.node_id()));
+        show(&scan(cx), &link);
+        let (message, detail) = prompt(cx);
+        assert_eq!(message, "Follow the user with this public key?");
+        assert!(detail.contains(&grouped(&bea)), "{detail}");
+        assert_eq!(grouped("0123456789abcdefg"), "01234567 89abcdef g");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.follows().is_empty()));
+        show(&scan(cx), &link);
+        prompt(cx);
+        cx.simulate_prompt_answer("Follow");
+        wait_until(cx, |cx| shows(window, &format!("following-{bea}"), cx));
+        assert_eq!(notice(&view, cx), "Followed");
+
+        // A code without a device, for a user the node knows no device of.
+        let stranger = "ab".repeat(32);
+        show(&scan(cx), &crate::qr::profile_link(&stranger, None));
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| {
+                view.notice.as_ref().map(|n| n.text.to_string())
+            }) == Some("The code does not contain a Node ID for this user".into())
+        });
+        assert!(!cx.has_pending_prompt());
+
+        // A camera that fails.
+        let sender = scan(cx);
+        sender.send_replace(Some(Feed::Error("The camera was disconnected".into())));
+        let (message, _) = prompt(cx);
+        assert_eq!(message, "Scan error: The camera was disconnected");
+        assert!(sender.is_closed());
+        cx.simulate_prompt_answer("Close");
+
+        // Without the camera permission.
+        cx.update(|cx| cx.set_global(test_camera(Some(Unavailable::Denied)).0));
+        click(window, "scan-node", cx);
+        let (message, _) = prompt(cx);
+        assert_eq!(message, "Camera permission denied");
+        assert!(!shows(window, "scanner", cx));
     }
 
     #[gpui_kit::test]

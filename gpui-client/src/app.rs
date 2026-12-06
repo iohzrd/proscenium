@@ -16,6 +16,7 @@ use crate::post_list::PostListOwner;
 use crate::preferences::PreferencesView;
 use crate::profile::ProfileView;
 use crate::scale::ScaledAvatar;
+use crate::scanner::Scanner;
 use crate::servers::ServersView;
 use crate::stage::{self, LiveStage, StageIndicator, StageModel, StageView};
 use crate::thread::ThreadView;
@@ -125,6 +126,24 @@ pub fn open_lightbox(attachment: MediaAttachment, cx: &mut App) {
         );
         app.lightbox = Some((lightbox, events));
         app.focus_lightbox = true;
+        cx.notify();
+    });
+}
+
+/// Show `scanner` over the whole window. Whoever opened it hides it with `close_scanner`
+/// once it reports, which stops the camera.
+pub fn show_scanner(scanner: Entity<Scanner>, cx: &mut App) {
+    navigate(cx, move |app, cx| {
+        app.scanner = Some(scanner);
+        app.focus_scanner = true;
+        cx.notify();
+    });
+}
+
+/// Hide the scanner shown with `show_scanner`.
+pub fn close_scanner(cx: &mut App) {
+    navigate(cx, |app, cx| {
+        app.scanner = None;
         cx.notify();
     });
 }
@@ -276,6 +295,10 @@ pub struct AppView {
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
     /// The lightbox opened and is to take the keyboard focus.
     focus_lightbox: bool,
+    /// The QR code scanner shown over the window.
+    scanner: Option<Entity<Scanner>>,
+    /// The scanner opened and is to take the keyboard focus.
+    focus_scanner: bool,
     /// The More menu of the bottom navigation bar is open.
     more_open: bool,
     _events: Task<()>,
@@ -320,6 +343,8 @@ impl AppView {
             history: Vec::new(),
             lightbox: None,
             focus_lightbox: false,
+            scanner: None,
+            focus_scanner: false,
             more_open: false,
             _subscriptions: vec![
                 cx.observe(&cache, |_, _, cx| cx.notify()),
@@ -825,6 +850,12 @@ impl Render for AppView {
             let focus = lightbox.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
         }
+        let scanner = self.scanner.clone();
+        if let Some(scanner) = scanner.as_ref().filter(|_| self.focus_scanner) {
+            self.focus_scanner = false;
+            let focus = scanner.read(cx).focus_handle().clone();
+            window.focus(&focus, cx);
+        }
         let own = Node::global(cx).pubkey().to_string();
         let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
         let activity_button = self.nav_button("nav-activity", "Activity", Page::Activity, cx);
@@ -1070,6 +1101,7 @@ impl Render for AppView {
                 .children(more)
                 .children(lightbox)
                 .children(self.call.clone())
+                .children(scanner)
                 .into_any_element();
         }
 
@@ -1128,6 +1160,7 @@ impl Render for AppView {
         )
         .children(lightbox)
         .children(self.call.clone())
+        .children(scanner)
         .into_any_element()
     }
 }

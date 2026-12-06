@@ -1,10 +1,11 @@
 //! The Svelte devices page (`/preferences/devices`): the devices of the identity, removing
 //! one, enrolling a new device with a link code, and joining another device's identity
-//! with a pasted link code. The camera scanner of the Svelte page is left out.
+//! with a link code scanned, where there is a camera, or pasted.
 
-use crate::app::go_back;
+use crate::app::{close_scanner, go_back, show_scanner};
 use crate::node::Node;
 use crate::qr::{QrMatrix, code_element};
+use crate::scanner::{self, ScanEvent, Scanner};
 use crate::util::relative_time;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -78,6 +79,8 @@ pub struct DevicesView {
     code: Option<(Entity<LinkCode>, Subscription)>,
     /// The dialog that joins another device's identity.
     join: Option<(Entity<JoinDevice>, Subscription)>,
+    /// The scanner for a link code is open.
+    scan: Option<Subscription>,
     /// This device is linking with another one.
     linking: bool,
 }
@@ -94,6 +97,7 @@ impl DevicesView {
             starting: false,
             code: None,
             join: None,
+            scan: None,
             linking: false,
         }
     }
@@ -284,9 +288,46 @@ impl DevicesView {
         .detach();
     }
 
-    fn open_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.linking || self.join.is_some() {
+    /// Scan the link code shown on the other device, as the Svelte `LinkScannerModal`:
+    /// a code read goes on to the confirmation, and one refused, or no scan, to the
+    /// dialog that takes a pasted code.
+    fn scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.linking || self.join.is_some() || self.scan.is_some() {
             return;
+        }
+        let scanner = cx.new(|cx| Scanner::new("Scan device link QR code", cx));
+        let events = cx.subscribe_in(
+            &scanner,
+            window,
+            |this, _, event: &ScanEvent, window, cx| {
+                this.scan = None;
+                close_scanner(cx);
+                match event {
+                    ScanEvent::Scanned(text) => {
+                        if let Some(join) = this.open_join(window, cx) {
+                            let text = text.clone();
+                            join.update(cx, |join, cx| join.read(text, cx));
+                        }
+                    }
+                    ScanEvent::Unavailable(_) => {
+                        this.open_join(window, cx);
+                    }
+                    ScanEvent::Cancel => {}
+                }
+            },
+        );
+        self.scan = Some(events);
+        show_scanner(scanner, cx);
+    }
+
+    /// Open the dialog that joins another device's identity, unless one is open.
+    fn open_join(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<JoinDevice>> {
+        if self.linking || self.join.is_some() {
+            return None;
         }
         self.error = None;
         let join = cx.new(|cx| JoinDevice::new(window, cx));
@@ -301,16 +342,18 @@ impl DevicesView {
             });
         self.join = Some((join.clone(), subscription));
         let view = cx.entity().downgrade();
+        let content = join.clone();
         window.open_dialog(cx, move |dialog, window, _| {
             let view = view.clone();
             dialog
                 .title("Link with device")
                 .w(rems(27.5).to_pixels(window.rem_size()))
-                .child(join.clone())
+                .child(content.clone())
                 .on_close(move |_, _, cx| {
                     let _ = view.update(cx, |this, _| this.join = None);
                 })
         });
+        Some(join)
     }
 
     /// Replace this device's identity with the one of the device that issued `payload`,
@@ -499,15 +542,24 @@ impl Render for DevicesView {
             .primary()
             .disabled(self.linking || self.starting)
             .on_click(cx.listener(|this, _, window, cx| this.start_link(window, cx)));
+        let can_scan = scanner::available(cx);
         let join = Button::new("join-device")
             .label(if self.linking {
                 "Linking..."
+            } else if can_scan {
+                "Scan / Paste"
             } else {
                 "Paste link code"
             })
             .primary()
             .disabled(self.linking)
-            .on_click(cx.listener(|this, _, window, cx| this.open_join(window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if can_scan {
+                    this.scan(window, cx);
+                } else {
+                    this.open_join(window, cx);
+                }
+            }));
         let body = v_flex()
             .gap_4()
             .p_4()
@@ -554,8 +606,14 @@ impl Render for DevicesView {
                             ))
                             .child(Self::link_card(
                                 "Join from another device",
-                                "Paste the link code shown on your existing device. The \
-                                 identity and all data stored on this device are replaced.",
+                                if can_scan {
+                                    "Scan or paste the link code shown on your existing \
+                                     device. The identity and all data stored on this device \
+                                     are replaced."
+                                } else {
+                                    "Paste the link code shown on your existing device. The \
+                                     identity and all data stored on this device are replaced."
+                                },
                                 join,
                                 cx,
                             )),
@@ -763,11 +821,13 @@ impl JoinDevice {
         self.input.read(cx).value().trim().to_string()
     }
 
-    fn read_code(&mut self, cx: &mut Context<Self>) {
+    /// Check the link code `text`, then ask for the confirmation; a code refused is
+    /// reported above the input.
+    fn read(&mut self, text: String, cx: &mut Context<Self>) {
         if self.checking {
             return;
         }
-        let payload = match parse_link_code(&self.text(cx), now_millis()) {
+        let payload = match parse_link_code(&text, now_millis()) {
             Ok(payload) => payload,
             Err(reason) => {
                 self.error = Some(reason.into());
@@ -834,7 +894,10 @@ impl JoinDevice {
                             .label("Continue")
                             .primary()
                             .disabled(empty || self.checking)
-                            .on_click(cx.listener(|this, _, _, cx| this.read_code(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let text = this.text(cx);
+                                this.read(text, cx);
+                            })),
                     ),
             )
             .into_any_element()
@@ -1104,6 +1167,61 @@ mod tests {
         wait_until(cx, |cx| !shows(window, &format!("device-{added}"), cx));
         assert!(line(&view, cx, false).contains("was removed."));
         assert!(line(&view, cx, true).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_scanned_link_code_goes_to_the_confirmation_and_a_refused_one_to_pasting(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::scanner::tests::{code_frame, test_camera};
+        use crate::scanner::{Feed, Unavailable};
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Ana");
+        let mut peer = TestNode::start_peer();
+        peer.accept_questions();
+        let payload = peer.run(|state| async move { api::start_device_link(&state).await });
+        let (camera, camera_sender) = test_camera(None);
+        cx.update(|cx| cx.set_global(camera));
+        let (window, view) = open_devices(cx, &mut node);
+        let scan = |text: &str, cx: &mut TestAppContext| {
+            click(window, "join-device", cx);
+            wait_until(cx, |cx| shows(window, "scanner", cx));
+            let frame = code_frame(text, 4, (500, 100));
+            let sender = camera_sender.borrow().clone().expect("the camera started");
+            sender.send_replace(Some(Feed::Frame(Arc::new(frame))));
+            wait_until(cx, |cx| !shows(window, "scanner", cx));
+            assert!(sender.is_closed());
+        };
+        let close = |cx: &mut TestAppContext| {
+            click(window, "join-cancel", cx);
+            wait_until(cx, |cx| view.read_with(cx, |view, _| view.join().is_none()));
+        };
+
+        scan("not a code", cx);
+        wait_until(cx, |cx| shows(window, "join-error", cx));
+        let join = view
+            .read_with(cx, |view, _| view.join())
+            .expect("the dialog");
+        assert!(join.read_with(cx, |join, cx| join.text(cx).is_empty()));
+        close(cx);
+
+        scan(&serde_json::to_string(&payload).expect("json"), cx);
+        wait_until(cx, |cx| shows(window, "join-target", cx));
+        close(cx);
+
+        // Cancel leaves the page as it was.
+        click(window, "join-device", cx);
+        wait_until(cx, |cx| shows(window, "scanner", cx));
+        click(window, "scanner-cancel", cx);
+        wait_until(cx, |cx| !shows(window, "scanner", cx));
+        assert!(view.read_with(cx, |view, _| view.join().is_none()));
+
+        // Without a scan, the code is pasted.
+        cx.update(|cx| cx.set_global(test_camera(Some(Unavailable::Denied)).0));
+        click(window, "join-device", cx);
+        wait_until(cx, |cx| shows(window, "join-continue", cx));
+        assert!(!shows(window, "join-error", cx));
     }
 
     #[gpui_kit::test]

@@ -22,15 +22,15 @@ app. This copy is moved to 0.3.15.
 - **Android only.** Removed: the iOS platform (`src/ios`), the UI components
   (`src/components`, `src/momentum.rs`), the feature-gated packages (`src/packages`:
   camera, notifications, permissions, sensors and the rest; parts of notifications and
-  permissions are back, see below), `src/target_platform.rs`, `src/frame_demand.rs` (iOS display link), and the
+  permissions are back, and a camera of a different kind, see below), `src/target_platform.rs`, `src/frame_demand.rs` (iOS display link), and the
   example app with its Java classes other than those listed below. The deep-link and
   media-session hooks in `jni.rs` that called into the packages are removed; opened URLs
   go to GPUI instead, see below.
 - **Java.** `java/dev/gpui/mobile` holds the platform's Java half, compiled into the
   app's APK: `GpuiActivity` (without the media session), `GpuiInputActivity`,
   `GpuiPathPicker`, `GpuiPlatformView` with only the `container` view type, the
-  permission helpers `GpuiPermissions` and `GpuiPermissionActivity`, and
-  `GpuiNotifications`.
+  permission helpers `GpuiPermissions` and `GpuiPermissionActivity`,
+  `GpuiNotifications`, and `GpuiCamera`, which is new.
 - **Soft keyboard inset.** `GpuiInputActivity` passes `WindowInsets.Type.ime()` from a
   window-insets listener to the native side, which reports it as the window's `ime`
   inset and through `keyboard_height()`. Upstream leaves it at zero, so with
@@ -58,6 +58,22 @@ app. This copy is moved to 0.3.15.
   the event loop hands the queue to GPUI's `on_open_urls` once GPUI registered it.
   Upstream's `deeplink` package keeps the latest link for the app to ask for instead.
   The app's manifest declares the intent filter.
+- **Camera frames.** `android::camera` hands the frames of a camera to the app, which
+  reads QR codes from them. `GpuiCamera` (Camera2) opens the back camera, or else the
+  first, and streams `YUV_420_888` at the size closest to 1280x720 into an
+  `ImageReader` with continuous autofocus; each frame's planes are copied with their
+  strides, along with the clockwise rotation that turns it upright on the screen as
+  it is now (from `SENSOR_ORIENTATION` and the display's rotation, as the Camera1
+  `setDisplayOrientation` sample computes it) and whether it is mirrored. The app
+  draws them. `GpuiActivity` closes the camera in `onPause` and opens it again in
+  `onResume` while it is wanted, and an error (the camera disconnected, a session
+  that could not be configured) closes it and reaches the app. `request_permission`
+  asks for `CAMERA`. Upstream's `camera` package gives a preview and
+  `take_picture`, not frames.
+- **Back.** When nothing in the app consumed Back (see `key_falls_through_to_activity`),
+  `GpuiActivity.onBackPressed` moves the task to the back rather than finishing the
+  activity: the event loop runs GPUI once per process, and an activity created again
+  in the same process failed to start it (`must construct App on main thread`).
 - **API level.** `request_high_frame_rate` reads the device's API level with
   `AndroidApp::sdk_version()` (the `ro.build.version.sdk` property). Upstream calls
   `android_get_device_api_level`, which libc exports only from API 29 (the NDK's
