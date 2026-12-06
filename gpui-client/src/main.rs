@@ -24,6 +24,7 @@ mod preferences;
 mod profile;
 mod profile_editor;
 mod qr;
+mod recovery;
 mod servers;
 #[cfg(test)]
 mod test_node;

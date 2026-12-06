@@ -167,11 +167,18 @@ plays through a fakesink.
 - `preferences.rs`: the Svelte Preferences page: the device's Node ID and the public key
   with Copy buttons, a summary of the discovery servers with a button to the Servers
   page, the privacy switches (mDNS discovery, DHT discovery, sharing whom one follows and
-  who follows one), the accent color, the audio input and output device, Quit and
-  "Delete all data". The audio devices are listed only once "Choose devices" is pressed,
+  who follows one), the accent color, the audio input and output device, the recovery
+  phrase, Quit and "Delete all data". The audio devices are listed only once "Choose devices" is pressed,
   since listing them opens each one (cpal's `supported_input_configs` opens the PCM).
   Deleting all data asks through the core's own confirmation (`Frontend::confirm`, a
   `Window::prompt`) rather than the Svelte page's extra dialog.
+  The recovery phrase is shown once the node's confirmation is accepted, in a dialog
+  that alone holds the words; while the phrase is not backed up the page says so and
+  the dialog offers to verify it.
+- `recovery.rs`: the recovery phrase parts shared with the welcome page: the numbered
+  word grid and the check that asks for three words at random positions (`rand`),
+  ignoring spaces and case, and marks the phrase as backed up once the node finds them
+  right.
 - `accent.rs`: the Svelte accent presets (`src/lib/accent.ts`), applied to
   gpui-component's theme: primary buttons, focus rings and links. The stored accent is
   applied at startup.
