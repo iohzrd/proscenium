@@ -175,7 +175,7 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 6,100 lines of Rust, tests included, plus
+- **Size of the code.** The client is about 8,300 lines of Rust, tests included, plus
   the 230-line demo peer.
 
 Problems and gaps:
@@ -235,7 +235,14 @@ Problems and gaps:
   a message typed and sent with Enter is delivered, the peer's read receipt, reply and
   later message arrive, a read receipt goes back only while the window is active, and
   typing signals travel both ways, and a picked picture is sent without text. A message to a user with no known device shows as
-  failed after the timeout and can be retried. The timeouts run on the test clock.
+  failed after the timeout and can be retried. The timeouts run on the test clock. Also
+  tested headlessly against real nodes, not yet by hand: threads (opened from a post's
+  age, a quote or a reply's context, replies oldest first, a reply written there reaching
+  the feed, a reply its author deleted leaving thread and feed), the profile's media
+  filter, Copy and follows lists, editing the own profile with an avatar, pasted images
+  and dropped files in the composer, the lightbox and Save as, and the feed's Top button.
+  The clipboard image and the file drop come from the test platform; whether the Linux
+  platform delivers a pasted image or a drop from a file manager is untried.
 - **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the
   first build compiles the whole GPUI stack.
 - **TLS provider.** rustls 0.23.48 deprecates its ring provider because ring has no
@@ -271,3 +278,14 @@ GPUI behaviours worth knowing when writing more of this:
   boxes and message bubbles sit in an `h_flex`.
 - Simulating input on a GNOME desktop with XTest triggers the Remote Desktop consent
   prompt. Use the headless test platform instead.
+- `ListState::splice` keeps the item at the top of the view in place, so items inserted
+  above it are scrolled out of view even when the list sits at its very top. Lists that
+  should show new items at the top have to scroll back with `scroll_to` themselves.
+- An `on_drop` handler runs only while its element's hitbox is hovered when the drop's
+  mouse-up arrives. In a test, a click that leaves the pointer over a text area followed
+  directly by a file drag does not reach the composer around it; a plain pointer move
+  first, as a real pointer makes, does.
+- gpui-component's `Button` does not register its id with the test harness, so the tests
+  click elements made with `div().id(..).test_support()` instead.
+- gpui-component's `Textarea::on_paste` sees the clipboard item before the text is
+  inserted and can take it, which is how pasted images become attachments.
