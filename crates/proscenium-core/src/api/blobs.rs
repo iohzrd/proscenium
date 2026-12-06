@@ -95,19 +95,31 @@ async fn add_named_blob(
 }
 
 /// Read the blob from the local store. Returns `None` unless the store holds all of it.
+///
+/// A store last open on an earlier boot without a clean shutdown, as after every reboot on
+/// Android, which stops the app without one, may have lost writes that were never synced.
+/// It lists its complete blobs as partial until each is loaded, which checks the blob's
+/// files and makes it complete again if they hold all of it. Observing a partial blob
+/// loads it.
 async fn read_local_blob(blob_store: &FsStore, hash: Hash) -> CmdResult<Option<Vec<u8>>> {
     let status = blob_store
         .status(hash)
         .await
         .map_err(|e| AppError::Other(format!("blob store status request failed: {e}")))?;
-    match status {
-        BlobStatus::Complete { size } => {
-            check_blob_size(size)?;
-            let bytes = blob_store.get_bytes(hash).await?;
-            Ok(Some(bytes.into()))
+    let size = match status {
+        BlobStatus::Complete { size } => size,
+        BlobStatus::Partial { .. } => {
+            let bitfield = blob_store.observe(hash).await?;
+            if !bitfield.is_complete() {
+                return Ok(None);
+            }
+            bitfield.size()
         }
-        BlobStatus::Partial { .. } | BlobStatus::NotFound => Ok(None),
-    }
+        BlobStatus::NotFound => return Ok(None),
+    };
+    check_blob_size(size)?;
+    let bytes = blob_store.get_bytes(hash).await?;
+    Ok(Some(bytes.into()))
 }
 
 /// Connect to the node named in `ticket` and request the size of the blob. The caller
@@ -385,6 +397,65 @@ mod tests {
 
         fetcher.close().await;
         router.shutdown().await.unwrap();
+        store.shutdown().await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A store left with a record of its last run that it cannot read counts as having
+    /// been open when the machine went down (iroh-blobs' `run::record`), as one left on
+    /// an earlier boot does, and lists its complete blobs as partial until they are
+    /// loaded. A blob its files hold whole is read all the same; one whose data lost a
+    /// write is not.
+    #[tokio::test]
+    async fn blobs_are_read_after_the_store_was_left_open_when_the_machine_went_down() {
+        let dir = std::env::temp_dir().join(format!(
+            "proscenium-recovery-test-{}",
+            crate::util::generate_id()
+        ));
+        // Above the 16 KiB that iroh-blobs keeps in its database rather than in files.
+        let whole: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let damaged: Vec<u8> = (0..100_000u32).map(|i| (i % 241) as u8).collect();
+        let store = FsStore::load(&dir).await.unwrap();
+        let whole_hash = store.add_bytes(whole.clone()).await.unwrap().hash;
+        let damaged_hash = store.add_bytes(damaged).await.unwrap().hash;
+        store.shutdown().await.unwrap();
+
+        // The record of the open run, where iroh-blobs keeps it until a clean shutdown.
+        let db = redb::Database::create(dir.join("blobs.db")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(redb::TableDefinition::<&str, &[u8]>::new("meta-0"))
+            .unwrap()
+            .insert("run", b"unreadable".as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+        let data_file = dir
+            .join("data")
+            .join(format!("{}.data", damaged_hash.to_hex()));
+        let mut lost_write = std::fs::read(&data_file).unwrap();
+        lost_write[50 * 1024..51 * 1024].fill(0);
+        std::fs::write(&data_file, lost_write).unwrap();
+
+        let store = FsStore::load(&dir).await.unwrap();
+        assert!(matches!(
+            store.status(whole_hash).await.unwrap(),
+            BlobStatus::Partial { .. }
+        ));
+        assert_eq!(
+            read_local_blob(&store, whole_hash).await.unwrap().unwrap(),
+            whole
+        );
+        assert!(matches!(
+            store.status(whole_hash).await.unwrap(),
+            BlobStatus::Complete { size: 100_000 }
+        ));
+        assert!(
+            read_local_blob(&store, damaged_hash)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
         store.shutdown().await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }

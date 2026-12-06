@@ -36,6 +36,10 @@ tokio-util = "0.7"
 urlencoding = "2"
 zeroize = "1"
 
+[dev-dependencies]
+# The major version of iroh-blobs' store database, which a test edits.
+redb = "4.6"
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22.4"
 ndk-context = "0.1"
