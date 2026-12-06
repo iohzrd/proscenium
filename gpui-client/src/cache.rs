@@ -1,10 +1,18 @@
 use crate::node::Node;
 use crate::util::probe_image;
 use crate::util::{AUTO_FETCH_MAX_BYTES, is_image};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::video::{PlayerEvent, VideoPlayer};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use gpui_kit::{AppContext, Entity, Subscription};
 use gpui_kit::{Context, Image, SharedString, Size, Task};
 use proscenium_core::api;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use proscenium_types::MediaAttachment;
 use proscenium_types::{Post, PostCounts, Profile, short_id};
 use std::collections::{HashMap, HashSet};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,6 +61,15 @@ pub struct Cache {
     mention_users: Vec<String>,
     /// Quoted, reposted and replied-to posts by id.
     posts: HashMap<String, Stored>,
+    /// Video players by blob ticket.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    videos: HashMap<String, (Entity<VideoPlayer>, Subscription)>,
+    /// The directory the played videos are written to, removed when the app quits.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    video_dir: Option<(tempfile::TempDir, Subscription)>,
+    /// Videos written so far, which numbers their files.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    video_files: u64,
 }
 
 /// A post looked up in storage.
@@ -73,6 +90,12 @@ impl Cache {
             engagement_reload: None,
             mention_users: Vec::new(),
             posts: HashMap::new(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            videos: HashMap::new(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            video_dir: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            video_files: 0,
         }
     }
 
@@ -101,6 +124,69 @@ impl Cache {
 
     pub fn media(&self, ticket: &str) -> Option<&Media> {
         self.media.get(ticket)
+    }
+
+    /// The player of the video `ticket`, once the user started it.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn video(&self, ticket: &str) -> Option<&Entity<VideoPlayer>> {
+        self.videos.get(ticket).map(|(player, _)| player)
+    }
+
+    /// Fetch and play the video `attachment`. Only one video plays at a time.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn play_video(&mut self, attachment: MediaAttachment, cx: &mut Context<Self>) {
+        let path = self.video_path(cx);
+        let ticket = attachment.ticket.clone();
+        let player = cx.new(|cx| VideoPlayer::new(attachment, path, cx));
+        let events = cx.subscribe(&player, |cache, player, event, cx| match event {
+            PlayerEvent::Playing => {
+                for (other, _) in cache.videos.values() {
+                    if *other != player {
+                        other.update(cx, |other, cx| other.pause(cx));
+                    }
+                }
+            }
+            PlayerEvent::Closed => {
+                cache.videos.retain(|_, (open, _)| *open != player);
+                if let Some(path) = player.read(cx).path()
+                    && let Err(e) = std::fs::remove_file(path)
+                {
+                    log::debug!("removing {}: {e}", path.display());
+                }
+                cx.notify();
+            }
+        });
+        self.videos.insert(ticket, (player, events));
+        cx.notify();
+    }
+
+    /// Pause every playing video, as when the page they are on is left.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn pause_videos(&mut self, cx: &mut Context<Self>) {
+        for (player, _) in self.videos.values() {
+            player.update(cx, |player, cx| player.pause(cx));
+        }
+    }
+
+    /// A new file for a video, in a temporary directory created on first use. The name is
+    /// not taken from the attachment, which comes from other users.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn video_path(&mut self, cx: &mut Context<Self>) -> Result<PathBuf, String> {
+        if self.video_dir.is_none() {
+            let dir = tempfile::Builder::new()
+                .prefix("proscenium-videos-")
+                .tempdir()
+                .map_err(|e| format!("Cannot create a directory for videos: {e}"))?;
+            let on_quit = cx.on_app_quit(|cache, _| {
+                cache.videos.clear();
+                cache.video_dir = None;
+                async {}
+            });
+            self.video_dir = Some((dir, on_quit));
+        }
+        let (dir, _) = self.video_dir.as_ref().expect("created above");
+        self.video_files += 1;
+        Ok(dir.path().join(format!("video-{}", self.video_files)))
     }
 
     /// A quoted, reposted or replied-to post, once loaded from storage.

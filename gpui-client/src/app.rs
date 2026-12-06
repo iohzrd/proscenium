@@ -289,6 +289,11 @@ impl AppView {
     }
 
     #[cfg(test)]
+    pub fn cache(&self) -> &Entity<Cache> {
+        &self.cache
+    }
+
+    #[cfg(test)]
     pub fn feed(&self) -> &Entity<FeedView> {
         &self.feed
     }
@@ -317,6 +322,8 @@ impl AppView {
     }
 
     fn page_changed(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.cache.update(cx, |cache, cx| cache.pause_videos(cx));
         let shown = matches!(self.page, Page::Messages);
         self.messages
             .update(cx, |messages, cx| messages.set_shown(shown, cx));

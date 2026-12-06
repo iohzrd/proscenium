@@ -26,6 +26,9 @@ proscenium-types = { path = "../crates/proscenium-types" }
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["fs", "rt-multi-thread", "sync"] }
 
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+gpui-video-player = { path = "vendor/gpui-video-player" }
+
 [dev-dependencies]
 gpui-kit = { version = "0.12", features = ["test-support"] }
 png = "0.18"

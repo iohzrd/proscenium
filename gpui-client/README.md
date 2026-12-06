@@ -3,8 +3,8 @@
 A desktop test client for the Proscenium node, built on [GPUI](https://www.gpui.rs) through
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
 to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
-home feed, the post composer, direct messages, profiles (with editing one's own) and post
-threads, and nothing else.
+home feed, the post composer, direct messages, profiles (with editing one's own), post
+threads and video attachments, and nothing else.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
 GPUI dependency tree does not reach the Tauri app.
@@ -15,6 +15,10 @@ GPUI dependency tree does not reach the Tauri app.
 cd gpui-client
 cargo run
 ```
+
+Videos play through GStreamer, so the GStreamer 1.x libraries (with gst-plugins-base,
+-good for VP8/WebM and -bad or -libav for other formats) must be installed to build and
+run on desktop.
 
 The node's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.gpui` under
 the platform data directory, so the client never shares an identity with the Tauri app.
@@ -145,8 +149,19 @@ other over loopback, with each endpoint told the other's address, so no network 
   extension) for `api::add_blob_from_file`. The headless tests answer the prompt with
   `simulate_path_prompt_response`, write to the test clipboard and dispatch
   `FileDropEvent`s.
+- `video.rs` (desktop only): Play on a video attachment fetches its blob into a file in
+  a temporary directory (named by a counter, never by data from the post) and opens it
+  with the vendored `gpui-video-player` on a background thread, since opening blocks
+  until GStreamer knows the video's size. The video plays in place, fitted to 480 by 360
+  like pictures, with Pause/Play (a click on the picture works too), the position and
+  Close below it; after the end, Play starts it again. Starting a video pauses the one
+  playing, and changing page pauses all of them. A timer redraws the controls when the
+  play state or the whole seconds change; the element itself requests animation frames
+  while the video plays. On Android and iOS the module is compiled out and the attachment
+  says videos play on desktop only.
 - `cache.rs`: profiles, images with their sizes, quoted posts, post counts and bookmark
-  state, and the users offered for mentions, shared by all views; the post actions run here so every card of a post updates.
+  state, the users offered for mentions, and the video players by blob ticket, shared by
+  all views; the post actions run here so every card of a post updates.
 
 ## Findings
 
@@ -175,12 +190,13 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 8,300 lines of Rust, tests included, plus
-  the 230-line demo peer.
+- **Size of the code.** The client is about 8,900 lines of Rust, tests included, plus
+  the 230-line demo peer and the 1,400-line vendored video player.
 
 Problems and gaps:
 
-- **Android.** Neither GPUI nor gpui-kit ships an Android platform. The third-party
+- **Android.** Android is a required platform for Proscenium in the long run, so this is
+  the gap that weighs most. Neither GPUI nor gpui-kit ships an Android platform. The third-party
   [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile) implements one for Android
   and iOS: wgpu (Vulkan or GL), cosmic-text, IME through an `InputConnection`, a file
   picker and a video player. It pins `gpui-pre` 0.3.12, the GPUI of gpui-kit 0.10, two
@@ -216,11 +232,26 @@ Problems and gaps:
     fire; hence the Send button.
   - Every gpui-kit upgrade would also have to wait for gpui-mobile to follow, or need a
     fork.
+  - With gpui-kit 0.12 the client type-checks and passes clippy for
+    `x86_64-linux-android` except for the one line that starts the application:
+    `gpui_kit::application()` exists on desktop only, and mobile apps pass their platform
+    to `Application::with_platform`. The video player is not built for Android (its
+    dependency is under `cfg(not(any(target_os = "android", target_os = "ios")))`), so
+    GStreamer stays out of the Android dependency tree.
 - **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
-  0.3.9. With the pin moved to 0.3.15, it fails only on a manual `IntoElement` impl that
-  newer GPUI covers with a blanket impl. Deleting those 7 lines makes it build, but it is
-  not vendored here. On desktop it needs GStreamer at run time. On mobile, gpui-mobile's
-  player overlays a native view. The stage and call UIs would still need work of their own.
+  0.3.9, so it is vendored in `vendor/gpui-video-player`, moved to 0.3.15 (its README
+  lists the changes). GStreamer decodes into NV12 in an appsink on a worker thread; on
+  Linux and Windows each frame is converted to BGRA on the CPU (`yuv`) and painted as a
+  new `RenderImage`, the previous one evicted from the sprite atlas. Only macOS hands
+  frames to the GPU without the atlas (`CVPixelBuffer` and `paint_surface`). That is
+  fine for attachments but not for a stage or a call. The headless test plays real VP8
+  clips encoded with GStreamer's test source, whose frames go through the conversion
+  and painting in the test window; playback on a real desktop, audio, and seeking are untried. Still missing: a seek
+  bar, volume, fullscreen, and pausing a video that scrolls out of view, which keeps
+  playing (and sounding) until paused, closed or the page changes. Every video plays
+  from a complete copy of its blob on disk; nothing streams. On mobile, gpui-mobile's
+  player overlays a native view. The stage and call UIs would still need work of their
+  own.
 - **Fonts.** The default UI font on Linux had no bold face on the test machine, and text in
   scripts without an installed font (CJK here) renders as boxes; the webview falls back
   more gracefully. On Android the system fonts cover both.
@@ -240,7 +271,8 @@ Problems and gaps:
   age, a quote or a reply's context, replies oldest first, a reply written there reaching
   the feed, a reply its author deleted leaving thread and feed), the profile's media
   filter, Copy and follows lists, editing the own profile with an avatar, pasted images
-  and dropped files in the composer, the lightbox and Save as, and the feed's Top button.
+  and dropped files in the composer, the lightbox and Save as, playing, pausing and
+  closing videos, and the feed's Top button.
   The clipboard image and the file drop come from the test platform; whether the Linux
   platform delivers a pasted image or a drop from a file manager is untried.
 - **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the
@@ -250,7 +282,7 @@ Problems and gaps:
   `proscenium-core` now installs iroh's provider (`iroh::tls::default_provider`) for
   reqwest as well, so the whole node uses one provider. Post-quantum key exchange would mean
   iroh's `tls-aws-lc-rs` feature, which brings aws-lc-sys's C build into the desktop and
-  Android builds.
+  Android builds; the client stays on ring.
 
 GPUI behaviours worth knowing when writing more of this:
 

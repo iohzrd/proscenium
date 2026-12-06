@@ -447,6 +447,11 @@ pub fn attachment_view(
 ) -> AnyElement {
     let theme = cx.theme();
     let image = is_image(&attachment.mime_type);
+    let (player, play_link, video_status) = if attachment.mime_type.starts_with("video/") {
+        video_parts(attachment, cache, cx)
+    } else {
+        (None, None, None)
+    };
     let status = if image {
         match cache.read(cx).media(&attachment.ticket) {
             Some(Media::Ready(image, natural)) => {
@@ -479,12 +484,8 @@ pub fn attachment_view(
             None if attachment.size <= AUTO_FETCH_MAX_BYTES => Some("Loading image...".into()),
             None => None,
         }
-    } else if attachment.mime_type.starts_with("video/") {
-        Some(SharedString::from(
-            "Video: this test client has no video player",
-        ))
     } else {
-        None
+        video_status
     };
 
     let loadable = image
@@ -518,6 +519,7 @@ pub fn attachment_view(
         .border_1()
         .border_color(theme.border)
         .bg(theme.muted)
+        .children(player)
         .child(
             h_flex()
                 .gap_2()
@@ -537,6 +539,7 @@ pub fn attachment_view(
                         .child(format_size(attachment.size)),
                 )
                 .children(load_button)
+                .children(play_link)
                 .child({
                     let attachment = attachment.clone();
                     div()
@@ -557,6 +560,43 @@ pub fn attachment_view(
                 .child(status)
         }))
         .into_any_element()
+}
+
+/// The player of a video attachment once started, the Play link before that, and a status
+/// line.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn video_parts(
+    attachment: &MediaAttachment,
+    cache: &Entity<Cache>,
+    cx: &App,
+) -> (Option<AnyElement>, Option<AnyElement>, Option<SharedString>) {
+    if let Some(player) = cache.read(cx).video(&attachment.ticket) {
+        return (Some(player.clone().into_any_element()), None, None);
+    }
+    let (attachment, cache) = (attachment.clone(), cache.clone());
+    let link = div()
+        .id(SharedString::from(format!("play-{}", attachment.hash)))
+        .test_support()
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(cx.theme().link)
+        .cursor_pointer()
+        .child("Play")
+        .on_click(move |_, _, cx| {
+            let attachment = attachment.clone();
+            cache.update(cx, |cache, cx| cache.play_video(attachment, cx));
+        });
+    (None, Some(link.into_any_element()), None)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn video_parts(
+    _attachment: &MediaAttachment,
+    _cache: &Entity<Cache>,
+    _cx: &App,
+) -> (Option<AnyElement>, Option<AnyElement>, Option<SharedString>) {
+    let status = "Video: this client plays videos on desktop only";
+    (None, None, Some(status.into()))
 }
 
 #[cfg(test)]
