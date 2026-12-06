@@ -691,17 +691,32 @@ pub mod tests {
                 == 1
         });
 
-        // A quote without text is a repost.
+        // A quote shows the quoted post below its text.
         click(window, &quote, cx);
         cx.run_until_parked();
         assert!(matches!(composer(cx), Some(ComposeTarget::Quote { .. })));
+        act(cx, &|window, cx| window.input("Look at this", cx));
         act(cx, &|window, cx| window.press("enter", cx));
         wait_until(cx, |_| mine(&node).len() == 2);
-        let repost = mine(&node)
+        let quoting = mine(&node)
             .into_iter()
             .find(|p| p.quote_of.is_some())
             .expect("the quote");
-        assert!(repost.content.is_empty());
-        wait_until(cx, |cx| shows(window, &format!("author-{}", repost.id), cx));
+        assert_eq!(quoting.content, "Look at this");
+        wait_until(cx, |cx| {
+            shows(window, &format!("quoted-{}", quoting.id), cx)
+        });
+
+        // A quote without text is a repost, which shows the post reposted.
+        click(window, &quote, cx);
+        cx.run_until_parked();
+        act(cx, &|window, cx| window.press("enter", cx));
+        wait_until(cx, |_| mine(&node).len() == 3);
+        let repost = mine(&node)
+            .into_iter()
+            .find(|p| p.quote_of.is_some() && p.content.is_empty())
+            .expect("the repost");
+        wait_until(cx, |cx| shows(window, &format!("text-{}", repost.id), cx));
+        assert!(!shows(window, &format!("quoted-{}", repost.id), cx));
     }
 }

@@ -1,8 +1,9 @@
 use crate::node::Node;
 use crate::util::probe_image;
+use crate::util::{AUTO_FETCH_MAX_BYTES, is_image};
 use gpui_kit::{Context, Image, SharedString, Size, Task};
 use proscenium_core::api;
-use proscenium_types::{PostCounts, Profile, short_id};
+use proscenium_types::{Post, PostCounts, Profile, short_id};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,6 +51,8 @@ pub struct Cache {
     engagement_reload: Option<Task<()>>,
     /// Pubkeys offered for mentions in every composer: follows and followers.
     mention_users: Vec<String>,
+    /// Quoted and reposted posts by id, `None` while loading or when not stored.
+    posts: HashMap<String, Option<Post>>,
 }
 
 impl Cache {
@@ -62,6 +65,7 @@ impl Cache {
             acting: HashSet::new(),
             engagement_reload: None,
             mention_users: Vec::new(),
+            posts: HashMap::new(),
         }
     }
 
@@ -90,6 +94,60 @@ impl Cache {
 
     pub fn media(&self, ticket: &str) -> Option<&Media> {
         self.media.get(ticket)
+    }
+
+    /// A quoted or reposted post, once loaded from storage.
+    pub fn post(&self, id: &str) -> Option<&Post> {
+        self.posts.get(id)?.as_ref()
+    }
+
+    /// Load the stored posts `ids` that were not requested before, with their authors'
+    /// profiles, their automatically fetched images and their counts.
+    pub fn load_posts(&mut self, ids: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
+        let missing: Vec<String> = ids
+            .into_iter()
+            .filter(|id| !self.posts.contains_key(id))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        for id in &missing {
+            self.posts.insert(id.clone(), None);
+        }
+        let lookup = Node::global(cx).call(move |state| async move {
+            let mut found = Vec::new();
+            for id in missing {
+                if let Some(post) = api::get_post(&state, id).await? {
+                    found.push(post);
+                }
+            }
+            Ok(found)
+        });
+        cx.spawn(async move |this, cx| match lookup.await {
+            Ok(found) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.load_profiles(found.iter().map(|p| p.author.clone()), cx);
+                    this.load_engagement(found.iter().map(|p| p.id.clone()), cx);
+                    for attachment in found.iter().flat_map(|p| &p.media) {
+                        if is_image(&attachment.mime_type)
+                            && attachment.size <= AUTO_FETCH_MAX_BYTES
+                        {
+                            this.load_image(
+                                attachment.ticket.clone(),
+                                Some(AUTO_FETCH_MAX_BYTES),
+                                cx,
+                            );
+                        }
+                    }
+                    for post in found {
+                        this.posts.insert(post.id.clone(), Some(post));
+                    }
+                    cx.notify();
+                });
+            }
+            Err(e) => log::warn!("loading quoted posts: {e}"),
+        })
+        .detach();
     }
 
     pub fn mention_users(&self) -> &[String] {

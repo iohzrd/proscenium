@@ -1,7 +1,7 @@
 use crate::app::open_profile;
 use crate::cache::{Cache, Media, PostAction};
 use crate::util::{
-    AUTO_FETCH_MAX_BYTES, body_markdown, fit, format_size, is_image, mention_link_pubkey,
+    AUTO_FETCH_MAX_BYTES, body_markdown, fit, format_size, is_image, mention_link_pubkey, preview,
     relative_time,
 };
 use gpui_kit::component::avatar::Avatar;
@@ -14,6 +14,9 @@ use gpui_kit::{
     Window, div, img, prelude::*, px, size,
 };
 use proscenium_types::{MediaAttachment, Post, short_id};
+
+/// Characters of a quoted post shown under the quote, as in the Svelte embed.
+const QUOTE_PREVIEW_CHARS: usize = 200;
 
 pub fn avatar(cache: &Cache, pubkey: &str) -> Avatar {
     let avatar = Avatar::new().name(cache.display_name(pubkey));
@@ -67,17 +70,29 @@ pub struct CardActions {
     pub quote: ClickHandler,
 }
 
+/// Whether `post` only reposts another post: it quotes one and adds nothing.
+pub fn is_repost(post: &Post) -> bool {
+    post.quote_of.is_some() && post.content.is_empty() && post.media.is_empty()
+}
+
+/// A post in a list. A repost shows the post it reposts once that is loaded, and a quote
+/// shows the quoted post below its own text. Element ids name `post`, the list entry.
 pub fn post_card(post: &Post, cache: &Entity<Cache>, actions: CardActions, cx: &App) -> Div {
     let theme = cx.theme();
     let data = cache.read(cx);
-    let repost = post.quote_of.is_some() && post.content.is_empty() && post.media.is_empty();
+    let repost = is_repost(post);
+    let quoted = post.quote_of.as_deref().and_then(|id| data.post(id));
+    let shown = match quoted {
+        Some(quoted) if repost => quoted,
+        _ => post,
+    };
 
     let header = h_flex()
         .gap_2()
         .items_center()
         .child(author(
             SharedString::from(format!("author-{}", post.id)),
-            &post.author,
+            &shown.author,
             data,
         ))
         .child(
@@ -88,8 +103,8 @@ pub fn post_card(post: &Post, cache: &Entity<Cache>, actions: CardActions, cx: &
                 .text_color(theme.muted_foreground)
                 .child(format!(
                     "{} - {}",
-                    short_id(&post.author),
-                    relative_time(post.timestamp)
+                    short_id(&shown.author),
+                    relative_time(shown.timestamp)
                 )),
         );
 
@@ -99,9 +114,26 @@ pub fn post_card(post: &Post, cache: &Entity<Cache>, actions: CardActions, cx: &
         .px_4()
         .py_3()
         .border_b_1()
-        .border_color(theme.border)
-        .child(header);
-    if let Some(author) = &post.reply_to_author {
+        .border_color(theme.border);
+    if repost {
+        let line = if quoted.is_some() {
+            format!("{} reposted", data.display_name(&post.author))
+        } else {
+            let original = post
+                .quote_of_author
+                .as_deref()
+                .map_or_else(|| SharedString::from("a post"), |a| data.display_name(a));
+            format!("Reposted {original}")
+        };
+        card = card.child(
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(line),
+        );
+    }
+    card = card.child(header);
+    if let Some(author) = &shown.reply_to_author {
         card = card.child(
             div()
                 .text_sm()
@@ -109,41 +141,79 @@ pub fn post_card(post: &Post, cache: &Entity<Cache>, actions: CardActions, cx: &
                 .child(format!("Replying to {}", data.display_name(author))),
         );
     }
-    if repost {
-        let original = post
-            .quote_of_author
-            .as_deref()
-            .map_or_else(|| SharedString::from("a post"), |a| data.display_name(a));
+    if !shown.content.is_empty() {
         card = card.child(
             div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(format!("Reposted {original}")),
+                .id(SharedString::from(format!("text-{}", post.id)))
+                .test_support()
+                .child(body(
+                    SharedString::from(format!("post-{}", post.id)),
+                    &shown.content,
+                    data,
+                )),
         );
     }
-    if !post.content.is_empty() {
-        card = card.child(body(
-            SharedString::from(format!("post-{}", post.id)),
-            &post.content,
-            data,
-        ));
-    }
-    if !post.media.is_empty() {
+    if !shown.media.is_empty() {
         card = card.child(
             h_flex().flex_wrap().gap_2().children(
-                post.media
+                shown
+                    .media
                     .iter()
                     .map(|attachment| attachment_view(attachment, cache, cx)),
             ),
         );
     }
-    card.children(post_actions(post, cache, actions, cx))
+    if let Some(quoted) = quoted.filter(|_| !repost) {
+        card = card.child(quoted_post(&post.id, quoted, data, cx));
+    }
+    card.children(post_actions(&post.id, shown, cache, actions, cx))
+}
+
+/// The post quoted by the list entry `card`: its author and the start of its text.
+fn quoted_post(card: &str, post: &Post, cache: &Cache, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    v_flex()
+        .id(SharedString::from(format!("quoted-{card}")))
+        .test_support()
+        .gap_1()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(avatar(cache, &post.author).xsmall())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(cache.display_name(&post.author)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(relative_time(post.timestamp)),
+                ),
+        )
+        .child(div().text_sm().map(|text| {
+            if post.content.is_empty() {
+                text.text_color(theme.muted_foreground).child("[no text]")
+            } else {
+                text.child(preview(&post.content, QUOTE_PREVIEW_CHARS))
+            }
+        }))
 }
 
 /// Like, Reply with the reply count, Repost, Quote and Bookmark, once the post's counts are
 /// loaded. Like, Repost and Bookmark do the opposite of the current state (Like or
 /// Unlike); Reply and Quote run `composing`.
 fn post_actions(
+    card: &str,
     post: &Post,
     cache: &Entity<Cache>,
     composing: CardActions,
@@ -161,7 +231,7 @@ fn post_actions(
         };
         let (cache, id, author) = (cache.clone(), post.id.clone(), post.author.clone());
         div()
-            .id(SharedString::from(format!("{name}-{}", post.id)))
+            .id(SharedString::from(format!("{name}-{card}")))
             .test_support()
             .cursor_pointer()
             .when(active, |this| this.text_color(theme.primary))
@@ -188,7 +258,7 @@ fn post_actions(
         ))
         .child(
             div()
-                .id(SharedString::from(format!("reply-{}", post.id)))
+                .id(SharedString::from(format!("reply-{card}")))
                 .test_support()
                 .cursor_pointer()
                 .hover(|this| this.text_color(theme.foreground))
@@ -211,7 +281,7 @@ fn post_actions(
         ))
         .child(
             div()
-                .id(SharedString::from(format!("quote-{}", post.id)))
+                .id(SharedString::from(format!("quote-{card}")))
                 .test_support()
                 .cursor_pointer()
                 .hover(|this| this.text_color(theme.foreground))

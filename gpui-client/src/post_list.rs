@@ -1,6 +1,6 @@
 use crate::cache::Cache;
 use crate::composer::{ComposeTarget, Composer, ComposerEvent};
-use crate::post::{CardActions, ClickHandler, post_card};
+use crate::post::{CardActions, ClickHandler, is_repost, post_card};
 use crate::util::{AUTO_FETCH_MAX_BYTES, is_image, mentions};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::v_flex;
@@ -173,10 +173,7 @@ impl PostList {
         let mut dropped = false;
         for ix in (0..self.posts.len()).rev() {
             let post = &self.posts[ix];
-            if post.author == author
-                && post.quote_of.as_deref() == Some(target)
-                && post.content.is_empty()
-                && post.media.is_empty()
+            if post.author == author && post.quote_of.as_deref() == Some(target) && is_repost(post)
             {
                 self.posts.remove(ix);
                 self.list.splice(ix..ix + 1, 0);
@@ -236,9 +233,7 @@ impl PostList {
 /// reposted.
 fn card_actions<V: PostListOwner>(post: &Post, cx: &mut Context<V>) -> CardActions {
     let (id, author) = match (&post.quote_of, &post.quote_of_author) {
-        (Some(id), Some(author)) if post.content.is_empty() && post.media.is_empty() => {
-            (id.clone(), author.clone())
-        }
+        (Some(id), Some(author)) if is_repost(post) => (id.clone(), author.clone()),
         _ => (post.id.clone(), post.author.clone()),
     };
     let open = |target: ComposeTarget, cx: &mut Context<V>| {
@@ -270,6 +265,7 @@ pub fn load_related(posts: &[Post], cache: &Entity<Cache>, cx: &mut App) {
     let mut pubkeys = Vec::new();
     let mut images = Vec::new();
     let ids: Vec<String> = posts.iter().map(|p| p.id.clone()).collect();
+    let quoted: Vec<String> = posts.iter().filter_map(|p| p.quote_of.clone()).collect();
     for post in posts {
         pubkeys.push(post.author.clone());
         pubkeys.extend(post.reply_to_author.clone());
@@ -285,6 +281,7 @@ pub fn load_related(posts: &[Post], cache: &Entity<Cache>, cx: &mut App) {
     cache.update(cx, |cache, cx| {
         cache.load_profiles(pubkeys, cx);
         cache.load_engagement(ids, cx);
+        cache.load_posts(quoted, cx);
         for ticket in images {
             cache.load_image(ticket, Some(AUTO_FETCH_MAX_BYTES), cx);
         }

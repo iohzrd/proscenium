@@ -113,6 +113,14 @@ pub fn day_label(date: Date, today: Date) -> String {
     }
 }
 
+/// The first `max_chars` characters of `text`, with `...` when it is longer.
+pub fn preview(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 pub fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     let mut value = bytes as f64;
@@ -367,5 +375,12 @@ mod tests {
         assert_eq!(day_label(day, jiff::civil::date(2024, 3, 7)), "Yesterday");
         assert_eq!(day_label(day, jiff::civil::date(2024, 12, 31)), "Mar 6");
         assert_eq!(day_label(day, jiff::civil::date(2025, 1, 1)), "Mar 6, 2024");
+    }
+
+    #[test]
+    fn previews_cut_on_characters() {
+        assert_eq!(preview("short", 10), "short");
+        assert_eq!(preview("caf\u{e9} au lait", 4), "caf\u{e9}...");
+        assert_eq!(preview("", 3), "");
     }
 }
