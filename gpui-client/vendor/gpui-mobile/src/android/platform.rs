@@ -41,7 +41,8 @@ use gpui::{
     ForegroundExecutor, GestureTuning, KeybindingKeystroke, Keymap, Keystroke, Menu, MenuItem,
     OperatingSystem, PathPromptOptions, Platform, PlatformDisplay, PlatformGestures, PlatformInfo,
     PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem,
-    PlatformWindow, ScrollPhysics, Task, ThermalState, WindowAppearance, WindowParams,
+    PlatformWindow, ScrollPhysics, SystemNotification, Task, ThermalState, WindowAppearance,
+    WindowParams,
 };
 use gpui_wgpu::CosmicTextSystem;
 use parking_lot::Mutex;
@@ -1134,6 +1135,21 @@ impl Platform for AndroidPlatform {
         Task::ready(Ok(()))
     }
 
+    fn show_system_notification(&self, notification: SystemNotification) {
+        if let Err(e) =
+            super::notifications::show(&notification.tag, &notification.title, &notification.body)
+        {
+            log::warn!("showing a notification failed: {e}");
+        }
+    }
+
+    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
+        if let Err(e) = super::notifications::cancel(tag) {
+            log::warn!("dismissing a notification failed: {e}");
+        }
+        Task::ready(())
+    }
+
     fn prompt_for_paths(
         &self,
         options: PathPromptOptions,
@@ -1429,6 +1445,12 @@ impl Platform for SharedPlatform {
     }
     fn register_url_scheme(&self, url: &str) -> Task<Result<()>> {
         <AndroidPlatform as Platform>::register_url_scheme(&self.0, url)
+    }
+    fn show_system_notification(&self, notification: SystemNotification) {
+        <AndroidPlatform as Platform>::show_system_notification(&self.0, notification)
+    }
+    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
+        <AndroidPlatform as Platform>::dismiss_system_notification(&self.0, tag)
     }
     fn prompt_for_paths(
         &self,

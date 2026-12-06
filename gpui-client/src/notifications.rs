@@ -1,0 +1,274 @@
+//! System notifications, as the Svelte layout sends them (`src/routes/+layout.svelte`): a
+//! direct message that the node allows a notification for, unless its conversation is on
+//! screen in the active window, and a mention, unless the Activity page is. They go
+//! through GPUI's `show_system_notification`, which the desktop platforms implement and
+//! the vendored gpui-mobile implements on Android.
+//!
+//! The tag of a message's notification names its conversation, so a newer message from
+//! the same peer replaces it where the platform supports that (Android).
+
+use crate::node::Node;
+use gpui_kit::{App, SystemNotification};
+use proscenium_core::api;
+use proscenium_types::{Post, StoredMessage, short_id, truncate_chars};
+
+/// Most characters of a message or post that a notification shows.
+const BODY_CHARS: usize = 100;
+
+/// Give the platform the app's identity, which notifications need, and on Android ask
+/// for the permission to post them, as the Svelte layout does when it mounts.
+pub fn init(cx: &mut App) {
+    cx.set_app_identity(crate::APP_ID, crate::APP_NAME);
+    #[cfg(target_os = "android")]
+    {
+        use gpui_kit::AppContext as _;
+        cx.background_spawn(async {
+            match gpui_mobile::android::notifications::request_permission().await {
+                Ok(status) => log::info!("notification permission: {status:?}"),
+                Err(e) => log::warn!("asking for the notification permission: {e}"),
+            }
+        })
+        .detach();
+    }
+}
+
+/// Notify of `message` from `from`. The text of a stranger's message is not shown
+/// outside the app.
+pub fn message(from: String, message: &StoredMessage, stranger: bool, cx: &mut App) {
+    let body = if stranger {
+        "New message request".to_string()
+    } else {
+        excerpt(&message.content, "Sent a message")
+    };
+    let tag = format!("message-{from}");
+    show(from, |name| name, tag, body, cx);
+}
+
+/// Notify of `post`, which mentions the user.
+pub fn mention(post: &Post, cx: &mut App) {
+    let body = excerpt(&post.content, "Mentioned you in a post");
+    let tag = format!("mention-{}", post.id);
+    show(
+        post.author.clone(),
+        |name| format!("{name} mentioned you"),
+        tag,
+        body,
+        cx,
+    );
+}
+
+/// The first `BODY_CHARS` characters of `text`, or `fallback` when it is empty.
+fn excerpt(text: &str, fallback: &str) -> String {
+    match truncate_chars(text, BODY_CHARS) {
+        "" => fallback.to_string(),
+        text => text.to_string(),
+    }
+}
+
+/// Show a notification titled after the display name of `pubkey`, once it is read.
+fn show(
+    pubkey: String,
+    title: impl FnOnce(String) -> String + 'static,
+    tag: String,
+    body: String,
+    cx: &mut App,
+) {
+    let node = Node::global(cx);
+    let own = node.pubkey().to_string();
+    let short = short_id(&pubkey).to_string();
+    // As the Svelte `getDisplayName`: "You", the stored profile's name, or the short id.
+    let name = node.call(move |state| async move {
+        if pubkey == own {
+            return Ok("You".to_string());
+        }
+        Ok(
+            match api::get_remote_profile(&state, pubkey.clone()).await {
+                Ok(Some(profile)) if !profile.display_name.is_empty() => profile.display_name,
+                _ => short_id(&pubkey).to_string(),
+            },
+        )
+    });
+    cx.spawn(async move |cx| {
+        let name = name.await.unwrap_or(short);
+        cx.update(|cx| {
+            cx.show_system_notification(SystemNotification {
+                tag: tag.into(),
+                title: title(name).into(),
+                body: body.into(),
+                actions: Vec::new(),
+            })
+        });
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::open_conversation;
+    use crate::app::tests::{click, open, shows};
+    use crate::test_node::{TestNode, wait_until};
+    use gpui_kit::{AnyWindowHandle, AppContext, TestAppContext, VisualTestContext};
+    use proscenium_core::host::AppEvent;
+
+    /// The notifications shown so far, as (tag, title, body).
+    fn shown(cx: &TestAppContext) -> Vec<(String, String, String)> {
+        cx.shown_system_notifications()
+            .into_iter()
+            .map(|n| (n.tag.to_string(), n.title.to_string(), n.body.to_string()))
+            .collect()
+    }
+
+    /// The app's active window, with the identity notifications need.
+    fn active_app(cx: &mut TestAppContext, node: &mut TestNode) -> AnyWindowHandle {
+        let (window, _) = open(cx, node.take_events());
+        cx.update(init);
+        // The test platform leaves a new window inactive until something activates it.
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .expect("app window");
+        window
+    }
+
+    /// Whether `node` stores the message `content` from `peer` as read.
+    fn read(node: &TestNode, peer: &str, content: &str) -> bool {
+        let peer = peer.to_string();
+        let messages = node.run(move |state| async move {
+            api::get_dm_messages(&state, peer, None, None, None).await
+        });
+        messages.iter().any(|m| m.content == content && m.read)
+    }
+
+    fn message(from: &str, content: &str) -> StoredMessage {
+        StoredMessage {
+            id: format!("id-{content}"),
+            conversation_id: "conversation".into(),
+            from_pubkey: from.into(),
+            to_pubkey: "me".into(),
+            content: content.into(),
+            timestamp: 1,
+            media: Vec::new(),
+            read: false,
+            delivered: true,
+            reply_to: None,
+        }
+    }
+
+    fn received(from: &str, content: &str, stranger: bool, notify: bool) -> AppEvent {
+        AppEvent::DmReceived {
+            from: from.into(),
+            message: message(from, content),
+            stranger,
+            notify,
+        }
+    }
+
+    fn mentioned(author: &str, id: &str, content: &str) -> AppEvent {
+        AppEvent::MentionedInPost(Post {
+            id: id.into(),
+            author: author.into(),
+            content: content.into(),
+            timestamp: 1,
+            media: Vec::new(),
+            reply_to: None,
+            reply_to_author: None,
+            quote_of: None,
+            quote_of_author: None,
+            signature: String::new(),
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_message_notifies_unless_its_conversation_is_on_screen(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        node.befriend(&peer);
+        let window = active_app(cx, &mut node);
+        let (tess, bea) = (node.pubkey(), peer.pubkey());
+        let send = |content: &str| {
+            let (to, content) = (tess.clone(), content.to_string());
+            peer.run(
+                move |state| async move { api::send_dm(&state, to, content, None, None).await },
+            );
+        };
+        let tag = format!("message-{bea}");
+
+        // The Feed page is shown.
+        send("Hi Tess");
+        wait_until(cx, |cx| shown(cx).len() == 1);
+        assert_eq!(shown(cx), [(tag.clone(), "Bea".into(), "Hi Tess".into())]);
+
+        // The conversation is on screen in the active window: no notification.
+        cx.update(|cx| open_conversation(bea.clone(), cx));
+        wait_until(cx, |cx| shows(window, "dm-peer", cx));
+        send("Still here");
+        wait_until(cx, |_| read(&node, &bea, "Still here"));
+        cx.run_until_parked();
+        assert_eq!(shown(cx).len(), 1);
+
+        // In an inactive window the conversation is not being read.
+        VisualTestContext::from_window(window, cx).deactivate_window();
+        send("Hello?");
+        wait_until(cx, |cx| shown(cx).len() == 2);
+        assert_eq!(shown(cx)[1], (tag.clone(), "Bea".into(), "Hello?".into()));
+        // The newer message's notification replaced the older one.
+        assert_eq!(cx.delivered_system_notifications().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn what_notifications_show_of_messages_and_mentions(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let window = active_app(cx, &mut node);
+        let stranger = "c".repeat(64);
+        let short = short_id(&stranger).to_string();
+        let tag = format!("message-{stranger}");
+
+        // A stranger's text stays out of the notification.
+        node.emit(received(&stranger, "Buy now", true, true));
+        wait_until(cx, |cx| shown(cx).len() == 1);
+        assert_eq!(
+            shown(cx)[0],
+            (tag.clone(), short.clone(), "New message request".into())
+        );
+
+        // A message the node does not allow a notification for shows none; an empty one
+        // is described, and a long one cut short.
+        node.emit(received(&stranger, "Quiet", true, false));
+        node.emit(received(&stranger, "", false, true));
+        wait_until(cx, |cx| shown(cx).len() == 2);
+        assert_eq!(
+            shown(cx)[1],
+            (tag.clone(), short.clone(), "Sent a message".into())
+        );
+        node.emit(received(&stranger, &"é".repeat(150), false, true));
+        wait_until(cx, |cx| shown(cx).len() == 3);
+        assert_eq!(shown(cx)[2].2, "é".repeat(BODY_CHARS));
+
+        // A mention, off the Activity page.
+        node.emit(mentioned(&stranger, "p1", "Hello @Tess"));
+        wait_until(cx, |cx| shown(cx).len() == 4);
+        assert_eq!(
+            shown(cx)[3],
+            (
+                "mention-p1".into(),
+                format!("{short} mentioned you"),
+                "Hello @Tess".into()
+            )
+        );
+        node.emit(mentioned(&stranger, "p2", ""));
+        wait_until(cx, |cx| shown(cx).len() == 5);
+        assert_eq!(shown(cx)[4].2, "Mentioned you in a post");
+
+        // On the Activity page in the active window a mention shows none. The message
+        // after it shows that the mention was handled.
+        click(window, "nav-activity", cx);
+        node.emit(mentioned(&stranger, "p3", "Seen"));
+        node.emit(received(&stranger, "After", false, true));
+        wait_until(cx, |cx| shown(cx).len() == 6);
+        assert_eq!(shown(cx)[5].2, "After");
+        assert!(!shown(cx).iter().any(|(tag, ..)| tag == "mention-p3"));
+    }
+}

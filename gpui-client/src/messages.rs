@@ -400,6 +400,11 @@ impl MessagesView {
         .detach();
     }
 
+    /// Whether the conversation with `peer` is open on the shown Messages page.
+    pub fn is_open(&self, peer: &str) -> bool {
+        self.shown && self.active.as_deref() == Some(peer)
+    }
+
     /// Whether the app shows the Messages page.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;

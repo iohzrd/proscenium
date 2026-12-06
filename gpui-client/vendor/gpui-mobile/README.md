@@ -21,15 +21,16 @@ app. This copy is moved to 0.3.15.
   is unchanged.
 - **Android only.** Removed: the iOS platform (`src/ios`), the UI components
   (`src/components`, `src/momentum.rs`), the feature-gated packages (`src/packages`:
-  camera, notifications, permissions, sensors and the rest; part of permissions is back,
-  see below), `src/target_platform.rs`, `src/frame_demand.rs` (iOS display link), and the
+  camera, notifications, permissions, sensors and the rest; parts of notifications and
+  permissions are back, see below), `src/target_platform.rs`, `src/frame_demand.rs` (iOS display link), and the
   example app with its Java classes other than those listed below. The deep-link and
   media-session hooks in `jni.rs` that called into the packages are removed;
   `nativeOnDeepLink` only logs.
 - **Java.** `java/dev/gpui/mobile` holds the platform's Java half, compiled into the
   app's APK: `GpuiActivity` (without the media session), `GpuiInputActivity`,
-  `GpuiPathPicker`, `GpuiPlatformView` with only the `container` view type, and the
-  permission helpers `GpuiPermissions` and `GpuiPermissionActivity`.
+  `GpuiPathPicker`, `GpuiPlatformView` with only the `container` view type, the
+  permission helpers `GpuiPermissions` and `GpuiPermissionActivity`, and
+  `GpuiNotifications`.
 - **Soft keyboard inset.** `GpuiInputActivity` passes `WindowInsets.Type.ime()` from a
   window-insets listener to the native side, which reports it as the window's `ime`
   inset and through `keyboard_height()`. Upstream leaves it at zero, so with
@@ -43,6 +44,15 @@ app. This copy is moved to 0.3.15.
   acknowledges the pause. The helper activity releases the caller as soon as the answer
   arrives, or when it ends without one. The app's manifest declares
   `GpuiPermissionActivity`.
+- **Notifications.** The platform implements GPUI's `show_system_notification` and
+  `dismiss_system_notification` with `android::notifications` and its Java helper
+  `GpuiNotifications`, from upstream's `notifications` package (its Android half), cut
+  down to that. A notification's GPUI tag is its Android notification tag, so posting
+  under the tag of a shown one replaces it. It goes on the channel `default` (named
+  Default) with the system's info icon, and a tap reopens the app; the tap is not
+  reported to `on_system_notification_response`, and action buttons are not shown.
+  `request_permission` asks for `POST_NOTIFICATIONS` from Android 13 and resolves to
+  granted before it. The app's manifest declares the permission.
 - **URLs and the clipboard.** `open_url` starts an `ACTION_VIEW` intent, and the
   clipboard is the system `ClipboardManager`. Upstream logs URLs and keeps the clipboard
   inside the process.

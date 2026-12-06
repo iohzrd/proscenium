@@ -236,6 +236,14 @@ plays through a fakesink.
   active call's duration with Mute, Audio (the devices, listed only when opened) and
   Hang up, and Call ended or Call failed, removed two seconds later. Profiles of other
   users have a Call button (`api::start_call`).
+- `notifications.rs`: the Svelte layout's system notifications, through GPUI's
+  `show_system_notification`: a direct message the node allows a notification for
+  (`notify`), titled with the sender's name, with the text cut to 100 characters, or "New
+  message request" for a stranger, unless its conversation is open in the active window;
+  and a mention, "Name mentioned you", unless the Activity page is shown in the active
+  window. A newer message from the same peer replaces the older one's notification where
+  the platform can (Android). On Android it asks for `POST_NOTIFICATIONS` at startup, as
+  the Svelte layout does when it mounts.
 - `microphone.rs`: the Svelte `ensureMicrophonePermission`. On Android it asks for
   `RECORD_AUDIO` before creating a stage, raising a hand, and placing or answering a
   call, and fails the action if it is denied; elsewhere it does nothing.
@@ -376,8 +384,15 @@ What works well:
   about 200 logical pixels wide, and they fit once three rows were made to wrap; the
   other pages were not looked at at large sizes. A headless test checks the sizes, the
   layout switch and the keys.
-- **Size of the code.** The client is about 21,700 lines of Rust, tests included, plus
-  the 230-line demo peer, the 1,400-line vendored video player and the 11,400 lines
+- **Notifications.** GPUI 0.3.15 has system notifications of its own:
+  `show_system_notification` posts through notify-rust on Linux (the D-Bus connection
+  stays open while the notification is shown, so GNOME does not close it at once), and
+  through the macOS and Windows notification centers. Its test platform records them, so
+  headless tests check what is shown, from real messages between two nodes and from
+  emitted events, without posting a real notification. On a real desktop they are
+  untried.
+- **Size of the code.** The client is about 22,000 lines of Rust, tests included, plus
+  the 230-line demo peer, the 1,400-line vendored video player and the 11,600 lines
   (Rust and Java) of the vendored gpui-mobile fork.
 
 Problems and gaps:
@@ -390,9 +405,9 @@ Problems and gaps:
   gpui-kit 0.10, so the client carries an Android-only fork in `vendor/gpui-mobile`, moved
   to 0.3.15. The move itself needed no code changes: the platform methods GPUI added since
   have default implementations. The fork leaves out iOS, gpui-mobile's UI components and
-  its optional packages (notifications, camera and the rest), brings back the Android
-  half of runtime permissions, adds the keyboard inset, opening URLs and the system
-  clipboard, and keeps the Java half of the platform (six files) beside the Rust. Every
+  its optional packages (camera and the rest), brings back the Android halves of runtime
+  permissions and notifications, adds the keyboard inset, opening URLs and the system
+  clipboard, and keeps the Java half of the platform (seven files) beside the Rust. Every
   gpui-kit upgrade that moves GPUI means moving the fork too.
   On the x86_64 Android 16 (API 36) image in Android Emulator 37.3.10, the current client
   runs from the APK that `android/build.sh` builds:
@@ -424,6 +439,16 @@ Problems and gaps:
     request with the one pointing to Android's settings, without a dialog; "While using
     the app" resolves, and so does every later request without a dialog. Creating a stage,
     raising a hand and calls have not been tried on Android.
+  - Notifications. The Tauri app sends them with `tauri-plugin-notification`; the fork
+    implements GPUI's `show_system_notification` and `dismiss_system_notification` from
+    upstream's `notifications` package, on a channel named Default with the system's
+    info icon, as the Tauri plugin does by default. Checked with a build that posted test
+    notifications at startup: the app asks for `POST_NOTIFICATIONS` over the welcome page;
+    after "Allow" the notifications show in the shade under the app's name, one posted
+    with the tag of a shown one replaces it, a dismissed one goes away, and a tap brings
+    the running app back to the front and clears the notification. After "Don't allow"
+    Android drops them and the app runs on. A tap is not reported to the app, and a
+    notification from a real message has not been seen there.
   - Opening URLs (links in posts) starts an `ACTION_VIEW` intent; it has not been
     exercised, as that needs a post with a link.
   - The API 36.1 and 37 images abort surfaceflinger every few seconds in the guest gralloc
@@ -442,8 +467,6 @@ Problems and gaps:
   - What the Tauri app takes from Tauri on Android, and where upstream gpui-mobile (commit
     `5f6afdb`) offers it in the packages the fork leaves out, to be brought back from
     upstream when needed. Read from its source, not yet run:
-    - Local notifications (`tauri-plugin-notification`, sent from the layout): its
-      `notifications` package.
     - `proscenium://` links (`tauri-plugin-deep-link` and the manifest's intent filter):
       `deeplink`, with `set_deep_link_handler` and `get_initial_link`; the intent filter
       would move to the app's manifest.

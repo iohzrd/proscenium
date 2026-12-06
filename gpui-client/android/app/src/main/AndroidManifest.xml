@@ -10,6 +10,8 @@
     <!-- Declared as in the Tauri app, which runs the same core audio routing
          (AudioManager's mode and communication device). -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Asked for at startup (notifications.rs), from Android 13. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- wgpu renders through Vulkan, or OpenGL ES 3 where there is no Vulkan. -->
     <uses-feature android:name="android.hardware.vulkan.level" android:required="false" android:version="0" />

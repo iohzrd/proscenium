@@ -23,6 +23,7 @@ mod lightbox;
 mod messages;
 mod microphone;
 mod node;
+mod notifications;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod player;
 mod post;
@@ -52,6 +53,13 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 type Error = Box<dyn std::error::Error>;
+
+/// The app's identifier: its desktop app id and data directory, and the Android
+/// application id.
+const APP_ID: &str = "com.proscenium.gpui";
+
+/// The app's name, as the window title and notifications show it.
+const APP_NAME: &str = "Proscenium (GPUI)";
 
 /// The node, started on a runtime that must outlive the application.
 struct Started {
@@ -97,6 +105,7 @@ fn launch(
     scale::init(cx);
     scale::apply(scale.unwrap_or(scale::DEFAULT_SCALE), cx);
     cx.set_global(node);
+    notifications::init(cx);
 
     // GPUI gives quit handlers a fraction of a second, and the node may need several
     // seconds to close its connections, so the handler blocks until it is done.
@@ -130,7 +139,7 @@ pub fn run() -> Result<(), Error> {
         Some(dir) => PathBuf::from(dir),
         None => dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("com.proscenium.gpui"),
+            .join(APP_ID),
     };
     let Started {
         runtime,
@@ -155,10 +164,10 @@ pub fn run() -> Result<(), Error> {
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Proscenium (GPUI)".into()),
+                    title: Some(APP_NAME.into()),
                     ..Default::default()
                 }),
-                app_id: Some("com.proscenium.gpui".into()),
+                app_id: Some(APP_ID.into()),
                 ..Default::default()
             };
             launch(node, messages, scale, options, cx);

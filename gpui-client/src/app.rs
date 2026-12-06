@@ -10,6 +10,7 @@ use crate::legal::{self, Accepted, TermsGate};
 use crate::lightbox::{Lightbox, LightboxEvent};
 use crate::messages::MessagesView;
 use crate::node::{Node, UiMessage};
+use crate::notifications;
 use crate::post::avatar;
 use crate::post_list::PostListOwner;
 use crate::preferences::PreferencesView;
@@ -626,24 +627,33 @@ impl AppView {
         }
     }
 
+    /// Read the shown posts again after posts arrived.
+    fn refresh_posts(&mut self, cx: &mut Context<Self>) {
+        self.feed.update(cx, |feed, cx| feed.refresh(cx));
+        self.cache.update(cx, |cache, cx| {
+            cache.reload_engagement(cx);
+            cache.reload_missing(cx);
+        });
+        for profile in self.profiles() {
+            profile.update(cx, |profile, cx| profile.refresh(cx));
+        }
+        for thread in self.threads() {
+            thread.update(cx, |thread, cx| thread.refresh(cx));
+        }
+    }
+
     fn apply(&mut self, event: AppEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             AppEvent::NotificationReceived => {
                 self.activity
                     .update(cx, |activity, cx| activity.on_notification(cx));
             }
-            AppEvent::FeedUpdated | AppEvent::MentionedInPost(_) => {
-                self.feed.update(cx, |feed, cx| feed.refresh(cx));
-                self.cache.update(cx, |cache, cx| {
-                    cache.reload_engagement(cx);
-                    cache.reload_missing(cx);
-                });
-                for profile in self.profiles() {
-                    profile.update(cx, |profile, cx| profile.refresh(cx));
+            AppEvent::FeedUpdated => self.refresh_posts(cx),
+            AppEvent::MentionedInPost(post) => {
+                if !(window.is_window_active() && matches!(self.page, Page::Activity)) {
+                    notifications::mention(&post, cx);
                 }
-                for thread in self.threads() {
-                    thread.update(cx, |thread, cx| thread.refresh(cx));
-                }
+                self.refresh_posts(cx);
             }
             AppEvent::InteractionReceived(interaction) => {
                 self.cache.update(cx, |cache, cx| {
@@ -658,7 +668,16 @@ impl AppView {
                 self.cache
                     .update(cx, |cache, cx| cache.reload_profile(pubkey, cx));
             }
-            AppEvent::DmReceived { from, message, .. } => {
+            AppEvent::DmReceived {
+                from,
+                message,
+                stranger,
+                notify,
+            } => {
+                let reading = window.is_window_active() && self.messages.read(cx).is_open(&from);
+                if notify && !reading {
+                    notifications::message(from.clone(), &message, stranger, cx);
+                }
                 self.messages
                     .update(cx, |messages, cx| messages.on_received(from, message, cx));
             }

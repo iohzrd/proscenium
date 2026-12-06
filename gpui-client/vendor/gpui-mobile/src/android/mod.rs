@@ -158,6 +158,7 @@ pub(crate) mod frame_source;
 pub mod host;
 pub mod jni;
 pub mod keyboard;
+pub mod notifications;
 pub mod permissions;
 pub mod platform;
 pub mod platform_view;
