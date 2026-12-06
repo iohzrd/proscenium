@@ -15,6 +15,7 @@ use crate::post_list::PostListOwner;
 use crate::preferences::PreferencesView;
 use crate::profile::ProfileView;
 use crate::servers::ServersView;
+use crate::stage::{self, LiveStage, StageIndicator, StageModel, StageView};
 use crate::thread::ThreadView;
 use crate::welcome::{Finished, WelcomeView};
 use gpui_kit::component::badge::Badge;
@@ -47,6 +48,7 @@ enum Page {
     Follows,
     Preferences,
     Devices,
+    Stage,
     Profile(Entity<ProfileView>),
     Thread(Entity<ThreadView>),
 }
@@ -179,6 +181,29 @@ pub fn open_devices(cx: &mut App) {
     });
 }
 
+/// Show the stage page; with a `ticket`, its join field holds it.
+pub fn open_stage(ticket: Option<String>, cx: &mut App) {
+    let Some(app) = cx.try_global::<Navigator>().and_then(|n| n.0.upgrade()) else {
+        return;
+    };
+    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+        return;
+    };
+    cx.defer(move |cx| {
+        let _ = window.update(cx, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                if let Some(ticket) = ticket {
+                    app.stage_view
+                        .update(cx, |view, cx| view.set_ticket(ticket, window, cx));
+                }
+                if !matches!(app.page, Page::Stage) {
+                    app.set_page(Page::Stage, cx);
+                }
+            })
+        });
+    });
+}
+
 /// Show the Follows page with its follow requests.
 pub fn open_follow_requests(cx: &mut App) {
     navigate(cx, |app, cx| {
@@ -216,6 +241,9 @@ pub struct AppView {
     follows: Entity<FollowsView>,
     preferences: Entity<PreferencesView>,
     devices: Entity<DevicesView>,
+    stage: Entity<StageModel>,
+    stage_view: Entity<StageView>,
+    stage_indicator: Entity<StageIndicator>,
     /// Shown instead of the app until the current terms are accepted.
     terms: Option<(Entity<TermsGate>, Subscription)>,
     /// Shown in place of the feed while the user has no profile.
@@ -249,6 +277,10 @@ impl AppView {
         let follows = cx.new(|cx| FollowsView::new(cache.clone(), window, cx));
         let preferences = cx.new(|_| PreferencesView::new());
         let devices = cx.new(|_| DevicesView::new());
+        let stage = cx.new(StageModel::new);
+        stage.update(cx, |stage, cx| stage.refresh(cx)).detach();
+        let stage_view = cx.new(|cx| StageView::new(stage.clone(), window, cx));
+        let stage_indicator = cx.new(|cx| StageIndicator::new(stage.clone(), cx));
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(message) = node_messages.recv().await {
                 if this
@@ -271,6 +303,8 @@ impl AppView {
                 // For the unread counts on the Activity and Messages buttons.
                 cx.observe(&activity, |_, _, cx| cx.notify()),
                 cx.observe(&messages, |_, _, cx| cx.notify()),
+                // For the indicator and the live stage cards.
+                cx.observe(&stage, |_, _, cx| cx.notify()),
             ],
             cache,
             feed,
@@ -281,6 +315,9 @@ impl AppView {
             follows,
             preferences,
             devices,
+            stage,
+            stage_view,
+            stage_indicator,
             terms: None,
             welcome: None,
             call: None,
@@ -639,6 +676,22 @@ impl AppView {
                     .update(cx, |messages, cx| messages.on_synced(peer, cx));
             }
             AppEvent::CallState(event) => self.on_call(event, cx),
+            AppEvent::Stage(event) => self.stage.update(cx, |stage, cx| stage.apply(event, cx)),
+            AppEvent::StageAnnounced {
+                stage_id,
+                title,
+                ticket,
+                host_pubkey,
+                started_at,
+            } => {
+                let live = LiveStage::new(stage_id, title, ticket, host_pubkey, started_at);
+                self.stage
+                    .update(cx, |stage, cx| stage.record_announcement(live, cx));
+            }
+            AppEvent::StageEndedRemote(stage_id) => {
+                self.stage
+                    .update(cx, |stage, cx| stage.record_end(stage_id, cx));
+            }
             AppEvent::LinkedDevicesChanged => {
                 self.devices.update(cx, |devices, cx| devices.reload(cx));
             }
@@ -651,7 +704,6 @@ impl AppView {
                 self.devices
                     .update(cx, |devices, cx| devices.on_link_code(code, cx));
             }
-            other => log::debug!("unhandled node event {}", other.name()),
         }
     }
 
@@ -694,6 +746,16 @@ impl AppView {
         self.call.clone()
     }
 
+    #[cfg(test)]
+    pub fn stage(&self) -> &Entity<StageModel> {
+        &self.stage
+    }
+
+    #[cfg(test)]
+    pub fn stage_view(&self) -> &Entity<StageView> {
+        &self.stage_view
+    }
+
     fn nav_button(
         &self,
         id: &'static str,
@@ -727,16 +789,24 @@ impl Render for AppView {
         let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
         let discover_button = self.nav_button("nav-discover", "Discover", Page::Discover, cx);
         let follows_button = self.nav_button("nav-follows", "Follows", Page::Follows, cx);
+        let stage_button = self.nav_button("nav-stage", "Stage", Page::Stage, cx);
         let preferences_button =
             self.nav_button("nav-preferences", "Preferences", Page::Preferences, cx);
         let unread = self.messages.read(cx).unread();
         let unread_notifications = self.activity.read(cx).unread() as usize;
         let theme = cx.theme();
         let cache = self.cache.read(cx);
+        let indicator = (!matches!(self.page, Page::Stage)
+            && self.stage_indicator.read(cx).shown(cx))
+        .then(|| self.stage_indicator.clone());
         let page = match &self.page {
             Page::Feed => match &self.welcome {
                 Some((welcome, _)) => welcome.clone().into_any_element(),
-                None => self.feed.clone().into_any_element(),
+                None => v_flex()
+                    .size_full()
+                    .children(stage::live_cards(self.stage.read(cx), cx))
+                    .child(div().flex_1().w_full().min_h_0().child(self.feed.clone()))
+                    .into_any_element(),
             },
             Page::Activity => self.activity.clone().into_any_element(),
             Page::Messages => self.messages.clone().into_any_element(),
@@ -745,9 +815,14 @@ impl Render for AppView {
             Page::Follows => self.follows.clone().into_any_element(),
             Page::Preferences => self.preferences.clone().into_any_element(),
             Page::Devices => self.devices.clone().into_any_element(),
+            Page::Stage => self.stage_view.clone().into_any_element(),
             Page::Profile(profile) => profile.clone().into_any_element(),
             Page::Thread(thread) => thread.clone().into_any_element(),
         };
+        let page = v_flex()
+            .size_full()
+            .children(indicator)
+            .child(div().flex_1().w_full().min_h_0().child(page));
         let own_profile = {
             let own = own.clone();
             cx.listener(move |this, _, _, cx| this.show_profile(own.clone(), cx))
@@ -801,6 +876,7 @@ impl Render for AppView {
                 .child(Badge::new().count(unread).child(messages_button))
                 .child(discover_button)
                 .child(follows_button)
+                .child(stage_button)
                 .child(preferences_button);
             return root
                 .child(
@@ -833,6 +909,7 @@ impl Render for AppView {
             .child(Badge::new().count(unread).child(messages_button.w_full()))
             .child(discover_button.w_full())
             .child(follows_button.w_full())
+            .child(stage_button.w_full())
             .child(preferences_button.w_full())
             .child(div().flex_1())
             .child(

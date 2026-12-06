@@ -29,6 +29,7 @@ mod profile_editor;
 mod qr;
 mod recovery;
 mod servers;
+mod stage;
 #[cfg(test)]
 mod test_node;
 #[cfg(test)]

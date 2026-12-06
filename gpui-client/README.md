@@ -204,6 +204,17 @@ plays through a fakesink.
   active call's duration with Mute, Audio (the devices, listed only when opened) and
   Hang up, and Call ended or Call failed, removed two seconds later. Profiles of other
   users have a Call button (`api::start_call`).
+- `stage.rs`: the Svelte stage (`stage.svelte.ts`, `/stage`, `src/lib/stage`). A model
+  applies the node's stage events on every page: the snapshot, joins and departures,
+  roles, mutes, raised hands, chat (200 messages of at most 500 characters) and
+  reactions (shown for two seconds), and the notice when the stage ends or the user is
+  removed. The Stage page creates or joins a stage by ticket and shows the room: the
+  speakers and listeners, raised hands with Promote, the chat, Mute or Raise Hand, quick
+  reactions, Leave or End, the invite ticket for the host, and a host's or co-host's
+  actions for a participant (promote, demote, mute, remove, ban after a confirmation).
+  Other pages show a bar with the stage, Mute and Leave. Stages announced by followed
+  users are shown above the feed with Join, which opens the Stage page with the ticket
+  filled in, until the stage ends or its announcement is not repeated for two minutes.
 - `accent.rs`: the Svelte accent presets (`src/lib/accent.ts`), applied to
   gpui-component's theme: primary buttons, focus rings and links. The stored accent is
   applied at startup.
@@ -310,7 +321,7 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 18,100 lines of Rust, tests included, plus
+- **Size of the code.** The client is about 20,900 lines of Rust, tests included, plus
   the 230-line demo peer and the 1,400-line vendored video player.
 
 Problems and gaps:
@@ -394,9 +405,10 @@ Problems and gaps:
   copy of its blob on disk. On mobile, gpui-mobile's player overlays a native view.
 - **Stage and calls.** Their audio needs nothing from the webview: the core captures,
   encodes and plays it itself (cpal and Opus, `audio/` and `stage/`), so a GPUI client
-  would only add their UI. This client has none, because creating or joining a stage
-  opens the system's default microphone and speakers at once, and the core has no
-  stand-in device that would let a headless test run them.
+  only adds their UI. That UI is tested from the node's events alone: creating or
+  joining a stage, or placing or answering a call, opens the system's default
+  microphone and speakers, and the core has no stand-in device that would let a
+  headless test do it. Neither has been used with real audio.
 - **Fonts.** The default UI font on Linux had no bold face on the test machine, and text in
   scripts without an installed font (CJK here) renders as boxes; the webview falls back
   more gracefully. On Android the system fonts cover both.
