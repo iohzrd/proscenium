@@ -4,6 +4,7 @@
 
 use crate::accent::{self, ACCENTS};
 use crate::app::{open_devices, open_servers};
+use crate::legal::{Document, open_document};
 use crate::node::Node;
 use crate::recovery::{Verification, VerificationEvent, word_grid};
 use gpui_kit::component::WindowExt;
@@ -857,6 +858,30 @@ impl Render for PreferencesView {
                             .on_click(|_, _, cx| cx.quit()),
                     )
                     .into_any_element(),
+                Self::section("Terms and Privacy", cx)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("show-terms")
+                                    .label("Terms of Use")
+                                    .small()
+                                    .outline()
+                                    .on_click(|_, window, cx| {
+                                        open_document(Document::Terms, window, cx)
+                                    }),
+                            )
+                            .child(
+                                Button::new("show-privacy")
+                                    .label("Privacy Policy")
+                                    .small()
+                                    .outline()
+                                    .on_click(|_, window, cx| {
+                                        open_document(Document::Privacy, window, cx)
+                                    }),
+                            ),
+                    )
+                    .into_any_element(),
                 self.danger_zone(cx),
             ];
         let theme = cx.theme();
@@ -954,6 +979,12 @@ mod tests {
             node.run(move |state| async move { api::get_post(&state, id).await })
                 .is_some()
         );
+
+        reveal(window, "preferences-page", "show-privacy", cx);
+        click(window, "show-privacy", cx);
+        wait_until(cx, |cx| shows(window, "legal-document", cx));
+        click(window, "legal-close", cx);
+        wait_until(cx, |cx| !shows(window, "legal-document", cx));
 
         reveal(window, "preferences-page", "manage-servers", cx);
         click(window, "manage-servers", cx);

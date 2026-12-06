@@ -24,10 +24,14 @@ pub struct TestNode {
 }
 
 impl TestNode {
-    /// Start a node with a new identity and make it the app's `Node`. The test executor
-    /// may then wait for work that finishes on the node's runtime.
+    /// Start a node with a new identity that accepted the terms and make it the app's
+    /// `Node`. The test executor may then wait for work that finishes on the node's
+    /// runtime.
     pub fn start(cx: &mut TestAppContext) -> Self {
         let this = Self::start_peer();
+        this.run(|state| async move {
+            api::accept_terms(&state, crate::legal::terms_version().to_string()).await
+        });
         cx.update(|cx| cx.set_global(this.node.clone()));
         cx.executor().allow_parking();
         this

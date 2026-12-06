@@ -14,6 +14,7 @@ mod devices;
 mod discover;
 mod feed;
 mod follows;
+mod legal;
 mod lightbox;
 mod messages;
 mod node;

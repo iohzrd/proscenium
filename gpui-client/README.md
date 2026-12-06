@@ -171,7 +171,7 @@ plays through a fakesink.
   with Copy buttons, a summary of the discovery servers with a button to the Servers
   page, a button to the devices page, the privacy switches (mDNS discovery, DHT discovery, sharing whom one follows and
   who follows one), the accent color, the audio input and output device, the recovery
-  phrase, Quit and "Delete all data". The audio devices are listed only once "Choose devices" is pressed,
+  phrase, Quit, the terms of use and privacy policy, and "Delete all data". The audio devices are listed only once "Choose devices" is pressed,
   since listing them opens each one (cpal's `supported_input_configs` opens the PCM).
   Deleting all data asks through the core's own confirmation (`Frontend::confirm`, a
   `Window::prompt`) rather than the Svelte page's extra dialog.
@@ -191,6 +191,11 @@ plays through a fakesink.
   identity whose phrase is not backed up, and once the node has replaced the identity
   starts the app again, as every view holds the old one. The camera scanner is left
   out.
+- `legal.rs`: the terms of use and the privacy policy, compiled in from `docs/` and
+  parsed as the Svelte client parses their Markdown subset, shown in a dialog; and the
+  screen shown instead of the app until the terms dated by their "Last updated:" line
+  are accepted, as the Svelte layout's `TermsAcceptance`. Test nodes accept the current
+  terms when they start.
 - `accent.rs`: the Svelte accent presets (`src/lib/accent.ts`), applied to
   gpui-component's theme: primary buttons, focus rings and links. The stored accent is
   applied at startup.
@@ -287,7 +292,7 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 16,600 lines of Rust, tests included, plus
+- **Size of the code.** The client is about 17,000 lines of Rust, tests included, plus
   the 230-line demo peer and the 1,400-line vendored video player.
 
 Problems and gaps:

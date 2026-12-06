@@ -5,6 +5,7 @@ use crate::devices::DevicesView;
 use crate::discover::DiscoverView;
 use crate::feed::FeedView;
 use crate::follows::{FollowsTab, FollowsView};
+use crate::legal::{self, Accepted, TermsGate};
 use crate::lightbox::{Lightbox, LightboxEvent};
 use crate::messages::MessagesView;
 use crate::node::{Node, UiMessage};
@@ -213,6 +214,8 @@ pub struct AppView {
     follows: Entity<FollowsView>,
     preferences: Entity<PreferencesView>,
     devices: Entity<DevicesView>,
+    /// Shown instead of the app until the current terms are accepted.
+    terms: Option<(Entity<TermsGate>, Subscription)>,
     /// A picture shown over the window.
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
     /// The lightbox opened and is to take the keyboard focus.
@@ -270,11 +273,38 @@ impl AppView {
             follows,
             preferences,
             devices,
+            terms: None,
             _events: events,
         };
         this.load_mention_users(cx);
         this.load_accent(cx);
+        this.load_terms(cx);
         this
+    }
+
+    /// Ask for the terms to be accepted unless the stored acceptance names the current
+    /// ones. A failed read asks again.
+    fn load_terms(&self, cx: &mut Context<Self>) {
+        let accepted =
+            Node::global(cx).call(|state| async move { api::get_terms_accepted(&state).await });
+        cx.spawn(async move |this, cx| {
+            let required = accepted.await.map_or(true, |accepted| {
+                accepted.as_deref() != Some(legal::terms_version())
+            });
+            if !required {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let gate = cx.new(|_| TermsGate::new());
+                let subscription = cx.subscribe(&gate, |this, _, _: &Accepted, cx| {
+                    this.terms = None;
+                    cx.notify();
+                });
+                this.terms = Some((gate, subscription));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Color the theme with the stored accent, or the default one.
@@ -651,6 +681,9 @@ impl Render for AppView {
             .pl(insets.left)
             .bg(theme.background)
             .text_color(theme.foreground);
+        if let Some((gate, _)) = &self.terms {
+            return root.child(gate.clone()).into_any_element();
+        }
 
         if window.viewport_size().width < NARROW_WIDTH {
             let bar = h_flex()
