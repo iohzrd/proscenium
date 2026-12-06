@@ -112,7 +112,9 @@ other over loopback, with each endpoint told the other's address, so no network 
 - `profile.rs`: a user's avatar, name and bio, their public key and node IDs with Copy
   buttons (`App::write_to_clipboard`), a Message button that opens the
   conversation (`app::open_conversation`), follow and unfollow (confirmed with
-  `Window::prompt`), mute and block, and their stored posts under a "Posts (n)" heading
+  `Window::prompt`), mute and block, whom they follow and who follows them (asked
+  of their device or a server, `get_remote_follows` / `get_remote_followers`; each list
+  opens on a click, or says the user hides it), and their stored posts under a "Posts (n)" heading
   with how many are stored and, once their device was asked, how many it has. A filter
   bar lists only posts with images, videos, audio or other files, or without any
   (`get_user_posts`' media filter). Unfollowing, muting and

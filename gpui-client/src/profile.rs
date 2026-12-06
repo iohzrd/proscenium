@@ -1,14 +1,15 @@
 use crate::app::{go_back, open_conversation, reload_feed};
 use crate::cache::Cache;
 use crate::node::Node;
-use crate::post::{avatar, body};
+use crate::post::{author, avatar, body};
 use crate::post_list::{PostList, PostListOwner, load_related};
 use crate::profile_editor::{EditorEvent, ProfileEditor};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement, PromptLevel, Render,
-    SharedString, Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement,
+    PromptLevel, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div,
+    prelude::*, px,
 };
 use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::{AppError, CmdResult};
@@ -50,6 +51,11 @@ pub struct ProfileView {
     /// The ID copied last, to show "Copied" beside it for a while.
     copied: Option<String>,
     _copied_reset: Option<Task<()>>,
+    /// Whom the user follows and who follows them, as their device or a server told.
+    follows: Option<SocialList>,
+    followers: Option<SocialList>,
+    /// The social list shown open.
+    social_open: Option<SocialKind>,
     /// The form for the user's own profile, while open.
     editor: Option<(Entity<ProfileEditor>, Subscription)>,
     _subscriptions: Vec<Subscription>,
@@ -102,6 +108,27 @@ impl MediaFilter {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SocialKind {
+    Follows,
+    Followers,
+}
+
+impl SocialKind {
+    fn key(self) -> &'static str {
+        match self {
+            SocialKind::Follows => "follows",
+            SocialKind::Followers => "followers",
+        }
+    }
+}
+
+/// One of a user's social lists. A user may hide theirs.
+struct SocialList {
+    pubkeys: Vec<String>,
+    hidden: bool,
+}
+
 #[derive(Clone, Copy)]
 struct Moderation {
     muted: bool,
@@ -135,14 +162,108 @@ impl ProfileView {
             node_ids: Vec::new(),
             copied: None,
             _copied_reset: None,
+            follows: None,
+            followers: None,
+            social_open: None,
             editor: None,
         };
         this.load_following(cx);
         this.load_moderation(cx);
         this.load_ids(cx);
         this.load_sync_status(cx);
+        this.load_social(cx);
         this.load_more(cx);
         this
+    }
+
+    /// Ask for whom the user follows and who follows them, each list on its own.
+    fn load_social(&mut self, cx: &mut Context<Self>) {
+        if self.own {
+            return;
+        }
+        let pubkey = self.pubkey.clone();
+        let lookup = Node::global(cx).call(move |state| async move {
+            let follows = api::get_remote_follows(&state, pubkey.clone())
+                .await
+                .map(|r| SocialList {
+                    pubkeys: r.follows.into_iter().map(|e| e.pubkey).collect(),
+                    hidden: r.hidden,
+                });
+            let followers = api::get_remote_followers(&state, pubkey)
+                .await
+                .map(|r| SocialList {
+                    pubkeys: r.followers.into_iter().map(|e| e.pubkey).collect(),
+                    hidden: r.hidden,
+                });
+            Ok((follows.ok(), followers.ok()))
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok((follows, followers)) = lookup.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let pubkeys = follows
+                    .iter()
+                    .chain(&followers)
+                    .flat_map(|list| list.pubkeys.clone());
+                this.cache
+                    .update(cx, |cache, cx| cache.load_profiles(pubkeys, cx));
+                this.follows = follows;
+                this.followers = followers;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The toggle of a social list and, when open, its users.
+    fn social_list(&self, kind: SocialKind, list: &SocialList, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let title = match kind {
+            SocialKind::Follows => "Following",
+            SocialKind::Followers => "Followers",
+        };
+        let open = self.social_open == Some(kind) && !list.hidden;
+        let label = if list.hidden {
+            format!("{title} (hidden)")
+        } else {
+            format!("{title} ({})", list.pubkeys.len())
+        };
+        let cache = self.cache.read(cx);
+        v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .id(SharedString::from(format!("toggle-{}", kind.key())))
+                    .test_support()
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(theme.muted_foreground)
+                    .hover(|style| style.text_color(theme.foreground))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.social_open = (this.social_open != Some(kind)).then_some(kind);
+                        cx.notify();
+                    })),
+            )
+            .when(open, |this| {
+                // A device can list the same user twice.
+                this.child(
+                    v_flex()
+                        .id(SharedString::from(format!("list-{}", kind.key())))
+                        .gap_1()
+                        .max_h(px(200.))
+                        .overflow_y_scroll()
+                        .children(list.pubkeys.iter().enumerate().map(|(ix, pubkey)| {
+                            author(
+                                SharedString::from(format!("{}-{ix}", kind.key())),
+                                pubkey,
+                                cache,
+                            )
+                        })),
+                )
+            })
+            .into_any_element()
     }
 
     #[cfg(test)]
@@ -626,6 +747,17 @@ impl PostListOwner for ProfileView {
 
 impl Render for ProfileView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let social = (self.follows.is_some() || self.followers.is_some()).then(|| {
+            let follows = self
+                .follows
+                .as_ref()
+                .map(|list| self.social_list(SocialKind::Follows, list, cx));
+            let followers = self
+                .followers
+                .as_ref()
+                .map(|list| self.social_list(SocialKind::Followers, list, cx));
+            v_flex().gap_2().children(follows).children(followers)
+        });
         let theme = cx.theme();
         let cache = self.cache.read(cx);
         let bio = cache
@@ -738,6 +870,7 @@ impl Render for ProfileView {
             )
             .when_some(bio, |this, bio| this.child(body("profile-bio", bio, cache)))
             .children(moderation)
+            .children(social)
             .when_some(self.notice.clone(), |this, notice| {
                 this.child(
                     div()
@@ -856,6 +989,7 @@ impl Render for ProfileView {
 mod tests {
     use super::*;
     use crate::app;
+    use crate::app::tests::shows;
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
@@ -1102,5 +1236,33 @@ mod tests {
         let node_id = view.read_with(cx, |view, _| view.node_ids[0].clone());
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied, Some(node_id));
+    }
+
+    #[gpui_kit::test]
+    fn a_peers_follows_and_followers_open_from_their_profile(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        node.befriend(&peer);
+        let (window, view) = open(peer.pubkey(), cx);
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| {
+                view.follows.is_some() && view.followers.is_some()
+            })
+        });
+        view.read_with(cx, |view, _| {
+            let follows = view.follows.as_ref().expect("follows");
+            assert!(!follows.hidden);
+            assert_eq!(follows.pubkeys, [node.pubkey()]);
+        });
+        assert!(!shows(window, "follows-0", cx));
+        cx.update_window(window, |_, window, cx| window.click("toggle-follows", cx))
+            .expect("profile window");
+        assert!(shows(window, "follows-0", cx));
+        cx.update_window(window, |_, window, cx| window.click("toggle-followers", cx))
+            .expect("profile window");
+        assert!(!shows(window, "follows-0", cx));
     }
 }
