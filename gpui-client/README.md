@@ -1,6 +1,6 @@
 # proscenium-gpui
 
-A desktop test client for the Proscenium node, built on [GPUI](https://www.gpui.rs) through
+A test client for the Proscenium node, for the desktop and Android, built on [GPUI](https://www.gpui.rs) through
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
 to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
 home feed, the post composer, notifications, direct messages, discovery servers (their
@@ -9,7 +9,9 @@ profiles (with editing one's own), post threads and video and audio attachments,
 nothing else.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
-GPUI dependency tree does not reach the Tauri app.
+GPUI dependency tree does not reach the Tauri app. On Android the platform comes from
+`vendor/gpui-mobile`, a fork of gpui-mobile moved to the client's GPUI (its README lists
+the changes).
 
 ## Run
 
@@ -24,6 +26,22 @@ installed to build and run on desktop.
 
 The node's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.gpui` under
 the platform data directory, so the client never shares an identity with the Tauri app.
+
+### Android
+
+```sh
+android/build.sh            # debug APK for arm64-v8a and x86_64
+android/build.sh release arm64-v8a
+adb install android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+`android/build.sh` builds the library (`cargo rustc --lib --crate-type cdylib`) for each
+ABI with the NDK's clang, strips it into `android/app/src/main/jniLibs`, and runs Gradle on
+`android/`, which packages it with the Java half of `vendor/gpui-mobile`. It needs the
+Android SDK with an NDK (`$ANDROID_HOME`, else `~/Android/Sdk`), the Rust targets and
+Gradle. The first build downloads Noto Color Emoji 2.051 (checked by SHA-256) into the
+APK's assets. The app id is `com.proscenium.gpui` and the node's data lives in the app's
+internal storage.
 
 ### Demo peer
 
@@ -63,10 +81,17 @@ plays through a fakesink.
 
 ## How it is built
 
+- `lib.rs`, `main.rs`, `android.rs`: `lib.rs` starts the node and opens the window;
+  `main.rs` runs it on the desktop through `gpui_kit::application()`, and `android_main`
+  in `android.rs` runs it through `Application::with_platform` with gpui-mobile's
+  platform, keeping the node's data in the app's internal storage.
 - `assets.rs`: the icons, registered with `Application::with_assets`: gpui-kit's
   default bundle, which gpui-component's checkboxes, dialogs, selects and inputs draw,
   and the five Lucide icons of the bottom bar that it lacks, embedded with
-  `icon_assets!`. Without a registered source every icon is blank.
+  `icon_assets!`. Without a registered source every icon is blank. gpui-kit embeds its
+  bundle with rust-embed, which reads the files from the cargo registry at runtime in
+  debug builds; the Android build turns on rust-embed's `debug-embed` so a debug APK
+  carries them.
 - `node.rs`: the node runs on its own Tokio runtime. GPUI has its own executors, so views
   start node operations on that runtime and await the `JoinHandle`, which any executor can
   poll. `GpuiFrontend` implements `proscenium_core::host::Frontend` by sending events,
@@ -84,7 +109,7 @@ plays through a fakesink.
   pages; the sidebar buttons start a new history. Updates (own posts written anywhere,
   through `app::posted`; posts from the network; reposts; deletions) go to the feed and
   to every profile and thread in the history, so going back shows them current.
-  `main.rs` starts in gpui-component's dark theme and blocks in
+  `lib.rs` starts in gpui-component's dark theme and blocks in
   `on_app_quit` until the node has shut down, because GPUI gives quit handlers only 200 ms.
 - `post_list.rs` / `feed.rs` / `post.rs`: a variable-height virtual list (`ListState`),
   newest first (oldest first in a thread), that asks for the next page as the end comes
@@ -329,71 +354,76 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 20,900 lines of Rust, tests included, plus
-  the 230-line demo peer and the 1,400-line vendored video player.
+- **Size of the code.** The client is about 21,400 lines of Rust, tests included, plus
+  the 230-line demo peer, the 1,400-line vendored video player and the 11,200 lines
+  (Rust and Java) of the vendored gpui-mobile fork.
 
 Problems and gaps:
 
 - **Android.** Android is a required platform for Proscenium in the long run, so this is
-  the gap that weighs most. Neither GPUI nor gpui-kit ships an Android platform. The third-party
-  [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile) implements one for Android
-  and iOS: wgpu (Vulkan or GL), cosmic-text, IME through an `InputConnection`, a file
-  picker and a video player. It pins `gpui-pre` 0.3.12, the GPUI of gpui-kit 0.10, two
-  releases behind. This client's unchanged views, plus a 60-line `android_main`, build
-  against gpui-kit 0.10 and gpui-mobile with NDK r30 for `aarch64-linux-android` and
-  `x86_64-linux-android`. gpui-mobile's example Gradle project, with the application id and
-  library name changed, packages it into an APK with AGP 9.3 (248 MB for a debug build with
-  debug info stripped).
-  On the x86_64 Android 16 (API 36) image in Android Emulator 37.3.10 the client runs: the
-  node starts and reaches the relays, the feed shows avatars and images fetched from the
-  demo peer over iroh, CJK and Hebrew text render, touch scrolling and taps work, text typed
-  in the emulator reaches the `Textarea`, and a direct message sent with the Send button is
-  delivered and answered. What it took, and what is still missing:
+  the gap that weighs most. Neither GPUI nor gpui-kit ships an Android platform. The
+  third-party [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile) implements one
+  for Android and iOS: wgpu (Vulkan or GL), cosmic-text, IME through an
+  `InputConnection`, and a file picker. Upstream pins `gpui-pre` 0.3.12, the GPUI of
+  gpui-kit 0.10, so the client carries an Android-only fork in `vendor/gpui-mobile`, moved
+  to 0.3.15. The move itself needed no code changes: the platform methods GPUI added since
+  have default implementations. The fork leaves out iOS, gpui-mobile's UI components and
+  its optional packages (notifications, permissions, camera and the rest), adds the
+  keyboard inset, opening URLs and the system clipboard, and keeps the Java half of the
+  platform (five classes) beside the Rust. Every gpui-kit upgrade that moves GPUI means
+  moving the fork too.
+  On the x86_64 Android 16 (API 36) image in Android Emulator 37.3.10, the current client
+  runs from the APK that `android/build.sh` builds:
+  - Seen working: the node starts; the terms, welcome, recovery phrase, profile setup and
+    Stage pages; the narrow layout's bottom bar with all its icons and its More menu;
+    taps; typed text; the soft keyboard; copying and pasting through Android's clipboard
+    (a paste after restarting the app shows the text copied before); and emoji.
+  - An earlier build (gpui-kit 0.10 and upstream gpui-mobile, with gpui-mobile's example
+    Gradle project) also showed the feed with avatars and images fetched from the demo
+    peer over iroh, CJK and Hebrew text, touch scrolling, and a direct message sent and
+    answered. The current build has not been fed by the demo peer.
+  - The soft keyboard: upstream reports only the safe area and leaves the keyboard inset
+    (`ime`) at zero, and with edge-to-edge (target SDK 35 and up) Android does not resize
+    the window either, so the keyboard covered the bottom of the window. The fork passes
+    `WindowInsets.Type.ime()` from a window-insets listener in `GpuiInputActivity` to the
+    native side as GPUI's `ime` inset; the root view's padding by `Window::insets()` then
+    keeps the page and the bottom bar above the keyboard. A focused input low on a page
+    that does not scroll can still end up under the bottom bar when the keyboard is tall.
+  - Emoji: Android 16's own emoji font is COLRv1, which the text system cannot draw;
+    gpui-mobile falls back to a color-bitmap Noto Color Emoji in the APK's assets.
+  - Opening URLs (links in posts) starts an `ACTION_VIEW` intent; it has not been
+    exercised, as that needs a post with a link.
   - The API 36.1 and 37 images abort surfaceflinger every few seconds in the guest gralloc
     mapper (`Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma`), with every
     GPU mode and on emulator 37.2.13 and 37.3.10 alike. The API 36 image does not.
   - A debug build crashes in the emulator's Vulkan driver (`vulkan.ranchu.so`, in
     `vkSetDebugUtilsObjectNameEXT`). GPUI creates its wgpu instance with
     `InstanceFlags::default()`, which turns on validation and debug labels when
-    `wgpu-types` is built with debug assertions. Building it without them
-    (`[profile.dev.package.wgpu-types] debug-assertions = false`) avoids the crash.
-  - The window spans the whole screen; the root view pads itself by `Window::insets()` to
-    stay clear of the status and navigation bars. gpui-mobile reports only the safe area on
-    Android and leaves the keyboard inset (`ime`) at zero, so the soft keyboard covers the
-    message input while it is open. With edge-to-edge (target SDK 35 and up) the window is
-    not resized for the keyboard either. `android/gpui-mobile-ime-insets.patch` passes
-    `WindowInsets.Type.ime()` from a window-insets listener in `GpuiInputActivity` to the
-    native side, which reports it as GPUI's `ime` inset and `keyboard_height()`; the
-    client's padding already includes it. The patch type-checks for Android but has not
-    yet run on a device.
+    `wgpu-types` is built with debug assertions. `android/build.sh` builds it without them.
   - gpui-mobile's input connection turns the soft keyboard's Enter key and editor action
     into a typed newline. GPUI never sees an `enter` keystroke, so submit-on-Enter cannot
     fire; hence the Send button.
-  - Every gpui-kit upgrade would also have to wait for gpui-mobile to follow, or need a
-    fork.
-  - With gpui-kit 0.12 the client type-checks and passes clippy for
-    `x86_64-linux-android` except for the one line that starts the application:
-    `gpui_kit::application()` exists on desktop only, and mobile apps pass their platform
-    to `Application::with_platform`. The video player is not built for Android (its
-    dependency is under `cfg(not(any(target_os = "android", target_os = "ios")))`), so
-    GStreamer stays out of the Android dependency tree.
-  - What the Tauri app takes from Tauri on Android, and where gpui-mobile (commit
-    `5f6afdb`) offers it. Read from gpui-mobile's source, not yet run:
+  - The video player is not built for Android (its dependency is under
+    `cfg(not(any(target_os = "android", target_os = "ios")))`), so GStreamer stays out of
+    the Android dependency tree.
+  - What the Tauri app takes from Tauri on Android, and where upstream gpui-mobile (commit
+    `5f6afdb`) offers it in the packages the fork leaves out, to be brought back from
+    upstream when needed. Read from its source, not yet run:
     - Local notifications (`tauri-plugin-notification`, sent from the layout): its
       `notifications` package.
     - `proscenium://` links (`tauri-plugin-deep-link` and the manifest's intent filter):
       `deeplink`, with `set_deep_link_handler` and `get_initial_link`; the intent filter
-      would move to its activity's manifest.
+      would move to the app's manifest.
     - The microphone permission. The Tauri app gets `RECORD_AUDIO` granted by calling the
       webview's `getUserMedia` (`src/lib/microphone.ts`), because the Rust side cannot ask.
       gpui-mobile's `permission_handler` asks directly
-      (`Permission::Microphone` is `android.permission.RECORD_AUDIO`).
+      (`Permission::Microphone` is `android.permission.RECORD_AUDIO`). Until then a stage
+      or call on Android has no microphone.
     - The core's own JNI code (`audio/android.rs`, through `ndk_context`): android-activity
       0.6.1, which gpui-mobile runs on, initializes `ndk-context` (`src/init.rs`).
     - Haptics (`tauri-plugin-haptics`): `vibration`, with `haptic_feedback`.
-    - Opening links (`tauri-plugin-opener`): `url_launcher`.
-    - Picking and saving files (`tauri-plugin-dialog`): `file_selector`, with `open_files`
-      and `get_save_path`.
+    - Saving files (`tauri-plugin-dialog`): `file_selector`'s `get_save_path`. Picking
+      files is in the platform (`GpuiPathPicker`).
     - The QR scanner (`tauri-plugin-barcode-scanner`, used to follow a profile and to link
       a device): no equivalent. `camera` gives a preview and `take_picture`; decoding
       would be done in Rust, such as with `rqrr`, which this client's QR test already
@@ -410,7 +440,8 @@ Problems and gaps:
   playback on a real desktop and real sound output are untried. A video scrolled out of
   view keeps playing, as one in a web page does, until paused, closed or the page
   changes. There is no fullscreen, and nothing streams: each file plays from a complete
-  copy of its blob on disk. On mobile, gpui-mobile's player overlays a native view.
+  copy of its blob on disk. Upstream gpui-mobile's `video_player` package overlays a native
+  Android view; the fork leaves it out, so Android has no player yet.
 - **Stage and calls.** Their audio needs nothing from the webview: the core captures,
   encodes and plays it itself (cpal and Opus, `audio/` and `stage/`), so a GPUI client
   only adds their UI. That UI is tested from the node's events alone: creating or

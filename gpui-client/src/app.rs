@@ -480,7 +480,7 @@ impl AppView {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
     pub fn cache(&self) -> &Entity<Cache> {
         &self.cache
     }
