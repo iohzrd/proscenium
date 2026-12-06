@@ -644,19 +644,25 @@ impl MessagesView {
                                         .truncate()
                                         .child(cache.display_name(&peer)),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(relative_time(convo.last_message_at)),
-                                ),
+                                .when(convo.last_message_at > 0, |row| {
+                                    row.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(relative_time(convo.last_message_at)),
+                                    )
+                                }),
                         )
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
                                 .truncate()
-                                .child(convo.last_message_preview.clone()),
+                                .child(if convo.last_message_preview.is_empty() {
+                                    "No messages".to_string()
+                                } else {
+                                    convo.last_message_preview.clone()
+                                }),
                         ),
                 )
                 .when(convo.unread_count > 0, |row| {
@@ -694,6 +700,20 @@ impl MessagesView {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.conversations_scroll)
+                            .when(self.conversations.is_empty(), |list| {
+                                list.child(
+                                    v_flex()
+                                        .p_3()
+                                        .gap_1()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("No conversations yet.")
+                                        .child(
+                                            "Paste a public key above, or send a message \
+                                             from a user's profile.",
+                                        ),
+                                )
+                            })
                             .children(rows),
                     )
                     .vertical_scrollbar(&self.conversations_scroll),
