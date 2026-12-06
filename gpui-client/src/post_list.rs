@@ -3,10 +3,11 @@ use crate::composer::{ComposeTarget, Composer, ComposerEvent};
 use crate::post::{CardActions, ClickHandler, is_repost, post_card};
 use crate::util::{AUTO_FETCH_MAX_BYTES, is_image, mentions};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, IntoElement, ListAlignment,
-    ListOffset, ListState, ParentElement, Styled, Subscription, Window, div, list, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, FontWeight, IntoElement,
+    ListAlignment, ListOffset, ListState, ParentElement, Styled, Subscription, Window, div, list,
+    px,
 };
 use proscenium_types::Post;
 use std::collections::HashSet;
@@ -22,11 +23,12 @@ pub trait PostListOwner: Sized + 'static {
     fn near_end(&mut self, cx: &mut Context<Self>);
 }
 
-/// Posts newest first, or oldest first, by timestamp and then id, in a virtual list. A
-/// reply or quote composer can be open under one of them.
+/// Posts newest first, or oldest first in a thread, by timestamp and then id, in a
+/// virtual list. A reply or quote composer can be open under one of them.
 pub struct PostList {
     posts: Vec<Post>,
-    oldest_first: bool,
+    /// The post whose thread this list shows.
+    thread: Option<String>,
     list: ListState,
     cache: Entity<Cache>,
     composing: Option<InlineComposer>,
@@ -58,16 +60,17 @@ impl PostList {
         });
         Self {
             posts: Vec::new(),
-            oldest_first: false,
+            thread: None,
             list,
             cache,
             composing: None,
         }
     }
 
-    /// Order the posts oldest first.
-    pub fn oldest_first(mut self) -> Self {
-        self.oldest_first = true;
+    /// Show the thread of the post `id`: oldest first, and without the reply context of
+    /// replies to that post.
+    pub fn thread(mut self, id: String) -> Self {
+        self.thread = Some(id);
         self
     }
 
@@ -219,7 +222,7 @@ impl PostList {
             .into_iter()
             .filter(|p| !shown.contains(p.id.as_str()))
             .collect();
-        sort(&mut older, self.oldest_first);
+        sort(&mut older, self.thread.is_some());
         let start = self.posts.len();
         let count = older.len();
         self.posts.extend(older);
@@ -240,14 +243,23 @@ impl PostList {
                         let list = this.posts();
                         let post = &list.posts[ix];
                         let actions = card_actions(post, cx);
-                        let card = post_card(post, &list.cache, actions, cx);
-                        match &list.composing {
-                            Some(inline) if inline.card == post.id => v_flex()
-                                .child(card)
-                                .child(inline.composer.clone())
-                                .into_any_element(),
-                            _ => card.into_any_element(),
+                        let context = list.thread.is_none() || post.reply_to != list.thread;
+                        let card = post_card(post, &list.cache, actions, context, cx);
+                        let composer = list
+                            .composing
+                            .as_ref()
+                            .filter(|inline| inline.card == post.id)
+                            .map(|inline| inline.composer.clone());
+                        let heading = (list.thread.as_ref() == Some(&post.id))
+                            .then(|| replies_heading(&post.id, &list.cache, cx));
+                        if composer.is_none() && heading.is_none() {
+                            return card.into_any_element();
                         }
+                        v_flex()
+                            .child(card)
+                            .children(composer)
+                            .children(heading)
+                            .into_any_element()
                     }),
                 )
                 .size_full(),
@@ -284,6 +296,28 @@ fn card_actions<V: PostListOwner>(post: &Post, cx: &mut Context<V>) -> CardActio
     }
 }
 
+/// The heading between a thread's post and its replies, with the number of replies
+/// stored.
+fn replies_heading(id: &str, cache: &Entity<Cache>, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let replies = cache
+        .read(cx)
+        .engagement(id)
+        .map(|engagement| engagement.counts.replies);
+    let text = match replies {
+        Some(0) => "No replies yet.".to_string(),
+        Some(n) => format!("Replies ({n})"),
+        None => "Replies".to_string(),
+    };
+    div()
+        .px_4()
+        .py_2()
+        .border_b_1()
+        .border_color(theme.border)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+}
+
 fn sort(posts: &mut [Post], oldest_first: bool) {
     posts.sort_by(|a, b| {
         let order = (a.timestamp, &a.id).cmp(&(b.timestamp, &b.id));
@@ -296,7 +330,11 @@ pub fn load_related(posts: &[Post], cache: &Entity<Cache>, cx: &mut App) {
     let mut pubkeys = Vec::new();
     let mut images = Vec::new();
     let ids: Vec<String> = posts.iter().map(|p| p.id.clone()).collect();
-    let quoted: Vec<String> = posts.iter().filter_map(|p| p.quote_of.clone()).collect();
+    let related: Vec<String> = posts
+        .iter()
+        .flat_map(|p| [p.quote_of.clone(), p.reply_to.clone()])
+        .flatten()
+        .collect();
     for post in posts {
         pubkeys.push(post.author.clone());
         pubkeys.extend(post.reply_to_author.clone());
@@ -312,7 +350,7 @@ pub fn load_related(posts: &[Post], cache: &Entity<Cache>, cx: &mut App) {
     cache.update(cx, |cache, cx| {
         cache.load_profiles(pubkeys, cx);
         cache.load_engagement(ids, cx);
-        cache.load_posts(quoted, cx);
+        cache.load_posts(related, cx);
         for ticket in images {
             cache.load_image(ticket, Some(AUTO_FETCH_MAX_BYTES), cx);
         }

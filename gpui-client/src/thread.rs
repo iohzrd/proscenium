@@ -31,7 +31,7 @@ pub struct ThreadView {
 
 impl ThreadView {
     pub fn new(id: String, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
-        let posts = PostList::new(cache.clone(), cx).oldest_first();
+        let posts = PostList::new(cache.clone(), cx).thread(id.clone());
         let mut this = Self {
             id,
             _subscriptions: vec![cx.observe(&cache, |_, _, cx| cx.notify())],
@@ -161,10 +161,16 @@ impl Render for ThreadView {
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Post"));
         let body = match self.found {
             Some(true) => self.posts.element(cx),
-            Some(false) => div()
+            Some(false) => v_flex()
                 .p_4()
+                .gap_1()
                 .text_color(theme.muted_foreground)
                 .child("This post is not stored on this device.")
+                .child(
+                    div()
+                        .text_sm()
+                        .child("It may not have been synced yet. Try its author's profile."),
+                )
                 .into_any_element(),
             None => div()
                 .p_4()
@@ -236,6 +242,8 @@ mod tests {
         assert_eq!(shown(cx), ["From Bea", "First reply", "Second reply"]);
         assert!(shows(window, &format!("author-{}", first.id), cx));
         assert!(shows(window, &format!("author-{}", second.id), cx));
+        // Replies to the post do not repeat it above themselves.
+        assert!(!shows(window, &format!("context-{}", first.id), cx));
 
         // A reply written in the thread shows at its end.
         click(window, &format!("reply-{}", post.id), cx);
@@ -283,11 +291,22 @@ mod tests {
         wait_until(cx, |cx| shows(window, &quoted, cx));
         click(window, &quoted, cx);
         wait_until(cx, |cx| thread(cx).is_some_and(|_| shown(cx).len() == 5));
-        let opened = thread(cx).map(|t| t.read_with(cx, |t, _| t.id().to_string()));
-        assert_eq!(opened, Some(post.id.clone()));
+        let opened = |cx: &mut TestAppContext| {
+            thread(cx).map(|t| t.read_with(cx, |t, _| t.id().to_string()))
+        };
+        assert_eq!(opened(cx), Some(post.id.clone()));
         cx.update(go_back);
         cx.run_until_parked();
         assert!(thread(cx).is_none());
+
+        // In the feed a reply starts with the post it replies to, which opens its thread.
+        let context = format!("context-{}", second.id);
+        wait_until(cx, |cx| shows(window, &context, cx));
+        click(window, &context, cx);
+        cx.run_until_parked();
+        assert_eq!(opened(cx), Some(post.id.clone()));
+        cx.update(go_back);
+        cx.run_until_parked();
 
         // A post not stored here says so.
         cx.update(|cx| open_thread("missing".into(), cx));

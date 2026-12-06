@@ -353,8 +353,10 @@ impl AppView {
         match event {
             AppEvent::FeedUpdated | AppEvent::MentionedInPost(_) => {
                 self.feed.update(cx, |feed, cx| feed.refresh(cx));
-                self.cache
-                    .update(cx, |cache, cx| cache.reload_engagement(cx));
+                self.cache.update(cx, |cache, cx| {
+                    cache.reload_engagement(cx);
+                    cache.reload_missing(cx);
+                });
                 for profile in self.profiles() {
                     profile.update(cx, |profile, cx| profile.refresh(cx));
                 }

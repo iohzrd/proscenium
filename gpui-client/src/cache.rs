@@ -51,8 +51,15 @@ pub struct Cache {
     engagement_reload: Option<Task<()>>,
     /// Pubkeys offered for mentions in every composer: follows and followers.
     mention_users: Vec<String>,
-    /// Quoted and reposted posts by id, `None` while loading or when not stored.
-    posts: HashMap<String, Option<Post>>,
+    /// Quoted, reposted and replied-to posts by id.
+    posts: HashMap<String, Stored>,
+}
+
+/// A post looked up in storage.
+enum Stored {
+    Loading,
+    Missing,
+    Found(Box<Post>),
 }
 
 impl Cache {
@@ -96,9 +103,31 @@ impl Cache {
         self.media.get(ticket)
     }
 
-    /// A quoted or reposted post, once loaded from storage.
+    /// A quoted, reposted or replied-to post, once loaded from storage.
     pub fn post(&self, id: &str) -> Option<&Post> {
-        self.posts.get(id)?.as_ref()
+        match self.posts.get(id)? {
+            Stored::Found(post) => Some(post),
+            Stored::Loading | Stored::Missing => None,
+        }
+    }
+
+    /// Whether the post `id` was looked up and is not stored.
+    pub fn is_missing(&self, id: &str) -> bool {
+        matches!(self.posts.get(id), Some(Stored::Missing))
+    }
+
+    /// Look up again the posts that were not stored, as they may have arrived since.
+    pub fn reload_missing(&mut self, cx: &mut Context<Self>) {
+        let missing: Vec<String> = self
+            .posts
+            .iter()
+            .filter(|(_, stored)| matches!(stored, Stored::Missing))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &missing {
+            self.posts.remove(id);
+        }
+        self.load_posts(missing, cx);
     }
 
     /// Load the stored posts `ids` that were not requested before, with their authors'
@@ -112,40 +141,44 @@ impl Cache {
             return;
         }
         for id in &missing {
-            self.posts.insert(id.clone(), None);
+            self.posts.insert(id.clone(), Stored::Loading);
         }
+        let requested = missing.clone();
         let lookup = Node::global(cx).call(move |state| async move {
             let mut found = Vec::new();
             for id in missing {
-                if let Some(post) = api::get_post(&state, id).await? {
-                    found.push(post);
+                match api::get_post(&state, id.clone()).await {
+                    Ok(Some(post)) => found.push(post),
+                    Ok(None) => {}
+                    Err(e) => log::warn!("loading post {id}: {e}"),
                 }
             }
             Ok(found)
         });
-        cx.spawn(async move |this, cx| match lookup.await {
-            Ok(found) => {
-                let _ = this.update(cx, |this, cx| {
-                    this.load_profiles(found.iter().map(|p| p.author.clone()), cx);
-                    this.load_engagement(found.iter().map(|p| p.id.clone()), cx);
-                    for attachment in found.iter().flat_map(|p| &p.media) {
-                        if is_image(&attachment.mime_type)
-                            && attachment.size <= AUTO_FETCH_MAX_BYTES
-                        {
-                            this.load_image(
-                                attachment.ticket.clone(),
-                                Some(AUTO_FETCH_MAX_BYTES),
-                                cx,
-                            );
-                        }
+        cx.spawn(async move |this, cx| {
+            let found = lookup.await.unwrap_or_else(|e| {
+                log::warn!("loading posts: {e}");
+                Vec::new()
+            });
+            let _ = this.update(cx, |this, cx| {
+                this.load_profiles(found.iter().map(|p| p.author.clone()), cx);
+                this.load_engagement(found.iter().map(|p| p.id.clone()), cx);
+                for attachment in found.iter().flat_map(|p| &p.media) {
+                    if is_image(&attachment.mime_type) && attachment.size <= AUTO_FETCH_MAX_BYTES {
+                        this.load_image(attachment.ticket.clone(), Some(AUTO_FETCH_MAX_BYTES), cx);
                     }
-                    for post in found {
-                        this.posts.insert(post.id.clone(), Some(post));
+                }
+                for post in found {
+                    this.posts
+                        .insert(post.id.clone(), Stored::Found(Box::new(post)));
+                }
+                for id in requested {
+                    if let Some(stored @ Stored::Loading) = this.posts.get_mut(&id) {
+                        *stored = Stored::Missing;
                     }
-                    cx.notify();
-                });
-            }
-            Err(e) => log::warn!("loading quoted posts: {e}"),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -385,5 +418,45 @@ impl Cache {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_node::{TestNode, wait_until};
+    use gpui_kit::{AppContext, TestAppContext};
+
+    #[gpui_kit::test]
+    fn a_post_not_stored_is_missing_until_it_arrives(cx: &mut TestAppContext) {
+        let node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let own = node.run(|state| async move {
+            api::create_post(&state, "Mine".into(), None, None, None, None, None).await
+        });
+        let theirs = peer.run(|state| async move {
+            api::create_post(&state, "Theirs".into(), None, None, None, None, None).await
+        });
+        let cache = cx.new(|_| Cache::new());
+        let (own, theirs) = (own.id, theirs.id);
+        cache.update(cx, |cache, cx| {
+            cache.load_posts([own.clone(), theirs.clone(), "unknown".into()], cx)
+        });
+        wait_until(cx, |cx| cache.read_with(cx, |c, _| c.is_missing(&theirs)));
+        cache.read_with(cx, |cache, _| {
+            assert_eq!(cache.post(&own).map(|p| p.content.as_str()), Some("Mine"));
+            assert!(cache.is_missing("unknown"));
+        });
+
+        node.befriend(&peer);
+        let bea = peer.pubkey();
+        node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        cache.update(cx, |cache, cx| cache.reload_missing(cx));
+        wait_until(cx, |cx| {
+            cache.read_with(cx, |c, _| c.post(&theirs).is_some())
+        });
+        assert!(cache.read_with(cx, |c, _| c.is_missing("unknown")));
     }
 }

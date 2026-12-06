@@ -17,6 +17,9 @@ use gpui_kit::{
 use proscenium_core::api;
 use proscenium_types::{MediaAttachment, Post, short_id};
 
+/// Characters of a replied-to post shown above the reply, as in the Svelte reply context.
+const REPLY_PREVIEW_CHARS: usize = 100;
+
 /// Characters of a quoted post shown under the quote, as in the Svelte embed.
 const QUOTE_PREVIEW_CHARS: usize = 200;
 
@@ -78,8 +81,15 @@ pub fn is_repost(post: &Post) -> bool {
 }
 
 /// A post in a list. A repost shows the post it reposts once that is loaded, and a quote
-/// shows the quoted post below its own text. Element ids name `post`, the list entry.
-pub fn post_card(post: &Post, cache: &Entity<Cache>, actions: CardActions, cx: &App) -> Div {
+/// shows the quoted post below its own text. With `reply_context`, a reply starts with the
+/// post it replies to. Element ids name `post`, the list entry.
+pub fn post_card(
+    post: &Post,
+    cache: &Entity<Cache>,
+    actions: CardActions,
+    reply_context: bool,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     let data = cache.read(cx);
     let repost = is_repost(post);
@@ -144,13 +154,21 @@ pub fn post_card(post: &Post, cache: &Entity<Cache>, actions: CardActions, cx: &
         );
     }
     card = card.child(header);
-    if let Some(author) = &shown.reply_to_author {
+    if repost
+        && post
+            .quote_of
+            .as_deref()
+            .is_some_and(|id| data.is_missing(id))
+    {
         card = card.child(
             div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(format!("Replying to {}", data.display_name(author))),
+                .child("Reposted post unavailable"),
         );
+    }
+    if let Some(parent) = shown.reply_to.as_deref().filter(|_| reply_context) {
+        card = card.child(reply_context_line(&post.id, parent, data, cx));
     }
     if !shown.content.is_empty() {
         card = card.child(
@@ -176,6 +194,28 @@ pub fn post_card(post: &Post, cache: &Entity<Cache>, actions: CardActions, cx: &
     }
     if let Some(quoted) = quoted.filter(|_| !repost) {
         card = card.child(quoted_post(&post.id, quoted, data, cx));
+    } else if let Some(id) = post
+        .quote_of
+        .as_deref()
+        .filter(|id| !repost && data.is_missing(id))
+    {
+        card = card.child(
+            div()
+                .id(SharedString::from(format!("quoted-{}", post.id)))
+                .test_support()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .child("Quoted post unavailable")
+                .on_click({
+                    let id = id.to_string();
+                    move |_, _, cx| open_thread(id.clone(), cx)
+                }),
+        );
     }
     card.children(post_actions(post, shown, cache, actions, cx))
 }
@@ -206,6 +246,39 @@ fn delete(id: String, cache: Entity<Cache>, window: &mut Window, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// The post that the list entry `card` replies to, `parent`: its author and the start of
+/// its text once loaded. Clicking it opens the parent's thread.
+fn reply_context_line(card: &str, parent: &str, cache: &Cache, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let line = match cache.post(parent) {
+        Some(parent) if parent.content.is_empty() => {
+            format!("In reply to {}", cache.display_name(&parent.author))
+        }
+        Some(parent) => format!(
+            "In reply to {}: {}",
+            cache.display_name(&parent.author),
+            preview(&parent.content, REPLY_PREVIEW_CHARS)
+        ),
+        None => "In reply to a post".to_string(),
+    };
+    let parent = parent.to_string();
+    div()
+        .id(SharedString::from(format!("context-{card}")))
+        .test_support()
+        .min_w_0()
+        .truncate()
+        .px_2()
+        .py_1()
+        .border_l_2()
+        .border_color(theme.border)
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .cursor_pointer()
+        .hover(|style| style.text_color(theme.foreground))
+        .child(line)
+        .on_click(move |_, _, cx| open_thread(parent.clone(), cx))
 }
 
 /// The post quoted by the list entry `card`: its author and the start of its text.

@@ -76,8 +76,10 @@ other over loopback, with each endpoint told the other's address, so no network 
   actions. Reply and Quote open a composer inside the post's list row, as Svelte's
   `PostFeed` does; `ListState::remeasure_items` makes the list measure that row again.
   A quote without text is a repost. Views that own a list implement `PostListOwner`. A
-  repost card shows the post reposted and a quote shows the start of the quoted post, both
-  loaded from storage (`api::get_post`) into the cache. Post and message text is a selectable gpui-component `TextView`, fed Markdown
+  repost card shows the post reposted, a quote shows the start of the quoted post, and a
+  reply starts with the author and the start of the post it replies to, all loaded from
+  storage (`api::get_post`) into the cache, which remembers the ones not stored ("Quoted
+  post unavailable") and looks for them again after each feed update. Post and message text is a selectable gpui-component `TextView`, fed Markdown
   that `util::body_markdown` escapes so that the text renders literally; mentions become
   `@Name` links to the profile and web addresses become links that open in the browser. Images are
   `gpui::Image`s from blob bytes, sized from their headers (`util::probe_image`).
@@ -104,8 +106,8 @@ other over loopback, with each endpoint told the other's address, so no network 
   asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
 - `thread.rs`: a post and its direct replies, oldest first, as on the Svelte post page:
   the post from `api::get_post`, then replies a page at a time from `api::get_replies`
-  after the last one shown. Feed updates and own replies look for newer replies.
-  A post that is not in storage says so.
+  after the last one shown, under a "Replies (n)" heading counted from storage. Feed
+  updates and own replies look for newer replies. A post that is not in storage says so.
 - `attachments.rs`: files picked with `App::prompt_for_paths` and added to the blob store,
   shown with Remove buttons; the composer and the message input share it. The headless
   tests answer the prompt with `simulate_path_prompt_response`.
