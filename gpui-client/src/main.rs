@@ -7,6 +7,7 @@
 mod accent;
 mod activity;
 mod app;
+mod assets;
 mod attachments;
 mod cache;
 mod call;
@@ -71,44 +72,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pubkey = runtime.block_on(proscenium_core::api::get_pubkey(&state))?;
     let node = Node::new(state, runtime.handle().clone(), pubkey);
 
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
-        cx.set_global(node);
+    gpui_kit::application()
+        .with_assets(assets::AppAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            cx.set_global(node);
 
-        // GPUI gives quit handlers a fraction of a second, and the node may need several
-        // seconds to close its connections, so the handler blocks until it is done.
-        cx.on_app_quit(|cx| {
-            Node::global(cx).shutdown_blocking();
-            async {}
-        })
-        .detach();
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            // GPUI gives quit handlers a fraction of a second, and the node may need several
+            // seconds to close its connections, so the handler blocks until it is done.
+            cx.on_app_quit(|cx| {
+                Node::global(cx).shutdown_blocking();
+                async {}
+            })
+            .detach();
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1100.), px(820.)),
+                    cx,
+                ))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Proscenium (GPUI)".into()),
+                    ..Default::default()
+                }),
+                app_id: Some("com.proscenium.gpui".into()),
+                ..Default::default()
+            };
+            if let Err(e) = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| AppView::new(rx, window, cx))
+            }) {
+                log::error!("failed to open the window: {e}");
                 cx.quit();
             }
-        })
-        .detach();
-
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1100.), px(820.)),
-                cx,
-            ))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Proscenium (GPUI)".into()),
-                ..Default::default()
-            }),
-            app_id: Some("com.proscenium.gpui".into()),
-            ..Default::default()
-        };
-        if let Err(e) = gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| AppView::new(rx, window, cx))
-        }) {
-            log::error!("failed to open the window: {e}");
-            cx.quit();
-        }
-    });
+        });
     Ok(())
 }

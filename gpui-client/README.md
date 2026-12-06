@@ -63,13 +63,19 @@ plays through a fakesink.
 
 ## How it is built
 
+- `assets.rs`: the icons, registered with `Application::with_assets`: gpui-kit's
+  default bundle, which gpui-component's checkboxes, dialogs, selects and inputs draw,
+  and the five Lucide icons of the bottom bar that it lacks, embedded with
+  `icon_assets!`. Without a registered source every icon is blank.
 - `node.rs`: the node runs on its own Tokio runtime. GPUI has its own executors, so views
   start node operations on that runtime and await the `JoinHandle`, which any executor can
   poll. `GpuiFrontend` implements `proscenium_core::host::Frontend` by sending events,
   confirmations and restart requests over a channel that the window's task drains.
-- `app.rs`: navigation (a sidebar, or a top bar in a window narrower than 600 px, with
-  gpui-component's `Badge` counting unread notifications and messages on the Activity
-  and Messages buttons), the
+- `app.rs`: navigation (a sidebar, with gpui-component's `Badge` counting unread
+  notifications and messages on the Activity and Messages buttons; in a window narrower
+  than 600 px, the Svelte `BottomNav`: Feed, Activity, Messages, Discover and Stage in a
+  bar along the bottom, and the own profile, Follows and Preferences in its More menu),
+  the
   node event loop, confirmations (`Window::prompt`) and restart (`App::restart`). The root
   view is padded by `Window::insets()`, which is zero on desktop. Views anywhere in the
   window open a profile or a thread through `app::open_profile` and `app::open_thread`,

@@ -18,13 +18,14 @@ use crate::servers::ServersView;
 use crate::stage::{self, LiveStage, StageIndicator, StageModel, StageView};
 use crate::thread::ThreadView;
 use crate::welcome::{Finished, WelcomeView};
+use gpui_kit::assets;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement,
     ParentElement, Pixels, PromptLevel, Render, StatefulInteractiveElement, Styled, Subscription,
-    Task, TestSupportExt, WeakEntity, Window, div, px,
+    Task, TestSupportExt, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use proscenium_core::api;
 use proscenium_core::host::AppEvent;
@@ -32,8 +33,11 @@ use proscenium_types::{CallEvent, CallState, MediaAttachment, Post, short_id};
 use std::collections::BTreeSet;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-/// Below this window width the navigation is a bar above the page instead of a sidebar.
+/// Below this window width the navigation is a bar below the page instead of a sidebar.
 const NARROW_WIDTH: Pixels = px(600.);
+
+/// The height of the bottom navigation bar.
+const TAB_BAR_HEIGHT: Pixels = px(56.);
 
 /// Most pages kept for going back.
 const MAX_HISTORY: usize = 20;
@@ -256,6 +260,8 @@ pub struct AppView {
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
     /// The lightbox opened and is to take the keyboard focus.
     focus_lightbox: bool,
+    /// The More menu of the bottom navigation bar is open.
+    more_open: bool,
     _events: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -298,6 +304,7 @@ impl AppView {
             history: Vec::new(),
             lightbox: None,
             focus_lightbox: false,
+            more_open: false,
             _subscriptions: vec![
                 cx.observe(&cache, |_, _, cx| cx.notify()),
                 // For the unread counts on the Activity and Messages buttons.
@@ -539,6 +546,7 @@ impl AppView {
     }
 
     fn page_changed(&mut self, cx: &mut Context<Self>) {
+        self.more_open = false;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.cache.update(cx, |cache, cx| cache.pause_players(cx));
         let shown = matches!(self.page, Page::Messages);
@@ -846,45 +854,185 @@ impl Render for AppView {
             return root.child(gate.clone()).into_any_element();
         }
 
+        // As the Svelte client's mobile header and `BottomNav`: five pages in a bar below
+        // the page, and the user's profile, Follows and Preferences in its More menu.
         if window.viewport_size().width < NARROW_WIDTH {
+            let header = h_flex()
+                .w_full()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(title.flex_1().min_w_0().truncate());
+            let own_page = matches!(&self.page, Page::Profile(p) if p.read(cx).pubkey() == own);
+            let more_active = own_page || matches!(self.page, Page::Follows | Page::Preferences);
+            let (active, muted) = (theme.primary, theme.muted_foreground);
+            let tab = |id: &'static str, label: &'static str, icon: Icon, on: bool, count| {
+                let color = if on { active } else { muted };
+                v_flex()
+                    .id(id)
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap_0p5()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(color)
+                    .child(
+                        Badge::new()
+                            .count(count)
+                            .child(icon.size_5().text_color(color)),
+                    )
+                    .child(label)
+            };
+            let page_tab = |id, label, icon: Icon, target: Page, count| {
+                tab(id, label, icon, self.page.same_kind(&target), count)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_page(target.clone(), cx)))
+            };
             let bar = h_flex()
                 .w_full()
-                .gap_1()
-                .px_3()
-                .py_2()
-                .items_center()
+                .h(TAB_BAR_HEIGHT)
+                .flex_none()
                 .bg(theme.sidebar)
-                .text_color(theme.sidebar_foreground)
-                .border_b_1()
+                .border_t_1()
                 .border_color(theme.sidebar_border)
+                .child(page_tab(
+                    "nav-feed",
+                    "Feed",
+                    Icon::new(assets::IconName::House),
+                    Page::Feed,
+                    0,
+                ))
+                .child(page_tab(
+                    "nav-activity",
+                    "Activity",
+                    Icon::new(IconName::Bell),
+                    Page::Activity,
+                    unread_notifications,
+                ))
+                .child(page_tab(
+                    "nav-messages",
+                    "Messages",
+                    Icon::new(assets::IconName::MessageCircle),
+                    Page::Messages,
+                    unread,
+                ))
+                .child(page_tab(
+                    "nav-discover",
+                    "Discover",
+                    Icon::new(assets::IconName::Compass),
+                    Page::Discover,
+                    0,
+                ))
+                .child(page_tab(
+                    "nav-stage",
+                    "Stage",
+                    Icon::new(assets::IconName::Radio),
+                    Page::Stage,
+                    0,
+                ))
                 .child(
-                    div()
-                        .id("own-profile")
-                        .test_support()
-                        .flex_shrink_0()
-                        .cursor_pointer()
-                        .on_click(own_profile)
-                        .child(avatar(cache, &own).small()),
-                )
-                .child(title.flex_1().min_w_0().truncate())
-                .child(feed_button)
-                .child(
-                    Badge::new()
-                        .count(unread_notifications)
-                        .child(activity_button),
-                )
-                .child(Badge::new().count(unread).child(messages_button))
-                .child(discover_button)
-                .child(follows_button)
-                .child(stage_button)
-                .child(preferences_button);
+                    tab(
+                        "nav-more",
+                        "More",
+                        Icon::new(IconName::Ellipsis),
+                        more_active,
+                        0,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.more_open = !this.more_open;
+                        cx.notify();
+                    })),
+                );
+            let item = |id: &'static str, label: &'static str, icon: Icon, on: bool| {
+                h_flex()
+                    .id(id)
+                    .test_support()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_color(if on { active } else { theme.foreground })
+                    .hover(|style| style.bg(theme.secondary))
+                    .child(icon.size_4())
+                    .child(label)
+            };
+            let more = self.more_open.then(|| {
+                v_flex()
+                    .id("more-menu")
+                    .test_support()
+                    .absolute()
+                    .right(insets.right + px(8.))
+                    .bottom(insets.bottom + TAB_BAR_HEIGHT + px(4.))
+                    .min_w(px(180.))
+                    .p_1()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .occlude()
+                    .child(
+                        item(
+                            "nav-profile",
+                            "Profile",
+                            Icon::new(IconName::User),
+                            own_page,
+                        )
+                        .on_click(own_profile),
+                    )
+                    .child(
+                        item(
+                            "nav-follows",
+                            "Follows",
+                            Icon::new(assets::IconName::Users),
+                            matches!(self.page, Page::Follows),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Follows, cx))),
+                    )
+                    .child(
+                        item(
+                            "nav-preferences",
+                            "Preferences",
+                            Icon::new(IconName::Settings),
+                            matches!(self.page, Page::Preferences),
+                        )
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.set_page(Page::Preferences, cx)),
+                        ),
+                    )
+            });
             return root
                 .child(
                     v_flex()
                         .size_full()
-                        .child(bar)
-                        .child(div().flex_1().w_full().min_h_0().child(page)),
+                        .child(header)
+                        .child(div().flex_1().w_full().min_h_0().child(page))
+                        .child(bar),
                 )
+                // Over the page, not the bar, whose tabs close the menu as they open a page.
+                .when(self.more_open, |root| {
+                    root.child(
+                        div()
+                            .id("more-backdrop")
+                            .test_support()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .bottom(insets.bottom + TAB_BAR_HEIGHT)
+                            .occlude()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.more_open = false;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .children(more)
                 .children(lightbox)
                 .children(self.call.clone())
                 .into_any_element();
@@ -952,8 +1100,8 @@ pub mod tests {
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AnyWindowHandle, Bounds, Point, ScrollDelta, SharedString, TestAppContext, WindowBounds,
-        WindowOptions, point, size,
+        AnyWindowHandle, Bounds, Point, ScrollDelta, SharedString, Size, TestAppContext,
+        WindowBounds, WindowOptions, point, size,
     };
 
     /// Open the app's window, fed by `node_messages`.
@@ -961,11 +1109,20 @@ pub mod tests {
         cx: &mut TestAppContext,
         node_messages: UnboundedReceiver<UiMessage>,
     ) -> (AnyWindowHandle, Entity<AppView>) {
+        open_sized(cx, node_messages, size(px(1000.), px(800.)))
+    }
+
+    /// Open the app's window at `window_size`.
+    pub fn open_sized(
+        cx: &mut TestAppContext,
+        node_messages: UnboundedReceiver<UiMessage>,
+        window_size: Size<Pixels>,
+    ) -> (AnyWindowHandle, Entity<AppView>) {
         cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
-                    size: size(px(1000.), px(800.)),
+                    size: window_size,
                 })),
                 ..Default::default()
             };
@@ -1029,6 +1186,85 @@ pub mod tests {
         let id = SharedString::from(id.to_string());
         cx.update_window(window, |_, window, cx| window.click(id, cx))
             .expect("app window");
+    }
+
+    /// A narrow window has the Svelte client's mobile layout: five pages in a bar along
+    /// the bottom, and the others in its More menu.
+    #[gpui_kit::test]
+    fn a_narrow_window_navigates_from_a_bottom_bar(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let (window, app) = open_sized(cx, node.take_events(), size(px(400.), px(700.)));
+        wait_until(cx, |cx| shows(window, "nav-more", cx));
+        let bounds = |id: &str, cx: &mut TestAppContext| {
+            let id = SharedString::from(id.to_string());
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(id).bounds()
+            })
+            .expect("app window")
+        };
+        let tabs = [
+            "nav-feed",
+            "nav-activity",
+            "nav-messages",
+            "nav-discover",
+            "nav-stage",
+            "nav-more",
+        ];
+        let mut left = px(0.);
+        for tab in tabs {
+            let tab = bounds(tab, cx);
+            assert_eq!(tab.bottom(), px(700.), "along the bottom");
+            assert!(tab.left() >= left, "in order");
+            left = tab.right();
+        }
+        assert!(left <= px(400.));
+        for hidden in [
+            "nav-profile",
+            "nav-follows",
+            "nav-preferences",
+            "own-profile",
+        ] {
+            assert!(!shows(window, hidden, cx), "{hidden}");
+        }
+
+        click(window, "nav-more", cx);
+        wait_until(cx, |cx| shows(window, "more-menu", cx));
+        assert!(bounds("more-menu", cx).bottom() <= bounds("nav-more", cx).top());
+        click(window, "nav-preferences", cx);
+        wait_until(cx, |cx| shows(window, "preferences-page", cx));
+        assert!(!shows(window, "more-menu", cx));
+
+        // The backdrop closes the menu; so does the More tab, and any tab.
+        click(window, "nav-more", cx);
+        wait_until(cx, |cx| shows(window, "more-backdrop", cx));
+        click(window, "more-backdrop", cx);
+        wait_until(cx, |cx| !shows(window, "more-menu", cx));
+        click(window, "nav-more", cx);
+        wait_until(cx, |cx| shows(window, "more-menu", cx));
+        click(window, "nav-more", cx);
+        wait_until(cx, |cx| !shows(window, "more-menu", cx));
+        click(window, "nav-more", cx);
+        wait_until(cx, |cx| shows(window, "more-menu", cx));
+        click(window, "nav-stage", cx);
+        wait_until(cx, |cx| shows(window, "stage-landing", cx));
+        assert!(!shows(window, "more-menu", cx));
+
+        click(window, "nav-more", cx);
+        wait_until(cx, |cx| shows(window, "nav-follows", cx));
+        click(window, "nav-follows", cx);
+        wait_until(cx, |cx| shows(window, "follows-list", cx));
+        click(window, "nav-more", cx);
+        wait_until(cx, |cx| shows(window, "nav-profile", cx));
+        click(window, "nav-profile", cx);
+        wait_until(cx, |cx| shows(window, "profile-name", cx));
+        assert!(!shows(window, "more-menu", cx));
+        app.read_with(cx, |app, cx| {
+            let shown = app.profile().map(|p| p.read(cx).pubkey().to_string());
+            assert_eq!(shown, Some(node.pubkey()));
+        });
     }
 
     #[gpui_kit::test]
