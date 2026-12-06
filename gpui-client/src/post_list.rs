@@ -31,6 +31,8 @@ pub struct PostList {
     scrolled_away: bool,
     /// The post whose thread this list shows.
     thread: Option<String>,
+    /// Whether cards name their author; a profile's list leaves out its owner.
+    authors: bool,
     list: ListState,
     cache: Entity<Cache>,
     composing: Option<InlineComposer>,
@@ -72,6 +74,7 @@ impl PostList {
             posts: Vec::new(),
             scrolled_away: false,
             thread: None,
+            authors: true,
             list,
             cache,
             composing: None,
@@ -83,6 +86,13 @@ impl PostList {
     /// replies to that post.
     pub fn thread(mut self, id: String) -> Self {
         self.thread = Some(id);
+        self
+    }
+
+    /// Leave out the author of each card, except on a repost of someone else's post, as
+    /// the Svelte profile does.
+    pub fn without_authors(mut self) -> Self {
+        self.authors = false;
         self
     }
 
@@ -347,7 +357,7 @@ impl PostList {
                         let thread_post = list.thread.as_ref() == Some(&post.id);
                         let actions = card_actions(post, thread_post, cx);
                         let context = list.thread.is_none() || post.reply_to != list.thread;
-                        let card = post_card(post, &list.cache, actions, context, cx);
+                        let card = post_card(post, &list.cache, actions, context, list.authors, cx);
                         let composer = list
                             .composing
                             .as_ref()

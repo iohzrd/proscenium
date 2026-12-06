@@ -139,7 +139,7 @@ impl ProfileView {
     pub fn new(pubkey: String, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
         let own = pubkey == Node::global(cx).pubkey();
         cache.update(cx, |cache, cx| cache.reload_profile(pubkey.clone(), cx));
-        let posts = PostList::new(cache.clone(), cx);
+        let posts = PostList::new(cache.clone(), cx).without_authors();
         let mut this = Self {
             pubkey,
             own,
@@ -1115,6 +1115,49 @@ mod tests {
             let notice = view.notice.as_deref().unwrap_or_default();
             assert!(notice.starts_with("Following failed"), "{notice}");
         });
+    }
+
+    #[gpui_kit::test]
+    fn profile_cards_name_only_the_authors_of_reposted_posts(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let theirs = peer.run(|state| async move {
+            api::create_post(&state, "From Bea".into(), None, None, None, None, None).await
+        });
+        node.befriend(&peer);
+        let bea = peer.pubkey();
+        node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        let own = node.run(|state| async move {
+            api::create_post(&state, "Mine".into(), None, None, None, None, None).await
+        });
+        let (id, author) = (theirs.id.clone(), theirs.author.clone());
+        let repost = node.run(move |state| async move {
+            api::create_post(
+                &state,
+                String::new(),
+                None,
+                None,
+                None,
+                Some(id),
+                Some(author),
+            )
+            .await
+        });
+        let (window, _app) = app::tests::open(cx, node.take_events());
+        let card = |what: &str, post: &Post| format!("{what}-{}", post.id);
+
+        // The feed names every author.
+        wait_until(cx, |cx| shows(window, &card("author", &repost), cx));
+        assert!(shows(window, &card("author", &own), cx));
+
+        // The own profile leaves out its owner but names Bea on the repost.
+        cx.update(|cx| app::open_profile(node.pubkey(), cx));
+        wait_until(cx, |cx| shows(window, &card("time", &own), cx));
+        wait_until(cx, |cx| shows(window, &card("author", &repost), cx));
+        assert!(!shows(window, &card("author", &own), cx));
     }
 
     #[gpui_kit::test]

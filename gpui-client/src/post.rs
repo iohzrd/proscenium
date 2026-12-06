@@ -89,6 +89,7 @@ pub fn post_card(
     cache: &Entity<Cache>,
     actions: CardActions,
     reply_context: bool,
+    show_author: bool,
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
@@ -100,22 +101,27 @@ pub fn post_card(
         _ => post,
     };
 
+    // As in the Svelte card, a post reposted from someone else names its author even
+    // where authors are left out.
     let header = h_flex()
         .gap_2()
         .items_center()
-        .child(author(
-            SharedString::from(format!("author-{}", post.id)),
-            &shown.author,
-            data,
-        ))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(format!("{} -", short_id(&shown.author))),
-        )
+        .when(show_author || shown.author != post.author, |header| {
+            header
+                .child(author(
+                    SharedString::from(format!("author-{}", post.id)),
+                    &shown.author,
+                    data,
+                ))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{} -", short_id(&shown.author))),
+                )
+        })
         .child({
             let id = shown.id.clone();
             div()

@@ -121,6 +121,7 @@ other over loopback, with each endpoint told the other's address, so no network 
   `Window::prompt`), mute and block, whom they follow and who follows them (asked
   of their device or a server, `get_remote_follows` / `get_remote_followers`; each list
   opens on a click, or says the user hides it), and their stored posts under a "Posts (n)" heading
+  (cards leave out the owner as author, naming only the author of a post they reposted)
   with how many are stored and, once their device was asked, how many it has. A filter
   bar lists only posts with images, videos, audio or other files, or without any
   (`get_user_posts`' media filter). Unfollowing, muting and
