@@ -512,7 +512,7 @@ impl ActivityView {
         };
         let mut body_is_card = false;
         let body = match notification.kind.as_str() {
-            "follower" | "follow_request" => {
+            "follower" => {
                 let actor = notification.actor.clone();
                 link(
                     format!("view-profile-{nid}"),
@@ -520,6 +520,11 @@ impl ActivityView {
                     Box::new(move |cx| open_profile(actor.clone(), cx)),
                 )
             }
+            "follow_request" => link(
+                format!("review-request-{nid}"),
+                "Review in Requests",
+                Box::new(crate::app::open_follow_requests),
+            ),
             _ => match shown_post(notification).and_then(|id| self.posts.get(id)) {
                 Some(Some(post)) => {
                     body_is_card = true;

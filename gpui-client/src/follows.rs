@@ -1,0 +1,906 @@
+//! The Follows page, as the Svelte one: whom the user follows (with following by Node
+//! ID), who follows them, follow requests, and the muted and blocked users.
+
+use crate::app::{open_profile, reload_feed};
+use crate::cache::Cache;
+use crate::node::Node;
+use crate::post::avatar;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement,
+    PromptLevel, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div,
+    prelude::*,
+};
+use proscenium_core::api::{self, FollowOutcome};
+use proscenium_core::error::CmdResult;
+use proscenium_types::{FollowRequestEntry, SocialGraphEntry, is_valid_pubkey, short_id};
+use std::collections::HashSet;
+use std::future::Future;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FollowsTab {
+    Following,
+    Followers,
+    Requests,
+}
+
+const TABS: [FollowsTab; 3] = [
+    FollowsTab::Following,
+    FollowsTab::Followers,
+    FollowsTab::Requests,
+];
+
+/// A collapsible list below the tabs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Resolved,
+    Muted,
+    Blocked,
+}
+
+impl Section {
+    fn key(self) -> &'static str {
+        match self {
+            Section::Resolved => "resolved",
+            Section::Muted => "muted",
+            Section::Blocked => "blocked",
+        }
+    }
+}
+
+/// A message about the last action, as the Svelte page's toast.
+struct Notice {
+    text: SharedString,
+    error: bool,
+}
+
+pub struct FollowsView {
+    cache: Entity<Cache>,
+    tab: FollowsTab,
+    follows: Vec<SocialGraphEntry>,
+    followers: Vec<SocialGraphEntry>,
+    requests: Vec<FollowRequestEntry>,
+    muted: Vec<String>,
+    blocked: Vec<String>,
+    open_sections: HashSet<&'static str>,
+    input: Entity<InputState>,
+    adding: bool,
+    notice: Option<Notice>,
+    /// The pubkey last copied, shown as "Copied!" for a moment.
+    copied: Option<String>,
+    _copied_reset: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Each user once, in the order first listed: a device can list a user twice.
+fn dedupe<T>(list: Vec<T>, key: impl Fn(&T) -> &str) -> Vec<T> {
+    let mut seen = HashSet::new();
+    list.into_iter()
+        .filter(|item| seen.insert(key(item).to_string()))
+        .collect()
+}
+
+impl FollowsView {
+    pub fn new(cache: Entity<Cache>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Paste a Node ID to follow..."));
+        let subscriptions = vec![
+            cx.observe(&cache, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                match event {
+                    InputEvent::PressEnter { .. } => this.follow_from_input(window, cx),
+                    // Follow is enabled only with text in the input.
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                }
+            }),
+        ];
+        let mut this = Self {
+            cache,
+            tab: FollowsTab::Following,
+            follows: Vec::new(),
+            followers: Vec::new(),
+            requests: Vec::new(),
+            muted: Vec::new(),
+            blocked: Vec::new(),
+            open_sections: HashSet::new(),
+            input,
+            adding: false,
+            notice: None,
+            copied: None,
+            _copied_reset: None,
+            _subscriptions: subscriptions,
+        };
+        this.reload(cx);
+        this
+    }
+
+    pub fn set_tab(&mut self, tab: FollowsTab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        cx.notify();
+    }
+
+    /// Read every list again, as the Svelte page does each time it opens.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.load_follows(cx);
+        self.load_followers(cx);
+        self.load_requests(cx);
+        self.load_muted(cx);
+        self.load_blocked(cx);
+    }
+
+    /// Run `fetch` on the node and give its result to `apply`, or show `failure`.
+    fn load<T: Send + 'static>(
+        &mut self,
+        fetch: impl Future<Output = CmdResult<T>> + 'static,
+        failure: &'static str,
+        apply: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(value) => apply(this, value, cx),
+                    Err(e) => {
+                        log::warn!("{failure}: {e}");
+                        this.show(failure, true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_profiles(&self, pubkeys: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
+        self.cache
+            .update(cx, |cache, cx| cache.load_profiles(pubkeys, cx));
+    }
+
+    pub fn load_follows(&mut self, cx: &mut Context<Self>) {
+        let fetch = Node::global(cx).call(|state| async move { api::get_follows(&state).await });
+        self.load(
+            fetch,
+            "Failed to load follows",
+            |this, list, cx| {
+                this.follows = dedupe(list, |f| &f.pubkey);
+                this.load_profiles(this.follows.iter().map(|f| f.pubkey.clone()), cx);
+            },
+            cx,
+        );
+    }
+
+    pub fn load_followers(&mut self, cx: &mut Context<Self>) {
+        let fetch = Node::global(cx).call(|state| async move { api::get_followers(&state).await });
+        self.load(
+            fetch,
+            "Failed to load followers",
+            |this, list, cx| {
+                this.followers = dedupe(list, |f| &f.pubkey);
+                this.load_profiles(this.followers.iter().map(|f| f.pubkey.clone()), cx);
+            },
+            cx,
+        );
+    }
+
+    pub fn load_requests(&mut self, cx: &mut Context<Self>) {
+        let fetch =
+            Node::global(cx).call(|state| async move { api::get_follow_requests(&state).await });
+        self.load(
+            fetch,
+            "Failed to load follow requests",
+            |this, list, cx| {
+                this.requests = dedupe(list, |r| &r.pubkey);
+                this.load_profiles(this.requests.iter().map(|r| r.pubkey.clone()), cx);
+            },
+            cx,
+        );
+    }
+
+    fn load_muted(&mut self, cx: &mut Context<Self>) {
+        let fetch =
+            Node::global(cx).call(|state| async move { api::get_muted_pubkeys(&state).await });
+        self.load(
+            fetch,
+            "Failed to load muted users",
+            |this, list, cx| {
+                this.muted = dedupe(list, |p| p);
+                this.load_profiles(this.muted.clone(), cx);
+            },
+            cx,
+        );
+    }
+
+    fn load_blocked(&mut self, cx: &mut Context<Self>) {
+        let fetch =
+            Node::global(cx).call(|state| async move { api::get_blocked_pubkeys(&state).await });
+        self.load(
+            fetch,
+            "Failed to load blocked users",
+            |this, list, cx| {
+                this.blocked = dedupe(list, |p| p);
+                this.load_profiles(this.blocked.clone(), cx);
+            },
+            cx,
+        );
+    }
+
+    fn show(&mut self, text: impl Into<SharedString>, error: bool) {
+        self.notice = Some(Notice {
+            text: text.into(),
+            error,
+        });
+    }
+
+    fn follow_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let node_id = self.input.read(cx).value().trim().to_lowercase();
+        if node_id.is_empty() || self.adding {
+            return;
+        }
+        if !is_valid_pubkey(&node_id) {
+            self.show("A Node ID is 64 hex digits", true);
+            cx.notify();
+            return;
+        }
+        self.adding = true;
+        self.notice = None;
+        let follow = Node::global(cx)
+            .call(move |state| async move { api::follow_user(&state, node_id, None).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = follow.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.adding = false;
+                let clear = match result {
+                    Ok(FollowOutcome::Followed) => {
+                        this.show("Followed", false);
+                        true
+                    }
+                    Ok(FollowOutcome::Pending) => {
+                        this.show(
+                            "Follow request sent. Their posts appear once they approve it.",
+                            false,
+                        );
+                        true
+                    }
+                    Ok(FollowOutcome::Denied) => {
+                        this.show("Follow request denied", true);
+                        false
+                    }
+                    Err(e) => {
+                        this.show(format!("Error: {e}"), true);
+                        false
+                    }
+                };
+                if clear {
+                    this.input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    this.load_follows(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Unfollow `pubkey` once the user confirms; their posts leave storage and the feed.
+    fn unfollow(&mut self, pubkey: String, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Unfollow this user?",
+            Some("Their posts will be deleted from your device."),
+            &["Unfollow", "Cancel"],
+            cx,
+        );
+        let node = Node::global(cx);
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let result = node
+                .call(move |state| async move { api::unfollow_user(&state, pubkey).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.load_follows(cx);
+                        reload_feed(cx);
+                    }
+                    Err(e) => this.show(format!("Error: {e}"), true),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Approve or deny the request of `pubkey`.
+    fn decide(&mut self, pubkey: String, approve: bool, cx: &mut Context<Self>) {
+        self.notice = None;
+        let decide = Node::global(cx).call(move |state| async move {
+            if approve {
+                api::approve_follow_request(&state, pubkey).await
+            } else {
+                api::deny_follow_request(&state, pubkey).await
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = decide.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(true) => this.show(if approve { "Approved" } else { "Denied" }, false),
+                    Ok(false) => this.show("The request is no longer pending", true),
+                    Err(e) => this.show(format!("Error: {e}"), true),
+                }
+                this.load_requests(cx);
+                if approve {
+                    this.load_followers(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Unmute or unblock `pubkey`; their posts return to the feed.
+    fn lift(&mut self, pubkey: String, section: Section, cx: &mut Context<Self>) {
+        self.notice = None;
+        let lift = Node::global(cx).call(move |state| async move {
+            match section {
+                Section::Blocked => api::unblock_user(&state, pubkey).await,
+                _ => api::unmute_user(&state, pubkey).await,
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = lift.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        match section {
+                            Section::Blocked => this.load_blocked(cx),
+                            _ => this.load_muted(cx),
+                        }
+                        reload_feed(cx);
+                    }
+                    Err(e) => this.show(format!("Error: {e}"), true),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn copy(&mut self, pubkey: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(pubkey.clone()));
+        self.copied = Some(pubkey);
+        self._copied_reset = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn pending(&self) -> impl Iterator<Item = &FollowRequestEntry> {
+        self.requests.iter().filter(|r| r.status == "pending")
+    }
+
+    /// A user in a list of `list`: their avatar, name and short id, which open their
+    /// profile, then `actions`.
+    fn person(
+        &self,
+        list: &str,
+        pubkey: &str,
+        online: Option<bool>,
+        actions: Vec<AnyElement>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let cache = self.cache.read(cx);
+        let name = cache.display_name(pubkey);
+        let short = short_id(pubkey).to_string();
+        let target = pubkey.to_string();
+        h_flex()
+            .id(SharedString::from(format!("{list}-{pubkey}")))
+            .test_support()
+            .gap_3()
+            .px_4()
+            .py_2()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("{list}-open-{pubkey}")))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_3()
+                    .items_center()
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| open_profile(target.clone(), cx))
+                    .child(avatar(cache, pubkey).flex_shrink_0())
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .when(*name != short, |this| {
+                                this.child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name.clone()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .font_family(theme.mono_font_family.clone())
+                                    .child(short),
+                            )
+                            .when_some(online, |this, online| {
+                                this.child(
+                                    div()
+                                        .id(SharedString::from(format!("{list}-status-{pubkey}")))
+                                        .test_support()
+                                        .text_xs()
+                                        .text_color(if online {
+                                            theme.success
+                                        } else {
+                                            theme.muted_foreground
+                                        })
+                                        .child(if online { "online" } else { "offline" }),
+                                )
+                            }),
+                    ),
+            )
+            .child(h_flex().flex_none().gap_2().children(actions))
+            .into_any_element()
+    }
+
+    fn copy_button(&self, list: &str, pubkey: &str, cx: &mut Context<Self>) -> AnyElement {
+        let copied = self.copied.as_deref() == Some(pubkey);
+        let target = pubkey.to_string();
+        Button::new(SharedString::from(format!("{list}-copy-{pubkey}")))
+            .label(if copied { "Copied!" } else { "Copy key" })
+            .small()
+            .outline()
+            .on_click(cx.listener(move |this, _, _, cx| this.copy(target.clone(), cx)))
+            .into_any_element()
+    }
+
+    fn empty(text: &'static str, cx: &Context<Self>) -> AnyElement {
+        div()
+            .p_4()
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+            .into_any_element()
+    }
+
+    fn following_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let empty = self.input.read(cx).value().trim().is_empty();
+        let add = h_flex()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .child(div().flex_1().child(Input::new(&self.input)))
+            .child(
+                Button::new("follow-node")
+                    .label(if self.adding {
+                        "Following..."
+                    } else {
+                        "Follow"
+                    })
+                    .small()
+                    .primary()
+                    .disabled(empty || self.adding)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.follow_from_input(window, cx)),
+                    ),
+            )
+            .into_any_element();
+        let mut rows = vec![add];
+        for follow in &self.follows {
+            let pubkey = follow.pubkey.clone();
+            let unfollow =
+                Button::new(SharedString::from(format!("unfollow-{pubkey}")))
+                    .label("Unfollow")
+                    .small()
+                    .danger()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.unfollow(pubkey.clone(), window, cx)
+                    }))
+                    .into_any_element();
+            let actions = vec![self.copy_button("following", &follow.pubkey, cx), unfollow];
+            rows.push(self.person("following", &follow.pubkey, None, actions, cx));
+        }
+        if self.follows.is_empty() {
+            rows.push(Self::empty(
+                "Not following anyone yet. Paste a Node ID above to follow someone!",
+                cx,
+            ));
+        }
+        rows
+    }
+
+    fn followers_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        for follower in &self.followers {
+            let actions = vec![self.copy_button("followers", &follower.pubkey, cx)];
+            rows.push(self.person(
+                "followers",
+                &follower.pubkey,
+                Some(follower.is_online),
+                actions,
+                cx,
+            ));
+        }
+        if rows.is_empty() {
+            rows.push(Self::empty(
+                "No followers yet. Share your Node ID for others to follow you!",
+                cx,
+            ));
+        }
+        rows
+    }
+
+    fn requests_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        for request in self.pending() {
+            let decision = |approve: bool, cx: &mut Context<Self>| {
+                let pubkey = request.pubkey.clone();
+                let button = Button::new(SharedString::from(format!(
+                    "{}-{}",
+                    if approve { "approve" } else { "deny" },
+                    request.pubkey
+                )))
+                .label(if approve { "Approve" } else { "Deny" })
+                .small()
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.decide(pubkey.clone(), approve, cx)),
+                );
+                if approve {
+                    button.primary()
+                } else {
+                    button.danger()
+                }
+                .into_any_element()
+            };
+            let actions = vec![decision(true, cx), decision(false, cx)];
+            rows.push(self.person("requests", &request.pubkey, None, actions, cx));
+        }
+        if rows.is_empty() {
+            rows.push(Self::empty("No pending follow requests.", cx));
+        }
+        let theme = cx.theme();
+        let resolved: Vec<AnyElement> = self
+            .requests
+            .iter()
+            .filter(|r| r.status != "pending")
+            .map(|request| {
+                let status = div()
+                    .id(SharedString::from(format!("status-{}", request.pubkey)))
+                    .test_support()
+                    .text_sm()
+                    .text_color(match request.status.as_str() {
+                        "approved" => theme.success,
+                        "denied" => theme.danger,
+                        _ => theme.muted_foreground,
+                    })
+                    .child(request.status.clone())
+                    .into_any_element();
+                self.person("resolved", &request.pubkey, None, vec![status], cx)
+            })
+            .collect();
+        rows.extend(self.section(Section::Resolved, "Resolved", resolved, cx));
+        rows
+    }
+
+    /// The collapsible `section` titled `title` with its `rows`, if it has any.
+    fn section(
+        &self,
+        section: Section,
+        title: &str,
+        rows: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if rows.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let open = self.open_sections.contains(section.key());
+        let key = section.key();
+        Some(
+            v_flex()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("toggle-{key}")))
+                        .test_support()
+                        .px_4()
+                        .py_2()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(theme.foreground))
+                        .child(format!("{title} ({})", rows.len()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.open_sections.remove(key) {
+                                this.open_sections.insert(key);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .when(open, |this| this.children(rows))
+                .into_any_element(),
+        )
+    }
+
+    /// The muted or blocked users, with a button that lifts it.
+    fn moderated(&self, section: Section, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (pubkeys, title, action) = match section {
+            Section::Blocked => (&self.blocked, "Blocked", "Unblock"),
+            _ => (&self.muted, "Muted", "Unmute"),
+        };
+        let rows = pubkeys
+            .iter()
+            .map(|pubkey| {
+                let target = pubkey.clone();
+                let button = Button::new(SharedString::from(format!(
+                    "{}-{pubkey}",
+                    action.to_lowercase()
+                )))
+                .label(action)
+                .small()
+                .outline()
+                .on_click(cx.listener(move |this, _, _, cx| this.lift(target.clone(), section, cx)))
+                .into_any_element();
+                self.person(section.key(), pubkey, None, vec![button], cx)
+            })
+            .collect();
+        self.section(section, title, rows, cx)
+    }
+
+    #[cfg(test)]
+    pub fn tab(&self) -> FollowsTab {
+        self.tab
+    }
+
+    #[cfg(test)]
+    pub fn follows(&self) -> &[SocialGraphEntry] {
+        &self.follows
+    }
+}
+
+impl Render for FollowsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pending = self.pending().count();
+        let selected = TABS.iter().position(|tab| *tab == self.tab).unwrap_or(0);
+        let tabs = TabBar::new("follows-tabs")
+            .underline()
+            .selected_index(selected)
+            .child(Tab::new().label(format!("Following ({})", self.follows.len())))
+            .child(Tab::new().label(format!("Followers ({})", self.followers.len())))
+            .child(Tab::new().label(if pending > 0 {
+                format!("Requests ({pending})")
+            } else {
+                "Requests".to_string()
+            }))
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                this.set_tab(TABS[*ix], cx);
+            }));
+        let mut rows = match self.tab {
+            FollowsTab::Following => self.following_tab(cx),
+            FollowsTab::Followers => self.followers_tab(cx),
+            FollowsTab::Requests => self.requests_tab(cx),
+        };
+        rows.extend(self.moderated(Section::Muted, cx));
+        rows.extend(self.moderated(Section::Blocked, cx));
+        let theme = cx.theme();
+        let notice = self.notice.as_ref().map(|notice| {
+            div()
+                .id("follows-notice")
+                .test_support()
+                .px_4()
+                .py_2()
+                .text_sm()
+                .text_color(if notice.error {
+                    theme.danger
+                } else {
+                    theme.success
+                })
+                .child(notice.text.clone())
+        });
+        v_flex().size_full().child(tabs).children(notice).child(
+            div()
+                .id("follows-list")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(v_flex().children(rows)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::{click, open, shows};
+    use crate::test_node::{TestNode, wait_until};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AnyWindowHandle, TestAppContext};
+
+    fn act(
+        window: AnyWindowHandle,
+        cx: &mut TestAppContext,
+        action: impl FnOnce(&mut Window, &mut gpui_kit::App),
+    ) {
+        cx.update_window(window, |_, window, cx| action(window, cx))
+            .expect("app window");
+        cx.run_until_parked();
+    }
+
+    /// The text of the notice, once there is one.
+    fn notice(view: &Entity<FollowsView>, cx: &mut TestAppContext) -> String {
+        let mut text = None;
+        wait_until(cx, |cx| {
+            text = view.read_with(cx, |view, _| {
+                view.notice.as_ref().map(|n| n.text.to_string())
+            });
+            text.is_some()
+        });
+        text.expect("found above")
+    }
+
+    #[gpui_kit::test]
+    fn users_are_followed_by_node_id_and_unfollowed(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        let muted = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        node.introduce(&peer);
+        let (bea, other) = (peer.pubkey(), muted.pubkey());
+        let other_ = other.clone();
+        node.run(move |state| async move { api::mute_user(&state, other_).await });
+        let (window, app) = open(cx, node.take_events());
+        let view = app.read_with(cx, |app, _| app.follows().clone());
+        click(window, "nav-follows", cx);
+        cx.run_until_parked();
+        assert!(!shows(window, &format!("following-{bea}"), cx));
+
+        click(window, "follow-node", cx);
+        cx.run_until_parked();
+        // With no text, Follow does nothing.
+        assert!(view.read_with(cx, |view, _| view.notice.is_none()));
+
+        let input = view.read_with(cx, |view, _| view.input.clone());
+        let set = |text: &str, cx: &mut TestAppContext| {
+            let text = text.to_string();
+            act(window, cx, |window, cx| {
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+            });
+        };
+        set("not a node id", cx);
+        click(window, "follow-node", cx);
+        assert_eq!(notice(&view, cx), "A Node ID is 64 hex digits");
+
+        set(&format!("  {}  ", peer.node_id().to_uppercase()), cx);
+        click(window, "follow-node", cx);
+        wait_until(cx, |cx| shows(window, &format!("following-{bea}"), cx));
+        assert_eq!(notice(&view, cx), "Followed");
+        assert!(input.read_with(cx, |input, _| input.value().is_empty()));
+
+        click(window, &format!("following-copy-{bea}"), cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, Some(bea.clone()));
+
+        // The muted user is listed under every tab until unmuted.
+        assert!(!shows(window, &format!("muted-{other}"), cx));
+        click(window, "toggle-muted", cx);
+        cx.run_until_parked();
+        assert!(shows(window, &format!("muted-{other}"), cx));
+        click(window, &format!("unmute-{other}"), cx);
+        wait_until(cx, |cx| !shows(window, "toggle-muted", cx));
+
+        click(window, &format!("unfollow-{bea}"), cx);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(shows(window, &format!("following-{bea}"), cx));
+        click(window, &format!("unfollow-{bea}"), cx);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Unfollow");
+        wait_until(cx, |cx| !shows(window, &format!("following-{bea}"), cx));
+        assert!(view.read_with(cx, |view, _| view.follows().is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn follow_requests_are_approved_or_denied(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.run(|state| async move {
+            api::save_my_profile(
+                &state,
+                "Tess".into(),
+                String::new(),
+                None,
+                None,
+                "listed".into(),
+            )
+            .await
+        });
+        let (bea, cy) = (TestNode::start_peer(), TestNode::start_peer());
+        bea.set_profile("Bea");
+        cy.set_profile("Cy");
+        let (window, app) = open(cx, node.take_events());
+        let view = app.read_with(cx, |app, _| app.follows().clone());
+        let pending =
+            |cx: &mut TestAppContext| view.read_with(cx, |view, _| view.pending().count());
+        for peer in [&bea, &cy] {
+            node.introduce(peer);
+            let (node_id, pubkey) = (node.node_id(), node.pubkey());
+            let outcome = peer.run(move |state| async move {
+                api::follow_user(&state, node_id, Some(pubkey)).await
+            });
+            assert!(matches!(outcome, FollowOutcome::Pending));
+        }
+        // The requests arrive as events while another page is shown.
+        wait_until(cx, |cx| pending(cx) == 2);
+
+        let activity = app.read_with(cx, |app, _| app.activity().clone());
+        wait_until(cx, |cx| {
+            activity.read_with(cx, |a, _| {
+                a.notifications()
+                    .iter()
+                    .filter(|n| n.kind == "follow_request")
+                    .count()
+                    == 2
+            })
+        });
+        click(window, "nav-activity", cx);
+        let request = activity.read_with(cx, |a, _| a.notifications()[0].id.clone());
+        wait_until(cx, |cx| {
+            shows(window, &format!("review-request-{request}"), cx)
+        });
+        click(window, &format!("review-request-{request}"), cx);
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |view, _| view.tab()),
+            FollowsTab::Requests
+        );
+        let (b, c) = (bea.pubkey(), cy.pubkey());
+        assert!(shows(window, &format!("requests-{b}"), cx));
+
+        click(window, &format!("approve-{b}"), cx);
+        assert_eq!(notice(&view, cx), "Approved");
+        click(window, &format!("deny-{c}"), cx);
+        wait_until(cx, |cx| pending(cx) == 0);
+        assert_eq!(notice(&view, cx), "Denied");
+        click(window, "toggle-resolved", cx);
+        cx.run_until_parked();
+        assert!(shows(window, &format!("status-{b}"), cx));
+        assert!(shows(window, &format!("status-{c}"), cx));
+
+        // The approved user follows, so they are listed among the followers.
+        act(window, cx, |window, cx| {
+            window.within("follows-tabs").click(1usize, cx)
+        });
+        assert_eq!(
+            view.read_with(cx, |view, _| view.tab()),
+            FollowsTab::Followers
+        );
+        wait_until(cx, |cx| shows(window, &format!("followers-{b}"), cx));
+        assert!(shows(window, &format!("followers-status-{b}"), cx));
+        assert!(!shows(window, &format!("followers-{c}"), cx));
+    }
+}

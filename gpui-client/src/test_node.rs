@@ -75,10 +75,14 @@ impl TestNode {
         });
     }
 
+    /// The node ID of the node's device.
+    pub fn node_id(&self) -> String {
+        loopback_addr(self).id.to_string()
+    }
+
     /// Tell each of the two nodes the other's loopback address, so that they reach each
-    /// other without relays or address lookup services, then make each follow the
-    /// other. Both need a public profile first; otherwise following waits for approval.
-    pub fn befriend(&self, other: &TestNode) {
+    /// other without relays or address lookup services.
+    pub fn introduce(&self, other: &TestNode) {
         for (from, to) in [(self, other), (other, self)] {
             let addr = loopback_addr(to);
             from.run(move |state| async move {
@@ -92,6 +96,12 @@ impl TestNode {
                 Ok(())
             });
         }
+    }
+
+    /// Introduce the two nodes, then make each follow the other. Both need a public
+    /// profile first; otherwise following waits for approval.
+    pub fn befriend(&self, other: &TestNode) {
+        self.introduce(other);
         for (from, to) in [(self, other), (other, self)] {
             let (node_id, pubkey) = (loopback_addr(to).id.to_string(), to.pubkey());
             let outcome = from.run(move |state| async move {

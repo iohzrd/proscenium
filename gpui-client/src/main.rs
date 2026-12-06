@@ -1,8 +1,7 @@
 //! A desktop test client for the Proscenium node, built on GPUI through gpui-kit.
 //!
-//! It runs the node from `proscenium-core` on its own Tokio runtime and shows the home
-//! feed, a post composer with mention autocomplete and image attachments, and direct
-//! messages. The data directory is `$PROSCENIUM_DATA_DIR`, or `com.proscenium.gpui` in the
+//! It runs the node from `proscenium-core` on its own Tokio runtime and shows the pages of
+//! the Svelte client that it has been given so far; see the README. The data directory is `$PROSCENIUM_DATA_DIR`, or `com.proscenium.gpui` in the
 //! platform data directory, so it never shares an identity with the Tauri app.
 
 mod activity;
@@ -11,6 +10,7 @@ mod attachments;
 mod cache;
 mod composer;
 mod feed;
+mod follows;
 mod lightbox;
 mod messages;
 mod node;

@@ -3,8 +3,8 @@
 A desktop test client for the Proscenium node, built on [GPUI](https://www.gpui.rs) through
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
 to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
-home feed, the post composer, notifications, direct messages, profiles (with editing
-one's own), post threads and video and audio attachments, and nothing else.
+home feed, the post composer, notifications, direct messages, follows, profiles (with
+editing one's own), post threads and video and audio attachments, and nothing else.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
 GPUI dependency tree does not reach the Tauri app.
@@ -131,7 +131,19 @@ other over loopback, with each endpoint told the other's address, so no network 
   entry asks for the next page when the list lays it out, which also keeps loading
   while a filter leaves too few rows to scroll, the case Svelte's `checkSentinel`
   handles. Each row's elements sit under its own id, so a post shown by two
-  notifications keeps separate element state.
+  notifications keeps separate element state. A follow request links to the Requests
+  tab of the Follows page (`app::open_follow_requests`).
+- `follows.rs`: the Svelte Follows page under a gpui-component `TabBar`: Following,
+  with an input that follows a pasted Node ID (`follow_user` without an expected key,
+  reporting a request sent or denied as the Svelte toast does), Copy key and Unfollow
+  (confirmed with `Window::prompt`; the feed is reloaded, as unfollowing deletes the
+  user's posts); Followers, with their online state; and Requests, with Approve and
+  Deny and the resolved ones under a collapsible "Resolved (n)". Muted and blocked
+  users are listed under every tab in collapsible sections with Unmute and Unblock.
+  The lists are read again each time the page is shown, since follows, mutes and blocks
+  also change on profiles, and the followers and requests on their node events. The
+  Svelte page's Scan button (mobile only) is left out: it needs a camera and a QR
+  decoder.
 - `profile.rs`: a user's avatar, name and bio, their public key and node IDs with Copy
   buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that opens the
   conversation (`app::open_conversation`), follow and unfollow (confirmed with

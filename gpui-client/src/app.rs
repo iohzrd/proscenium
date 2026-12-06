@@ -1,6 +1,7 @@
 use crate::activity::ActivityView;
 use crate::cache::Cache;
 use crate::feed::FeedView;
+use crate::follows::{FollowsTab, FollowsView};
 use crate::lightbox::{Lightbox, LightboxEvent};
 use crate::messages::MessagesView;
 use crate::node::{Node, UiMessage};
@@ -33,6 +34,7 @@ enum Page {
     Feed,
     Activity,
     Messages,
+    Follows,
     Profile(Entity<ProfileView>),
     Thread(Entity<ThreadView>),
 }
@@ -146,6 +148,15 @@ pub fn post_deleted(id: String, cx: &mut App) {
     });
 }
 
+/// Show the Follows page with its follow requests.
+pub fn open_follow_requests(cx: &mut App) {
+    navigate(cx, |app, cx| {
+        app.follows
+            .update(cx, |follows, cx| follows.set_tab(FollowsTab::Requests, cx));
+        app.set_page(Page::Follows, cx);
+    });
+}
+
 /// Return to the page shown before a profile or a thread.
 pub fn go_back(cx: &mut App) {
     navigate(cx, AppView::back);
@@ -169,6 +180,7 @@ pub struct AppView {
     feed: Entity<FeedView>,
     activity: Entity<ActivityView>,
     messages: Entity<MessagesView>,
+    follows: Entity<FollowsView>,
     /// A picture shown over the window.
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
     /// The lightbox opened and is to take the keyboard focus.
@@ -189,6 +201,7 @@ impl AppView {
         let feed = cx.new(|cx| FeedView::new(cache.clone(), window, cx));
         let activity = cx.new(|cx| ActivityView::new(cache.clone(), window, cx));
         let messages = cx.new(|cx| MessagesView::new(cache.clone(), window, cx));
+        let follows = cx.new(|cx| FollowsView::new(cache.clone(), window, cx));
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(message) = node_messages.recv().await {
                 if this
@@ -216,6 +229,7 @@ impl AppView {
             feed,
             activity,
             messages,
+            follows,
             _events: events,
         };
         this.load_mention_users(cx);
@@ -311,6 +325,11 @@ impl AppView {
         &self.activity
     }
 
+    #[cfg(test)]
+    pub fn follows(&self) -> &Entity<FollowsView> {
+        &self.follows
+    }
+
     /// The thread shown.
     #[cfg(test)]
     pub fn thread(&self) -> Option<Entity<ThreadView>> {
@@ -343,6 +362,10 @@ impl AppView {
         let shown = matches!(self.page, Page::Activity);
         self.activity
             .update(cx, |activity, cx| activity.set_shown(shown, cx));
+        // Follows, mutes and blocks change on profiles too.
+        if matches!(self.page, Page::Follows) {
+            self.follows.update(cx, |follows, cx| follows.reload(cx));
+        }
         cx.notify();
     }
 
@@ -449,6 +472,12 @@ impl AppView {
             }
             AppEvent::FollowerChanged(_) | AppEvent::NewFollower(_) => {
                 self.load_mention_users(cx);
+                self.follows
+                    .update(cx, |follows, cx| follows.load_followers(cx));
+            }
+            AppEvent::FollowRequestReceived(_) => {
+                self.follows
+                    .update(cx, |follows, cx| follows.load_requests(cx));
             }
             AppEvent::DmSynced { peer, .. } => {
                 self.messages
@@ -489,6 +518,7 @@ impl Render for AppView {
         let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
         let activity_button = self.nav_button("nav-activity", "Activity", Page::Activity, cx);
         let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
+        let follows_button = self.nav_button("nav-follows", "Follows", Page::Follows, cx);
         let unread = self.messages.read(cx).unread();
         let unread_notifications = self.activity.read(cx).unread() as usize;
         let theme = cx.theme();
@@ -497,6 +527,7 @@ impl Render for AppView {
             Page::Feed => self.feed.clone().into_any_element(),
             Page::Activity => self.activity.clone().into_any_element(),
             Page::Messages => self.messages.clone().into_any_element(),
+            Page::Follows => self.follows.clone().into_any_element(),
             Page::Profile(profile) => profile.clone().into_any_element(),
             Page::Thread(thread) => thread.clone().into_any_element(),
         };
@@ -547,7 +578,8 @@ impl Render for AppView {
                         .count(unread_notifications)
                         .child(activity_button),
                 )
-                .child(Badge::new().count(unread).child(messages_button));
+                .child(Badge::new().count(unread).child(messages_button))
+                .child(follows_button);
             return root
                 .child(
                     v_flex()
@@ -576,6 +608,7 @@ impl Render for AppView {
                     .child(activity_button.w_full()),
             )
             .child(Badge::new().count(unread).child(messages_button.w_full()))
+            .child(follows_button.w_full())
             .child(div().flex_1())
             .child(
                 h_flex()
