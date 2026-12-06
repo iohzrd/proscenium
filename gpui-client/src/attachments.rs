@@ -5,14 +5,15 @@ use crate::util::is_image;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    App, ClipboardEntry, ClipboardItem, Context, Entity, Image, ImageFormat, IntoElement,
-    ParentElement, PathPromptOptions, Render, SharedString, Styled, Window, div, prelude::*,
+    App, BackgroundExecutor, ClipboardEntry, ClipboardItem, Context, Entity, Image, ImageFormat,
+    IntoElement, ParentElement, PathPromptOptions, Render, SharedString, Styled, Window, div,
+    prelude::*,
 };
 use proscenium_core::api;
 use proscenium_core::error::AppError;
 use proscenium_types::MediaAttachment;
 use proscenium_types::validation::MAX_MEDIA_COUNT;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Files the user picked, dropped or pasted to send with a post or a message, added to the
 /// node's blob store, each with a Remove button. At most `MAX_MEDIA_COUNT`.
@@ -24,10 +25,37 @@ pub struct Attachments {
     error: Option<SharedString>,
 }
 
-/// A file to add: one on disk, or pasted image bytes.
+/// A file to add: one dropped or pasted, one the user picked, or pasted image bytes.
 enum Source {
     Path(PathBuf),
+    Picked(PathBuf),
     Pasted(Image),
+}
+
+impl Source {
+    /// The path of a picked file, whose copy is removed once it is added or left out.
+    fn picked(&self) -> Option<&Path> {
+        match self {
+            Self::Picked(path) => Some(path),
+            Self::Path(_) | Self::Pasted(_) => None,
+        }
+    }
+}
+
+/// Remove, on a background thread, the copy of a file the user picked, once it is added or
+/// left out. On Android a picked path is a copy of the document in the app's cache
+/// directory; elsewhere it is the user's own file, which stays.
+pub fn remove_picked_copy(path: PathBuf, executor: &BackgroundExecutor) {
+    #[cfg(target_os = "android")]
+    executor
+        .spawn(async move {
+            if let Err(e) = gpui_mobile::android::document_picker::remove_copy(&path) {
+                log::warn!("removing the copy {}: {e}", path.display());
+            }
+        })
+        .detach();
+    #[cfg(not(target_os = "android"))]
+    let _ = (path, executor);
 }
 
 impl Attachments {
@@ -75,7 +103,9 @@ impl Attachments {
                     return;
                 }
             };
-            let _ = this.update(cx, |this, cx| this.add_paths(paths, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.add(paths.into_iter().map(Source::Picked).collect(), cx);
+            });
         })
         .detach();
     }
@@ -95,7 +125,11 @@ impl Attachments {
     fn add(&mut self, mut sources: Vec<Source>, cx: &mut Context<Self>) {
         let room = MAX_MEDIA_COUNT.saturating_sub(self.media.len() + self.uploading);
         if sources.len() > room {
-            sources.truncate(room);
+            for source in sources.drain(room..) {
+                if let Some(path) = source.picked() {
+                    remove_picked_copy(path.to_path_buf(), cx.background_executor());
+                }
+            }
             self.error = Some(format!("The limit is {MAX_MEDIA_COUNT} attachments.").into());
         } else {
             self.error = None;
@@ -109,14 +143,20 @@ impl Attachments {
         let node = Node::global(cx);
         cx.spawn(async move |this, cx| {
             for source in sources {
+                let picked = source.picked().map(Path::to_path_buf);
                 let added = node
                     .call(move |state| async move {
                         match source {
-                            Source::Path(path) => api::add_blob_from_file(&state, &path).await,
+                            Source::Path(path) | Source::Picked(path) => {
+                                api::add_blob_from_file(&state, &path).await
+                            }
                             Source::Pasted(image) => add_pasted(&state, image).await,
                         }
                     })
                     .await;
+                if let Some(path) = picked {
+                    remove_picked_copy(path, cx.background_executor());
+                }
                 let _ = this.update(cx, |this, cx| {
                     this.uploading -= 1;
                     match added {

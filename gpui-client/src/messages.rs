@@ -1231,6 +1231,9 @@ mod tests {
         wait_until(cx, |cx| {
             attachments.read_with(cx, |attachments, _| attachments.media().is_some())
         });
+        cx.run_until_parked();
+        // A picked path on the desktop is the user's own file.
+        assert!(path.exists());
 
         // Enter sends the picture without text.
         act(cx, window, |window, cx| window.press("enter", cx));

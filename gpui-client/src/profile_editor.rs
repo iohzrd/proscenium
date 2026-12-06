@@ -1,3 +1,4 @@
+use crate::attachments::remove_picked_copy;
 use crate::cache::{Cache, Media};
 use crate::node::Node;
 use crate::scale::ScaledAvatar;
@@ -219,8 +220,12 @@ impl ProfileEditor {
                 cx.notify();
             });
             let added = node
-                .call(move |state| async move { api::add_blob_from_file(&state, &path).await })
+                .call({
+                    let path = path.clone();
+                    move |state| async move { api::add_blob_from_file(&state, &path).await }
+                })
                 .await;
+            remove_picked_copy(path, cx.background_executor());
             let _ = this.update(cx, |this, cx| {
                 this.uploading = false;
                 match added {
@@ -598,6 +603,9 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
         wait_until(cx, |cx| editor.read_with(cx, |e, _| e.avatar.is_some()));
+        cx.run_until_parked();
+        // A picked path on the desktop is the user's own file.
+        assert!(path.exists());
 
         editor.update(cx, |editor, cx| editor.save(cx));
         wait_until(cx, |cx| view.read_with(cx, |v, _| v.editor().is_none()));

@@ -2,6 +2,12 @@
 
 //! Android Storage Access Framework bridge returning readable local files, and new
 //! documents open for writing.
+//!
+//! Android grants access to a picked document only while it is being picked, so each one
+//! is copied into a directory of its own in the app's cache directory, and GPUI's
+//! `prompt_for_paths` returns the copies. The app removes each with [`remove_copy`] once
+//! it is done with it. The first prompt of a process removes the copies that earlier
+//! processes left, as Android stops the app without letting it remove them.
 
 use super::jni::{self as jni_helpers, JniExt};
 use anyhow::{anyhow, Result};
@@ -10,7 +16,7 @@ use gpui::PathPromptOptions;
 use jni::objects::{JObject, JObjectArray, JValue};
 use std::fs::File;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(super) fn prompt(
     options: PathPromptOptions,
@@ -58,6 +64,32 @@ fn pick_files(multiple: bool) -> std::result::Result<Option<Vec<PathBuf>>, Strin
         }
         Ok((!paths.is_empty()).then_some(paths))
     })
+}
+
+/// Remove the copy of a picked document at `path`, which `prompt_for_paths` returned, with
+/// its directory. Returns whether it was removed; a path that is not such a copy is left
+/// alone.
+pub fn remove_copy(path: &Path) -> Result<bool> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| anyhow!("{} is not UTF-8", path.display()))?;
+    jni_helpers::with_env(|env| {
+        let activity = jni_helpers::activity(env)?;
+        let class = jni_helpers::find_app_class(env, "dev.gpui.mobile.GpuiPathPicker")?;
+        let path = env.new_string(path).e()?;
+        env.call_static_method(
+            &class,
+            jni::jni_str!("removeCopy"),
+            jni::jni_sig!("(Landroid/app/Activity;Ljava/lang/String;)Z"),
+            &[JValue::Object(&activity), JValue::Object(&path)],
+        )
+        .and_then(|value| value.z())
+        .map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })
+    })
+    .map_err(|error| anyhow!(error))
 }
 
 /// Ask the user where to save a new document through Android's save dialog

@@ -84,6 +84,13 @@ app. This copy is moved to 0.3.15.
   `MediaMetadataRetriever`: frames drawn to a surface carry neither. `MediaPlayer`'s own
   size is already turned by the rotation. Playing asks for audio focus (`USAGE_MEDIA`)
   and pauses on losing it, and `GpuiActivity` pauses every player in `onPause`.
+- **Picked files.** `GpuiPathPicker` copies each picked document into a directory of its
+  own in the cache directory, as upstream does, since access to it ends with the pick.
+  Upstream never removes the copies; here the app removes each with
+  `android::document_picker::remove_copy` once it is done with it (a path that is not
+  such a copy is left alone), and the first prompt of a process removes those earlier
+  processes left, as Android stops the app without letting it remove them. Copies made
+  for a request that was already answered are removed at once.
 - **Saving documents.** `android::document_picker::create_document` asks where to save
   a new document with `ACTION_CREATE_DOCUMENT`, through `GpuiPathPicker` as for opening
   files, and resolves to it open for writing: the helper opens the returned URI with

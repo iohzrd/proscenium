@@ -21,13 +21,17 @@ import java.util.concurrent.CountDownLatch;
 
 /**
  * GPUI file prompts import SAF documents into cache before releasing URI access.
- * Saving creates a document with ACTION_CREATE_DOCUMENT and hands back a file
- * descriptor open on it for writing.
+ * Each picked document is copied into a directory of its own in the cache directory,
+ * which the app removes with removeCopy once it is done with it; the first prompt of a
+ * process removes the copies earlier processes left. Saving creates a document with
+ * ACTION_CREATE_DOCUMENT and hands back a file descriptor open on it for writing.
  */
 public final class GpuiPathPicker extends Activity {
     private static final int PICK_FILES = 9010;
     private static final int CREATE_DOCUMENT = 9011;
+    private static final String IMPORT_PREFIX = "gpui-import-";
     private static Request pending;
+    private static boolean earlierCopiesRemoved;
     private Request request;
 
     private static final class Request {
@@ -63,12 +67,55 @@ public final class GpuiPathPicker extends Activity {
             return true;
         }
 
-        void complete(String[] paths, Exception error) { complete(paths, -1, error); }
+        boolean complete(String[] paths, Exception error) { return complete(paths, -1, error); }
     }
 
     /** Called by a Rust worker, never the UI or GPUI event thread. */
     public static String[] openFiles(Activity activity, boolean multiple) throws Exception {
+        removeEarlierCopies(activity);
         return run(activity, new Request(multiple)).paths;
+    }
+
+    /**
+     * Removes the copy at `path` that openFiles returned, with its directory. Returns
+     * whether it was removed; a path that is not such a copy is left alone.
+     */
+    public static boolean removeCopy(Activity activity, String path) {
+        File directory = new File(path).getParentFile();
+        if (directory == null || !directory.getName().startsWith(IMPORT_PREFIX)) return false;
+        try {
+            File parent = directory.getCanonicalFile().getParentFile();
+            if (parent == null || !parent.equals(activity.getCacheDir().getCanonicalFile())) {
+                return false;
+            }
+        } catch (IOException error) {
+            return false;
+        }
+        return removeImport(directory);
+    }
+
+    /**
+     * Removes the copies of earlier processes, once, before this process makes any:
+     * Android stops the app without letting it remove them.
+     */
+    private static void removeEarlierCopies(Activity activity) {
+        synchronized (GpuiPathPicker.class) {
+            if (earlierCopiesRemoved) return;
+            earlierCopiesRemoved = true;
+        }
+        File[] directories = activity.getCacheDir().listFiles(
+                file -> file.isDirectory() && file.getName().startsWith(IMPORT_PREFIX));
+        if (directories == null) return;
+        for (File directory : directories) removeImport(directory);
+    }
+
+    /** Removes an import directory and the file in it. */
+    private static boolean removeImport(File directory) {
+        File[] files = directory.listFiles();
+        if (files != null) {
+            for (File file : files) file.delete();
+        }
+        return directory.delete();
     }
 
     /**
@@ -169,12 +216,13 @@ public final class GpuiPathPicker extends Activity {
                 for (Uri uri : uris) imported.add(importFile(uri));
                 String[] paths = new String[imported.size()];
                 for (int i = 0; i < paths.length; i++) paths[i] = imported.get(i).getAbsolutePath();
-                request.complete(paths, null);
-            } catch (Exception error) {
-                for (File file : imported) {
-                    file.delete();
-                    file.getParentFile().delete();
+                // A request already answered, as when the activity was destroyed, takes
+                // no paths, so nothing would remove the copies.
+                if (!request.complete(paths, null)) {
+                    for (File file : imported) removeImport(file.getParentFile());
                 }
+            } catch (Exception error) {
+                for (File file : imported) removeImport(file.getParentFile());
                 request.complete(null, error);
             } finally {
                 runOnUiThread(this::finish);
@@ -223,7 +271,7 @@ public final class GpuiPathPicker extends Activity {
         if (name == null) name = "attachment";
         name = name.replace('/', '_').replace('\\', '_').replace('\0', '_');
         if (name.isEmpty() || name.equals(".") || name.equals("..")) name = "attachment";
-        File directory = new File(getCacheDir(), "gpui-import-" + UUID.randomUUID());
+        File directory = new File(getCacheDir(), IMPORT_PREFIX + UUID.randomUUID());
         if (!directory.mkdir()) throw new IOException("Could not create import directory");
         File file = new File(directory, name);
         try (InputStream input = getContentResolver().openInputStream(uri);

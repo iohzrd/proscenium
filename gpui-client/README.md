@@ -361,7 +361,10 @@ plays through a fakesink.
   paste hook takes an image without text, or copied files), added to the blob store and
   shown with Remove buttons, at most 10; the composer and the message input share it. A
   pasted image has no file, so it is written to a temporary `pasted.png` (or its format's
-  extension) for `api::add_blob_from_file`. The headless tests answer the prompt with
+  extension) for `api::add_blob_from_file`. On Android a picked path is the fork's copy
+  of the document in the app's cache directory, removed once the file is added or left
+  out over the limit (so is a picked avatar's); elsewhere it is the user's own file and
+  stays, which the tests check. The headless tests answer the prompt with
   `simulate_path_prompt_response`, write to the test clipboard and dispatch
   `FileDropEvent`s.
 - `player.rs`: the Svelte client's `<video controls>` and `<audio controls>`. Play on a
