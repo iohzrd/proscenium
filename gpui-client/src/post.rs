@@ -447,8 +447,11 @@ pub fn attachment_view(
 ) -> AnyElement {
     let theme = cx.theme();
     let image = is_image(&attachment.mime_type);
-    let (player, play_link, video_status) = if attachment.mime_type.starts_with("video/") {
-        video_parts(attachment, cache, cx)
+    let playable = ["video/", "audio/"]
+        .iter()
+        .any(|kind| attachment.mime_type.starts_with(kind));
+    let (player, play_link, media_status) = if playable {
+        media_parts(attachment, cache, cx)
     } else {
         (None, None, None)
     };
@@ -485,7 +488,7 @@ pub fn attachment_view(
             None => None,
         }
     } else {
-        video_status
+        media_status
     };
 
     let loadable = image
@@ -562,15 +565,15 @@ pub fn attachment_view(
         .into_any_element()
 }
 
-/// The player of a video attachment once started, the Play link before that, and a status
-/// line.
+/// The player of a video or audio attachment once started, the Play link before that, and
+/// a status line.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn video_parts(
+fn media_parts(
     attachment: &MediaAttachment,
     cache: &Entity<Cache>,
     cx: &App,
 ) -> (Option<AnyElement>, Option<AnyElement>, Option<SharedString>) {
-    if let Some(player) = cache.read(cx).video(&attachment.ticket) {
+    if let Some(player) = cache.read(cx).player(&attachment.ticket) {
         return (Some(player.clone().into_any_element()), None, None);
     }
     let (attachment, cache) = (attachment.clone(), cache.clone());
@@ -582,20 +585,20 @@ fn video_parts(
         .text_color(cx.theme().link)
         .cursor_pointer()
         .child("Play")
-        .on_click(move |_, _, cx| {
+        .on_click(move |_, window, cx| {
             let attachment = attachment.clone();
-            cache.update(cx, |cache, cx| cache.play_video(attachment, cx));
+            cache.update(cx, |cache, cx| cache.play_media(attachment, window, cx));
         });
     (None, Some(link.into_any_element()), None)
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn video_parts(
+fn media_parts(
     _attachment: &MediaAttachment,
     _cache: &Entity<Cache>,
     _cx: &App,
 ) -> (Option<AnyElement>, Option<AnyElement>, Option<SharedString>) {
-    let status = "Video: this client plays videos on desktop only";
+    let status = "This client plays video and audio on desktop only";
     (None, None, Some(status.into()))
 }
 

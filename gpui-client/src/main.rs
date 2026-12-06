@@ -13,6 +13,8 @@ mod feed;
 mod lightbox;
 mod messages;
 mod node;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod player;
 mod post;
 mod post_list;
 mod profile;
@@ -21,8 +23,6 @@ mod profile_editor;
 mod test_node;
 mod thread;
 mod util;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod video;
 
 use app::AppView;
 use gpui_kit::component::theme::{Theme, ThemeMode};

@@ -323,7 +323,7 @@ impl AppView {
 
     fn page_changed(&mut self, cx: &mut Context<Self>) {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        self.cache.update(cx, |cache, cx| cache.pause_videos(cx));
+        self.cache.update(cx, |cache, cx| cache.pause_players(cx));
         let shown = matches!(self.page, Page::Messages);
         self.messages
             .update(cx, |messages, cx| messages.set_shown(shown, cx));

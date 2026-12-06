@@ -62,6 +62,9 @@ pub struct VideoOptions {
     pub looping: Option<bool>,
     /// Optional initial playback speed. Defaults to 1.0.
     pub speed: Option<f64>,
+    /// Optional `gst-launch` description of the audio sink, such as `fakesink sync=true`.
+    /// Defaults to playbin's choice, the system's audio output.
+    pub audio_sink: Option<String>,
 }
 
 impl Default for VideoOptions {
@@ -70,6 +73,7 @@ impl Default for VideoOptions {
             frame_buffer_capacity: Some(3),
             looping: Some(false),
             speed: Some(1.0),
+            audio_sink: None,
         }
     }
 }
@@ -251,8 +255,13 @@ impl Video {
     pub fn new_with_options(uri: &url::Url, options: VideoOptions) -> Result<Self, Error> {
         gst::init()?;
 
+        let audio_sink = options
+            .audio_sink
+            .as_ref()
+            .map(|sink| format!(" audio-sink=\"{sink}\""))
+            .unwrap_or_default();
         let pipeline = format!(
-            "playbin uri=\"{}\" video-sink=\"videoscale ! videoconvert ! appsink name=gpui_video drop=true max-buffers=200 enable-last-sample=false caps=video/x-raw,format=NV12,pixel-aspect-ratio=1/1\"",
+            "playbin uri=\"{}\" video-sink=\"videoscale ! videoconvert ! appsink name=gpui_video drop=true max-buffers=200 enable-last-sample=false caps=video/x-raw,format=NV12,pixel-aspect-ratio=1/1\"{audio_sink}",
             uri.as_str()
         );
         let pipeline = gst::parse::launch(pipeline.as_ref())?

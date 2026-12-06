@@ -4,7 +4,7 @@ A desktop test client for the Proscenium node, built on [GPUI](https://www.gpui.
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
 to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
 home feed, the post composer, direct messages, profiles (with editing one's own), post
-threads and video attachments, and nothing else.
+threads and video and audio attachments, and nothing else.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
 GPUI dependency tree does not reach the Tauri app.
@@ -16,9 +16,9 @@ cd gpui-client
 cargo run
 ```
 
-Videos play through GStreamer, so the GStreamer 1.x libraries (with gst-plugins-base,
--good for VP8/WebM and -bad or -libav for other formats) must be installed to build and
-run on desktop.
+Video and audio play through GStreamer, so the GStreamer 1.x libraries (with
+gst-plugins-base, -good for VP8/WebM and -bad or -libav for other formats) must be
+installed to build and run on desktop.
 
 The node's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.gpui` under
 the platform data directory, so the client never shares an identity with the Tauri app.
@@ -149,18 +149,25 @@ other over loopback, with each endpoint told the other's address, so no network 
   extension) for `api::add_blob_from_file`. The headless tests answer the prompt with
   `simulate_path_prompt_response`, write to the test clipboard and dispatch
   `FileDropEvent`s.
-- `video.rs` (desktop only): Play on a video attachment fetches its blob into a file in
-  a temporary directory (named by a counter, never by data from the post) and opens it
-  with the vendored `gpui-video-player` on a background thread, since opening blocks
-  until GStreamer knows the video's size. The video plays in place, fitted to 480 by 360
-  like pictures, with Pause/Play (a click on the picture works too), the position and
-  Close below it; after the end, Play starts it again. Starting a video pauses the one
-  playing, and changing page pauses all of them. A timer redraws the controls when the
-  play state or the whole seconds change; the element itself requests animation frames
-  while the video plays. On Android and iOS the module is compiled out and the attachment
-  says videos play on desktop only.
+- `player.rs` (desktop only): the Svelte client's `<video controls>` and
+  `<audio controls>`. Play on a video or audio attachment fetches its blob into a file
+  in a temporary directory (named by a counter, never by data from the post) and opens
+  it on a background thread, since opening blocks until GStreamer plays it: video with
+  the vendored `gpui-video-player`, sound with a `playbin` of its own (the vendored
+  player requires a video stream). Both are a `playbin` underneath, which answers for
+  the state, position, duration, mute and volume. A video plays in place, fitted to 480
+  by 360 like pictures; below it, or alone for sound, are Pause/Play (a click on the
+  picture works too), a seek bar (gpui-component's `Slider`, shown once GStreamer knows
+  the length; playback stops moving it while it is dragged, and the release seeks), the
+  position, Mute, a volume slider and Close. After the end, Play starts again. Starting
+  one pauses the one playing, and changing page pauses all of them. A timer follows the
+  playback four times a second (the end of a sound arrives on its bus), and the player
+  redraws when the play state, the tenths of the position or the mute change; the video
+  element itself requests animation frames while it plays. Tests send sound to a
+  `fakesink`. On Android and iOS the module is compiled out and the attachment says
+  video and audio play on desktop only.
 - `cache.rs`: profiles, images with their sizes, quoted posts, post counts and bookmark
-  state, the users offered for mentions, and the video players by blob ticket, shared by
+  state, the users offered for mentions, and the media players by blob ticket, shared by
   all views; the post actions run here so every card of a post updates.
 
 ## Findings
@@ -190,7 +197,7 @@ What works well:
   passes Markdown-looking input through the real parser and checks the rendered text.
   Leading indentation is not kept, and a blank line between paragraphs copies as a single
   line break.
-- **Size of the code.** The client is about 8,900 lines of Rust, tests included, plus
+- **Size of the code.** The client is about 9,400 lines of Rust, tests included, plus
   the 230-line demo peer and the 1,400-line vendored video player.
 
 Problems and gaps:
@@ -244,12 +251,13 @@ Problems and gaps:
   Linux and Windows each frame is converted to BGRA on the CPU (`yuv`) and painted as a
   new `RenderImage`, the previous one evicted from the sprite atlas. Only macOS hands
   frames to the GPU without the atlas (`CVPixelBuffer` and `paint_surface`). That is
-  fine for attachments but not for a stage or a call. The headless test plays real VP8
-  clips encoded with GStreamer's test source, whose frames go through the conversion
-  and painting in the test window; playback on a real desktop, audio, and seeking are untried. Still missing: a seek
-  bar, volume, fullscreen, and pausing a video that scrolls out of view, which keeps
-  playing (and sounding) until paused, closed or the page changes. Every video plays
-  from a complete copy of its blob on disk; nothing streams. On mobile, gpui-mobile's
+  fine for attachments but not for a stage or a call. The headless tests play real VP8
+  and Vorbis clips encoded with GStreamer's test sources (video frames go through the
+  conversion and painting in the test window) and seek by clicking along the seek bar;
+  playback on a real desktop and real sound output are untried. A video scrolled out of
+  view keeps playing, as one in a web page does, until paused, closed or the page
+  changes. There is no fullscreen, and nothing streams: each file plays from a complete
+  copy of its blob on disk. On mobile, gpui-mobile's
   player overlays a native view. The stage and call UIs would still need work of their
   own.
 - **Fonts.** The default UI font on Linux had no bold face on the test machine, and text in
@@ -271,8 +279,8 @@ Problems and gaps:
   age, a quote or a reply's context, replies oldest first, a reply written there reaching
   the feed, a reply its author deleted leaving thread and feed), the profile's media
   filter, Copy and follows lists, editing the own profile with an avatar, pasted images
-  and dropped files in the composer, the lightbox and Save as, playing, pausing and
-  closing videos, and the feed's Top button.
+  and dropped files in the composer, the lightbox and Save as, playing, pausing,
+  seeking, muting and closing videos and sounds, and the feed's Top button.
   The clipboard image and the file drop come from the test platform; whether the Linux
   platform delivers a pasted image or a drop from a file manager is untried.
 - **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the

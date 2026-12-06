@@ -11,6 +11,7 @@ Changes from the published crate:
   `IntoElement` for every `Element`.
 - The unused `gstreamer-base` dependency is dropped; the others are at their latest
   versions.
+- `VideoOptions::audio_sink` chooses the audio sink, so tests can send sound nowhere.
 - `VideoElement::fill` sizes the element to its parent, so it can narrow with a column.
 - Dropping the last handle of a `Video`, and pausing or resuming it, log a GStreamer state
   change failure instead of panicking.
