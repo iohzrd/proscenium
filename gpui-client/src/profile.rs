@@ -2,7 +2,7 @@ use crate::app::{go_back, open_conversation};
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::{avatar, body};
-use crate::post_list::{PostList, load_related};
+use crate::post_list::{PostList, PostListOwner, load_related};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::{AppError, CmdResult};
-use proscenium_types::short_id;
+use proscenium_types::{Post, short_id};
 
 const PAGE_SIZE: usize = 30;
 
@@ -55,7 +55,7 @@ impl ProfileView {
     pub fn new(pubkey: String, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
         let own = pubkey == Node::global(cx).pubkey();
         cache.update(cx, |cache, cx| cache.reload_profile(pubkey.clone(), cx));
-        let posts = PostList::new(|this: &Self| &this.posts, Self::load_more, cx);
+        let posts = PostList::new(cache.clone(), cx);
         let mut this = Self {
             pubkey,
             own,
@@ -407,6 +407,27 @@ impl ProfileView {
     }
 }
 
+impl PostListOwner for ProfileView {
+    fn posts(&self) -> &PostList {
+        &self.posts
+    }
+
+    fn posts_mut(&mut self) -> &mut PostList {
+        &mut self.posts
+    }
+
+    fn near_end(&mut self, cx: &mut Context<Self>) {
+        self.load_more(cx);
+    }
+
+    /// A reply or quote by the user belongs on the user's own profile only.
+    fn posted(&mut self, _: Post, cx: &mut Context<Self>) {
+        if self.own {
+            self.refresh(cx);
+        }
+    }
+}
+
 impl Render for ProfileView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -524,8 +545,7 @@ impl Render for ProfileView {
                 })
                 .into_any_element()
         } else {
-            self.posts
-                .element(&self.cache, |this: &Self| &this.posts, cx)
+            self.posts.element(cx)
         };
         v_flex().size_full().child(header).child(posts)
     }

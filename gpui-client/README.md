@@ -61,14 +61,17 @@ other over loopback, with each endpoint told the other's address, so no network 
 - `post_list.rs` / `feed.rs` / `post.rs`: a variable-height virtual list (`ListState`),
   newest first, that asks for the next page as the end comes into view and inserts new
   posts at the top with `splice`; the feed and the profile page share it. Clicking an
-  author opens their profile. Below each post: Like, the reply count, Repost and Bookmark
-  as text labels (Svelte's symbols may have no glyph in GPUI's fonts), with counts read
+  author opens their profile. Below each post: Like, Reply with the reply count, Repost,
+  Quote and Bookmark as text labels (Svelte's symbols may have no glyph in GPUI's fonts), with counts read
   from storage again after each action and interaction event, as in the Svelte post
-  actions. Post and message text is a selectable gpui-component `TextView`, fed Markdown
+  actions. Reply and Quote open a composer inside the post's list row, as Svelte's
+  `PostFeed` does; `ListState::remeasure_items` makes the list measure that row again.
+  A quote without text is a repost. Views that own a list implement `PostListOwner`. The
+  inline composer offers no mention list yet. Post and message text is a selectable gpui-component `TextView`, fed Markdown
   that `util::body_markdown` escapes so that the text renders literally; mentions become
   `@Name` links to the profile and web addresses become links that open in the browser. Images are
   `gpui::Image`s from blob bytes, sized from their headers (`util::probe_image`).
-- `composer.rs`: a `Textarea` that submits on Enter (Shift+Enter adds a line), with a
+- `composer.rs`: posts, replies and quotes: a `Textarea` that submits on Enter (Shift+Enter adds a line), with a
   mention list drawn with `deferred`. Capture-phase action handlers give the arrow keys,
   Enter and Escape to the list while it is open.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail

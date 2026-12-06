@@ -416,6 +416,7 @@ impl Render for AppView {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::composer::ComposeTarget;
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
@@ -608,5 +609,98 @@ pub mod tests {
         click(window, &like, cx);
         wait_until(cx, |cx| state(cx) == Some((0, 0, false, true)));
         wait_until(cx, |_| peer_likes(&peer) == 0);
+    }
+
+    #[gpui_kit::test]
+    fn replies_and_quotes_are_written_under_the_post(cx: &mut TestAppContext) {
+        use crate::post_list::PostListOwner;
+
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let post = peer.run(|state| async move {
+            api::create_post(&state, "From Bea".into(), None, None, None, None, None).await
+        });
+        node.befriend(&peer);
+        let bea = peer.pubkey();
+        node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        let (window, app) = open(cx, node.take_events());
+        let feed = app.read_with(cx, |app, _| app.feed.clone());
+        let composer = |cx: &mut TestAppContext| {
+            feed.read_with(cx, |feed, cx| {
+                feed.posts()
+                    .composer()
+                    .and_then(|c| c.read(cx).target().cloned())
+            })
+        };
+        let act = |cx: &mut TestAppContext, action: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, cx| action(window, cx))
+                .expect("app window");
+            cx.run_until_parked();
+        };
+        let (reply, quote) = (format!("reply-{}", post.id), format!("quote-{}", post.id));
+        wait_until(cx, |cx| shows(window, &reply, cx));
+
+        // Reply opens a composer under the post; a second click closes it.
+        click(window, &reply, cx);
+        cx.run_until_parked();
+        let replying = ComposeTarget::Reply {
+            id: post.id.clone(),
+            author: peer.pubkey(),
+        };
+        assert!(composer(cx) == Some(replying.clone()));
+        click(window, &reply, cx);
+        cx.run_until_parked();
+        assert!(composer(cx).is_none());
+
+        click(window, &reply, cx);
+        cx.run_until_parked();
+        assert!(shows(window, "cancel-compose", cx));
+        act(cx, &|window, cx| window.input("Nice one", cx));
+        act(cx, &|window, cx| window.press("enter", cx));
+        let (own, target) = (node.pubkey(), post.id.clone());
+        let mine = move |node: &TestNode| {
+            let (own, target) = (own.clone(), target.clone());
+            node.run(move |state| async move {
+                let feed = api::get_feed(&state, None, None, None).await?;
+                Ok(feed
+                    .into_iter()
+                    .filter(|p| {
+                        p.author == own
+                            && (p.reply_to.as_deref() == Some(target.as_str())
+                                || p.quote_of.as_deref() == Some(target.as_str()))
+                    })
+                    .collect::<Vec<_>>())
+            })
+        };
+        wait_until(cx, |_| mine(&node).len() == 1);
+        let written = mine(&node).remove(0);
+        assert_eq!(written.content, "Nice one");
+        wait_until(cx, |cx| {
+            shows(window, &format!("author-{}", written.id), cx)
+        });
+        assert!(composer(cx).is_none());
+        let id = post.id.clone();
+        wait_until(cx, |_| {
+            let id = id.clone();
+            peer.run(move |state| async move { api::get_post_counts(&state, id).await })
+                .replies
+                == 1
+        });
+
+        // A quote without text is a repost.
+        click(window, &quote, cx);
+        cx.run_until_parked();
+        assert!(matches!(composer(cx), Some(ComposeTarget::Quote { .. })));
+        act(cx, &|window, cx| window.press("enter", cx));
+        wait_until(cx, |_| mine(&node).len() == 2);
+        let repost = mine(&node)
+            .into_iter()
+            .find(|p| p.quote_of.is_some())
+            .expect("the quote");
+        assert!(repost.content.is_empty());
+        wait_until(cx, |cx| shows(window, &format!("author-{}", repost.id), cx));
     }
 }

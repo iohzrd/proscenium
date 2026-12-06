@@ -1,7 +1,7 @@
 use crate::cache::Cache;
 use crate::composer::{Composer, ComposerEvent};
 use crate::node::Node;
-use crate::post_list::{PostList, load_related};
+use crate::post_list::{PostList, PostListOwner, load_related};
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
@@ -27,14 +27,15 @@ pub struct FeedView {
 
 impl FeedView {
     pub fn new(cache: Entity<Cache>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| Composer::new(cache.clone(), window, cx));
-        let posts = PostList::new(|this: &Self| &this.posts, Self::load_more, cx);
+        let composer = cx.new(|cx| Composer::new(cache.clone(), None, window, cx));
+        let posts = PostList::new(cache.clone(), cx);
         let subscriptions = vec![
             cx.observe(&cache, |_, _, cx| cx.notify()),
             cx.subscribe(
                 &composer,
                 |this, _, event: &ComposerEvent, cx| match event {
-                    ComposerEvent::Posted(post) => this.add_newer(vec![post.clone()], cx),
+                    ComposerEvent::Posted(post) => this.add_newer(vec![(**post).clone()], cx),
+                    ComposerEvent::Cancelled => {}
                 },
             ),
         ];
@@ -140,6 +141,24 @@ impl FeedView {
     }
 }
 
+impl PostListOwner for FeedView {
+    fn posts(&self) -> &PostList {
+        &self.posts
+    }
+
+    fn posts_mut(&mut self) -> &mut PostList {
+        &mut self.posts
+    }
+
+    fn near_end(&mut self, cx: &mut Context<Self>) {
+        self.load_more(cx);
+    }
+
+    fn posted(&mut self, post: Post, cx: &mut Context<Self>) {
+        self.add_newer(vec![post], cx);
+    }
+}
+
 impl Render for FeedView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -150,8 +169,7 @@ impl Render for FeedView {
                 .child("No posts yet. Write the first one, or follow someone.")
                 .into_any_element()
         } else {
-            self.posts
-                .element(&self.cache, |this: &Self| &this.posts, cx)
+            self.posts.element(cx)
         };
         v_flex()
             .size_full()

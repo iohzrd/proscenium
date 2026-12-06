@@ -9,9 +9,9 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, div, img,
-    prelude::*, px, size,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, TestSupportExt,
+    Window, div, img, prelude::*, px, size,
 };
 use proscenium_types::{MediaAttachment, Post, short_id};
 
@@ -59,7 +59,15 @@ pub fn body(id: impl Into<ElementId>, text: &str, cache: &Cache) -> TextView {
         })
 }
 
-pub fn post_card(post: &Post, cache: &Entity<Cache>, cx: &App) -> Div {
+pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Handlers of the card actions that open a composer.
+pub struct CardActions {
+    pub reply: ClickHandler,
+    pub quote: ClickHandler,
+}
+
+pub fn post_card(post: &Post, cache: &Entity<Cache>, actions: CardActions, cx: &App) -> Div {
     let theme = cx.theme();
     let data = cache.read(cx);
     let repost = post.quote_of.is_some() && post.content.is_empty() && post.media.is_empty();
@@ -129,12 +137,18 @@ pub fn post_card(post: &Post, cache: &Entity<Cache>, cx: &App) -> Div {
             ),
         );
     }
-    card.children(post_actions(post, cache, cx))
+    card.children(post_actions(post, cache, actions, cx))
 }
 
-/// Like, reply count, repost and bookmark, once the post's counts are loaded. Each action
-/// is the opposite of the current state: Like or Unlike, and so on.
-fn post_actions(post: &Post, cache: &Entity<Cache>, cx: &App) -> Option<impl IntoElement> {
+/// Like, Reply with the reply count, Repost, Quote and Bookmark, once the post's counts are
+/// loaded. Like, Repost and Bookmark do the opposite of the current state (Like or
+/// Unlike); Reply and Quote run `composing`.
+fn post_actions(
+    post: &Post,
+    cache: &Entity<Cache>,
+    composing: CardActions,
+    cx: &App,
+) -> Option<impl IntoElement> {
     let theme = cx.theme();
     let data = cache.read(cx);
     let engagement = data.engagement(&post.id)?;
@@ -172,17 +186,19 @@ fn post_actions(post: &Post, cache: &Entity<Cache>, cx: &App) -> Option<impl Int
             counts.likes,
             counts.liked_by_me,
         ))
-        .when(counts.replies > 0, |row| {
-            row.child(format!(
-                "{} {}",
-                counts.replies,
-                if counts.replies == 1 {
-                    "reply"
+        .child(
+            div()
+                .id(SharedString::from(format!("reply-{}", post.id)))
+                .test_support()
+                .cursor_pointer()
+                .hover(|this| this.text_color(theme.foreground))
+                .child(if counts.replies > 0 {
+                    format!("Reply {}", counts.replies)
                 } else {
-                    "replies"
-                }
-            ))
-        })
+                    "Reply".into()
+                })
+                .on_click(composing.reply),
+        )
         .child(action(
             PostAction::Repost,
             if counts.reposted_by_me {
@@ -193,6 +209,15 @@ fn post_actions(post: &Post, cache: &Entity<Cache>, cx: &App) -> Option<impl Int
             counts.reposts,
             counts.reposted_by_me,
         ))
+        .child(
+            div()
+                .id(SharedString::from(format!("quote-{}", post.id)))
+                .test_support()
+                .cursor_pointer()
+                .hover(|this| this.text_color(theme.foreground))
+                .child("Quote")
+                .on_click(composing.quote),
+        )
         .child(action(
             PostAction::Bookmark,
             if engagement.bookmarked {

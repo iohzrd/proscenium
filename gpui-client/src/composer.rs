@@ -21,7 +21,23 @@ use std::ops::Range;
 const MAX_CANDIDATES: usize = 8;
 
 pub enum ComposerEvent {
-    Posted(Post),
+    Posted(Box<Post>),
+    /// The user closed a reply or quote composer.
+    Cancelled,
+}
+
+/// The post a reply or a quote is about.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ComposeTarget {
+    Reply {
+        id: String,
+        author: String,
+    },
+    /// A quote with no text and no attachments is a repost.
+    Quote {
+        id: String,
+        author: String,
+    },
 }
 
 /// The `@` query at the cursor and the users that match it.
@@ -31,11 +47,13 @@ struct MentionPopup {
     selected: usize,
 }
 
-/// Writes a post. Typing `@` lists followed users and followers by name; choosing one
-/// inserts `@<pubkey>`, the format `proscenium_types::parse_mentions` reads.
+/// Writes a post, a reply or a quote. Typing `@` lists followed users and followers by
+/// name; choosing one inserts `@<pubkey>`, the format `proscenium_types::parse_mentions`
+/// reads.
 pub struct Composer {
     input: Entity<TextareaState>,
     cache: Entity<Cache>,
+    target: Option<ComposeTarget>,
     attachments: Entity<Attachments>,
     /// Pubkeys offered for mentions: follows and followers.
     users: Vec<String>,
@@ -48,12 +66,22 @@ pub struct Composer {
 impl EventEmitter<ComposerEvent> for Composer {}
 
 impl Composer {
-    pub fn new(cache: Entity<Cache>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        cache: Entity<Cache>,
+        target: Option<ComposeTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder = match target {
+            None => "What's happening? Type @ to mention someone.",
+            Some(ComposeTarget::Reply { .. }) => "Write a reply...",
+            Some(ComposeTarget::Quote { .. }) => "Add your commentary (optional)...",
+        };
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
                 .submit_on_enter(true)
-                .placeholder("What's happening? Type @ to mention someone.")
+                .placeholder(placeholder)
         });
         let attachments = cx.new(|_| Attachments::new(cache.clone()));
         let subscriptions = vec![
@@ -64,6 +92,7 @@ impl Composer {
         Self {
             input,
             cache,
+            target,
             attachments,
             users: Vec::new(),
             popup: None,
@@ -71,6 +100,14 @@ impl Composer {
             error: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn target(&self) -> Option<&ComposeTarget> {
+        self.target.as_ref()
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
     /// Set the users offered for mentions, in the order they are listed.
@@ -151,13 +188,28 @@ impl Composer {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let content = self.input.read(cx).value().trim().to_string();
         let media = self.attachments.read(cx).media();
-        if self.posting || (content.is_empty() && media.is_none()) {
+        let quote = matches!(self.target, Some(ComposeTarget::Quote { .. }));
+        if self.posting || (content.is_empty() && media.is_none() && !quote) {
             return;
         }
         self.posting = true;
         self.error = None;
+        let (reply_to, reply_to_author, quote_of, quote_of_author) = match self.target.clone() {
+            None => (None, None, None, None),
+            Some(ComposeTarget::Reply { id, author }) => (Some(id), Some(author), None, None),
+            Some(ComposeTarget::Quote { id, author }) => (None, None, Some(id), Some(author)),
+        };
         let create = Node::global(cx).call(move |state| async move {
-            api::create_post(&state, content, media, None, None, None, None).await
+            api::create_post(
+                &state,
+                content,
+                media,
+                reply_to,
+                reply_to_author,
+                quote_of,
+                quote_of_author,
+            )
+            .await
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = create.await;
@@ -169,7 +221,7 @@ impl Composer {
                         this.attachments
                             .update(cx, |attachments, cx| attachments.clear(cx));
                         this.popup = None;
-                        cx.emit(ComposerEvent::Posted(post));
+                        cx.emit(ComposerEvent::Posted(Box::new(post)));
                     }
                     Err(e) => this.error = Some(e.to_string().into()),
                 }
@@ -238,6 +290,35 @@ impl Composer {
 impl Render for Composer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let heading = self.target.as_ref().map(|target| {
+            let cache = self.cache.read(cx);
+            let text = match target {
+                ComposeTarget::Reply { author, .. } => {
+                    format!("Replying to {}", cache.display_name(author))
+                }
+                ComposeTarget::Quote { author, .. } => {
+                    format!("Quoting {}", cache.display_name(author))
+                }
+            };
+            h_flex()
+                .justify_between()
+                .items_center()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+                .child(
+                    Button::new("cancel-compose")
+                        .label("Cancel")
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Cancelled))),
+                )
+        });
+        let submit_label = match self.target {
+            None => "Post",
+            Some(ComposeTarget::Reply { .. }) => "Reply",
+            Some(ComposeTarget::Quote { .. }) => "Quote",
+        };
         let popup = self
             .popup
             .as_ref()
@@ -282,6 +363,7 @@ impl Render for Composer {
             .p_3()
             .border_b_1()
             .border_color(theme.border)
+            .children(heading)
             .child(editor)
             .child(self.attachments.clone())
             .when_some(self.error.clone(), |this, error| {
@@ -302,7 +384,7 @@ impl Render for Composer {
                     )
                     .child(
                         Button::new("post")
-                            .label("Post")
+                            .label(submit_label)
                             .primary()
                             .loading(self.posting)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -359,7 +441,7 @@ mod tests {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Composer::new(cache, window, cx))
+                cx.new(|cx| Composer::new(cache, None, window, cx))
             })
             .expect("open test window")
         });

@@ -1,10 +1,12 @@
 use crate::cache::Cache;
-use crate::post::post_card;
+use crate::composer::{ComposeTarget, Composer, ComposerEvent};
+use crate::post::{CardActions, ClickHandler, post_card};
 use crate::util::{AUTO_FETCH_MAX_BYTES, is_image, mentions};
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::v_flex;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement, ListAlignment, ListState, ParentElement, Styled,
-    div, list, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, IntoElement, ListAlignment,
+    ListState, ParentElement, Styled, Subscription, Window, div, list, px,
 };
 use proscenium_types::Post;
 use std::collections::HashSet;
@@ -12,20 +14,35 @@ use std::collections::HashSet;
 /// A new page is wanted when the last visible post is this close to the end.
 const LOAD_MORE_THRESHOLD: usize = 5;
 
-/// Posts newest first, by timestamp and then id, in a virtual list.
+/// A view that shows a `PostList`.
+pub trait PostListOwner: Sized + 'static {
+    fn posts(&self) -> &PostList;
+    fn posts_mut(&mut self) -> &mut PostList;
+    /// The list scrolled to within a few posts of its end.
+    fn near_end(&mut self, cx: &mut Context<Self>);
+    /// The user published `post`, a reply or a quote, from a composer in the list.
+    fn posted(&mut self, post: Post, cx: &mut Context<Self>);
+}
+
+/// Posts newest first, by timestamp and then id, in a virtual list. A reply or quote
+/// composer can be open under one of them.
 pub struct PostList {
     posts: Vec<Post>,
     list: ListState,
+    cache: Entity<Cache>,
+    composing: Option<InlineComposer>,
+}
+
+/// A composer under the post `card`.
+struct InlineComposer {
+    card: String,
+    composer: Entity<Composer>,
+    _events: Subscription,
 }
 
 impl PostList {
-    /// An empty list owned by the view `V`, where `list_of` finds it. `near_end` runs on
-    /// `V` when the list scrolls to within a few posts of its end.
-    pub fn new<V: 'static>(
-        list_of: fn(&V) -> &PostList,
-        near_end: fn(&mut V, &mut Context<V>),
-        cx: &mut Context<V>,
-    ) -> Self {
+    /// An empty list owned by the view `V`.
+    pub fn new<V: PostListOwner>(cache: Entity<Cache>, cx: &mut Context<V>) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(1000.));
         let view = cx.weak_entity();
         list.set_scroll_handler(move |event, _, cx| {
@@ -34,8 +51,8 @@ impl PostList {
             // The list is borrowed while it reports a scroll; changing it has to wait.
             cx.defer(move |cx| {
                 let _ = view.update(cx, |this, cx| {
-                    if last_visible + LOAD_MORE_THRESHOLD >= list_of(this).posts.len() {
-                        near_end(this, cx);
+                    if last_visible + LOAD_MORE_THRESHOLD >= this.posts().posts.len() {
+                        this.near_end(cx);
                     }
                 });
             });
@@ -43,7 +60,73 @@ impl PostList {
         Self {
             posts: Vec::new(),
             list,
+            cache,
+            composing: None,
         }
+    }
+
+    /// Open a composer for `target` under the post `card`, or close it if that one is
+    /// open.
+    pub fn toggle_composer<V: PostListOwner>(
+        owner: &mut V,
+        card: String,
+        target: ComposeTarget,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let list = owner.posts_mut();
+        let open = list.composing.as_ref().is_some_and(|inline| {
+            inline.card == card && inline.composer.read(cx).target() == Some(&target)
+        });
+        list.close_composer();
+        if open {
+            cx.notify();
+            return;
+        }
+        let cache = list.cache.clone();
+        let composer = cx.new(|cx| Composer::new(cache.clone(), Some(target.clone()), window, cx));
+        let events = cx.subscribe_in(
+            &composer,
+            window,
+            move |this: &mut V, _, event: &ComposerEvent, _, cx| {
+                this.posts_mut().close_composer();
+                if let ComposerEvent::Posted(post) = event {
+                    let (ComposeTarget::Reply { id, .. } | ComposeTarget::Quote { id, .. }) =
+                        &target;
+                    cache.update(cx, |cache, cx| cache.load_engagement([id.clone()], cx));
+                    this.posted((**post).clone(), cx);
+                }
+                cx.notify();
+            },
+        );
+        composer.update(cx, |composer, cx| composer.focus(window, cx));
+        let list = owner.posts_mut();
+        list.composing = Some(InlineComposer {
+            card,
+            composer,
+            _events: events,
+        });
+        list.remeasure_composer_row();
+        cx.notify();
+    }
+
+    fn close_composer(&mut self) {
+        self.remeasure_composer_row();
+        self.composing = None;
+    }
+
+    fn remeasure_composer_row(&self) {
+        let Some(inline) = &self.composing else {
+            return;
+        };
+        if let Some(ix) = self.posts.iter().position(|p| p.id == inline.card) {
+            self.list.remeasure_items(ix..ix + 1);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn composer(&self) -> Option<&Entity<Composer>> {
+        self.composing.as_ref().map(|inline| &inline.composer)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -119,14 +202,8 @@ impl PostList {
         &self.posts[start..]
     }
 
-    /// The list element, rendered by the view `V` where `list_of` finds this list.
-    pub fn element<V: 'static>(
-        &self,
-        cache: &Entity<Cache>,
-        list_of: fn(&V) -> &PostList,
-        cx: &Context<V>,
-    ) -> AnyElement {
-        let cache = cache.clone();
+    /// The list element, rendered by the view `V` that owns this list.
+    pub fn element<V: PostListOwner>(&self, cx: &Context<V>) -> AnyElement {
         div()
             .relative()
             .flex_1()
@@ -134,14 +211,53 @@ impl PostList {
             .child(
                 list(
                     self.list.clone(),
-                    cx.processor(move |this, ix: usize, _, cx| {
-                        post_card(&list_of(this).posts[ix], &cache, cx).into_any_element()
+                    cx.processor(move |this: &mut V, ix: usize, _, cx| {
+                        let list = this.posts();
+                        let post = &list.posts[ix];
+                        let actions = card_actions(post, cx);
+                        let card = post_card(post, &list.cache, actions, cx);
+                        match &list.composing {
+                            Some(inline) if inline.card == post.id => v_flex()
+                                .child(card)
+                                .child(inline.composer.clone())
+                                .into_any_element(),
+                            _ => card.into_any_element(),
+                        }
                     }),
                 )
                 .size_full(),
             )
             .vertical_scrollbar(&self.list)
             .into_any_element()
+    }
+}
+
+/// The Reply and Quote actions of the card of `post`. For a repost they answer the post
+/// reposted.
+fn card_actions<V: PostListOwner>(post: &Post, cx: &mut Context<V>) -> CardActions {
+    let (id, author) = match (&post.quote_of, &post.quote_of_author) {
+        (Some(id), Some(author)) if post.content.is_empty() && post.media.is_empty() => {
+            (id.clone(), author.clone())
+        }
+        _ => (post.id.clone(), post.author.clone()),
+    };
+    let open = |target: ComposeTarget, cx: &mut Context<V>| {
+        let card = post.id.clone();
+        Box::new(
+            cx.listener(move |this: &mut V, _: &ClickEvent, window, cx| {
+                PostList::toggle_composer(this, card.clone(), target.clone(), window, cx);
+            }),
+        ) as ClickHandler
+    };
+    CardActions {
+        reply: open(
+            ComposeTarget::Reply {
+                id: id.clone(),
+                author: author.clone(),
+            },
+            cx,
+        ),
+        quote: open(ComposeTarget::Quote { id, author }, cx),
     }
 }
 
@@ -184,6 +300,20 @@ mod tests {
         posts: PostList,
     }
 
+    impl PostListOwner for Holder {
+        fn posts(&self) -> &PostList {
+            &self.posts
+        }
+
+        fn posts_mut(&mut self) -> &mut PostList {
+            &mut self.posts
+        }
+
+        fn near_end(&mut self, _: &mut Context<Self>) {}
+
+        fn posted(&mut self, _: Post, _: &mut Context<Self>) {}
+    }
+
     fn post(id: &str, timestamp: u64) -> Post {
         Post {
             id: id.into(),
@@ -206,7 +336,7 @@ mod tests {
     #[gpui_kit::test]
     fn posts_stay_newest_first_without_duplicates(cx: &mut TestAppContext) {
         let holder = cx.new(|cx| Holder {
-            posts: PostList::new(|this: &Holder| &this.posts, |_, _| {}, cx),
+            posts: PostList::new(cx.new(|_| Cache::new()), cx),
         });
         holder.update(cx, |holder, _| {
             let list = &mut holder.posts;
