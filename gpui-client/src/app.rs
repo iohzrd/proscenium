@@ -588,7 +588,7 @@ impl AppView {
 
     fn page_changed(&mut self, cx: &mut Context<Self>) {
         self.more_open = false;
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(target_os = "ios"))]
         self.cache.update(cx, |cache, cx| cache.pause_players(cx));
         let shown = matches!(self.page, Page::Messages);
         self.messages

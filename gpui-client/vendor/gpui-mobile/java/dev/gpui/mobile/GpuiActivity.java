@@ -141,6 +141,7 @@ public class GpuiActivity extends GpuiInputActivity {
     @Override
     protected void onPause() {
         GpuiCamera.onPause();
+        GpuiMediaPlayer.pauseAll();
         super.onPause();
     }
 

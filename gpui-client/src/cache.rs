@@ -1,17 +1,17 @@
 use crate::node::Node;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 use crate::player::{Player, PlayerEvent};
 use crate::util::probe_image;
 use crate::util::{AUTO_FETCH_MAX_BYTES, is_image};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 use gpui_kit::{AppContext, Entity, Subscription, Window};
 use gpui_kit::{Context, Image, SharedString, Size, Task};
 use proscenium_core::api;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 use proscenium_types::MediaAttachment;
 use proscenium_types::{Post, PostCounts, Profile, short_id};
 use std::collections::{HashMap, HashSet};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +19,10 @@ use std::time::Duration;
 /// Delay of a reload of all post counts after an event that names no post, as in the
 /// Svelte post actions: a sync sends many such events in a row.
 const ENGAGEMENT_RELOAD_DELAY: Duration = Duration::from_millis(500);
+
+/// The start of the name of the directory played files are written to.
+#[cfg(not(target_os = "ios"))]
+const MEDIA_DIR_PREFIX: &str = "proscenium-media-";
 
 /// The state of an image blob.
 pub enum Media {
@@ -62,13 +66,13 @@ pub struct Cache {
     /// Quoted, reposted and replied-to posts by id.
     posts: HashMap<String, Stored>,
     /// Video and audio players by blob ticket.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     players: HashMap<String, (Entity<Player>, Subscription)>,
     /// The directory played files are written to, removed when the app quits.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     media_dir: Option<(tempfile::TempDir, Subscription)>,
     /// Files written so far, which numbers them.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     media_files: u64,
 }
 
@@ -90,11 +94,11 @@ impl Cache {
             engagement_reload: None,
             mention_users: Vec::new(),
             posts: HashMap::new(),
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(not(target_os = "ios"))]
             players: HashMap::new(),
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(not(target_os = "ios"))]
             media_dir: None,
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(not(target_os = "ios"))]
             media_files: 0,
         }
     }
@@ -127,13 +131,13 @@ impl Cache {
     }
 
     /// The player of the video or audio `ticket`, once the user started it.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     pub fn player(&self, ticket: &str) -> Option<&Entity<Player>> {
         self.players.get(ticket).map(|(player, _)| player)
     }
 
     /// Fetch and play the video or audio `attachment`. Only one plays at a time.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     pub fn play_media(
         &mut self,
         attachment: MediaAttachment,
@@ -166,7 +170,7 @@ impl Cache {
     }
 
     /// Pause every player, as when the page they are on is left.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     pub fn pause_players(&mut self, cx: &mut Context<Self>) {
         for (player, _) in self.players.values() {
             player.update(cx, |player, cx| player.pause(cx));
@@ -175,11 +179,13 @@ impl Cache {
 
     /// A new file for a played attachment, in a temporary directory created on first use.
     /// The name is not taken from the attachment, which comes from other users.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     fn media_path(&mut self, cx: &mut Context<Self>) -> Result<PathBuf, String> {
         if self.media_dir.is_none() {
+            #[cfg(target_os = "android")]
+            remove_media_dirs();
             let dir = tempfile::Builder::new()
-                .prefix("proscenium-media-")
+                .prefix(MEDIA_DIR_PREFIX)
                 .tempdir()
                 .map_err(|e| format!("Cannot create a directory to play from: {e}"))?;
             let on_quit = cx.on_app_quit(|cache, _| {
@@ -509,6 +515,26 @@ impl Cache {
             });
         })
         .detach();
+    }
+}
+
+/// Remove the directories played files were written to by earlier runs. Android stops
+/// the app without letting it quit, so they stay behind; its temporary directory is the
+/// app's own cache directory, which no other process uses.
+#[cfg(target_os = "android")]
+fn remove_media_dirs() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(MEDIA_DIR_PREFIX)
+            && let Err(e) = std::fs::remove_dir_all(entry.path())
+        {
+            log::warn!("removing {} failed: {e}", entry.path().display());
+        }
     }
 }
 

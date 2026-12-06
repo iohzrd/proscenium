@@ -44,6 +44,7 @@ zbus = { version = "6.6", default-features = false, features = ["default-rt", "s
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
 gpui-mobile = { path = "vendor/gpui-mobile" }
+yuv = "0.8.21"
 # gpui-kit's default icons are embedded with rust-embed, which reads them from the cargo
 # registry at runtime in debug builds unless `debug-embed` is on; a phone has no registry.
 rust-embed = { version = "8", features = ["debug-embed"] }
@@ -52,9 +53,17 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 env_logger = "0.11"
 gpui-kit = { version = "0.12", features = ["test-support"] }
 png = "0.18"
+yuv = "0.8.21"
 iroh = "1.6"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal"] }
 
 # Reading QR codes from camera frames is several times slower unoptimized.
 [profile.dev.package.rxing]
+opt-level = 3
+
+# Converting and turning each video frame on Android.
+[profile.dev.package.yuv]
+opt-level = 3
+
+[profile.dev.package.image]
 opt-level = 3

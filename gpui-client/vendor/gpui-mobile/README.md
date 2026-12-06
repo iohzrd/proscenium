@@ -30,7 +30,7 @@ app. This copy is moved to 0.3.15.
   app's APK: `GpuiActivity` (without the media session), `GpuiInputActivity`,
   `GpuiPathPicker`, `GpuiPlatformView` with only the `container` view type, the
   permission helpers `GpuiPermissions` and `GpuiPermissionActivity`,
-  `GpuiNotifications`, and `GpuiCamera`, which is new.
+  `GpuiNotifications`, and `GpuiCamera` and `GpuiMediaPlayer`, which are new.
 - **Soft keyboard inset.** `GpuiInputActivity` passes `WindowInsets.Type.ime()` from a
   window-insets listener to the native side, which reports it as the window's `ime`
   inset and through `keyboard_height()`. Upstream leaves it at zero, so with
@@ -70,6 +70,20 @@ app. This copy is moved to 0.3.15.
   that could not be configured) closes it and reaches the app. `request_permission`
   asks for `CAMERA`. Upstream's `camera` package gives a preview and
   `take_picture`, not frames.
+- **Video and audio.** `android::media_player` plays a file with `MediaPlayer` and hands
+  a video's frames to the app, which draws them; upstream's `video_player` package
+  overlays a native view instead. `GpuiMediaPlayer` creates each player on a
+  `HandlerThread` of its own, whose looper its callbacks arrive on, and posts every
+  command there; the native side reads a snapshot of the state (playing, ended,
+  position, length, error) that a command updates at once, so it never waits on that
+  thread except while the file is prepared. A video decodes into a `YUV_420_888`
+  `ImageReader`; each frame's planes are copied, padded to whole rows, with their crop
+  rectangle and the chroma layout found from the buffers' addresses (planar, or
+  interleaved U first or V first). The size of the frames and their colour standard and
+  range come from the video track's `MediaFormat` (`MediaExtractor`), the rotation from
+  `MediaMetadataRetriever`: frames drawn to a surface carry neither. `MediaPlayer`'s own
+  size is already turned by the rotation. Playing asks for audio focus (`USAGE_MEDIA`)
+  and pauses on losing it, and `GpuiActivity` pauses every player in `onPause`.
 - **Saving documents.** `android::document_picker::create_document` asks where to save
   a new document with `ACTION_CREATE_DOCUMENT`, through `GpuiPathPicker` as for opening
   files, and resolves to it open for writing: the helper opens the returned URI with

@@ -190,6 +190,8 @@ impl Render for Attachments {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.media.iter().enumerate().map(|(ix, attachment)| {
             v_flex()
+                .min_w_0()
+                .max_w_full()
                 .gap_1()
                 .child(attachment_view(attachment, &self.cache, cx))
                 .child(

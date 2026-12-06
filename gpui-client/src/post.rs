@@ -589,7 +589,7 @@ pub fn attachment_view(
 
 /// The player of a video or audio attachment once started, the Play link before that, and
 /// a status line.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 fn media_parts(
     attachment: &MediaAttachment,
     cache: &Entity<Cache>,
@@ -614,13 +614,13 @@ fn media_parts(
     (None, Some(link.into_any_element()), None)
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "ios")]
 fn media_parts(
     _attachment: &MediaAttachment,
     _cache: &Entity<Cache>,
     _cx: &App,
 ) -> (Option<AnyElement>, Option<AnyElement>, Option<SharedString>) {
-    let status = "This client plays video and audio on desktop only";
+    let status = "This client plays video and audio on desktop and Android only";
     (None, None, Some(status.into()))
 }
 

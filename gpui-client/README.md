@@ -22,7 +22,8 @@ cargo run
 
 Video and audio play through GStreamer, so the GStreamer 1.x libraries (with
 gst-plugins-base, -good for VP8/WebM and -bad or -libav for other formats) must be
-installed to build and run on desktop.
+installed to build and run on desktop. On Android they play through Android's
+`MediaPlayer`.
 
 The node's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.gpui` under
 the platform data directory, so the client never shares an identity with the Tauri app.
@@ -363,13 +364,15 @@ plays through a fakesink.
   extension) for `api::add_blob_from_file`. The headless tests answer the prompt with
   `simulate_path_prompt_response`, write to the test clipboard and dispatch
   `FileDropEvent`s.
-- `player.rs` (desktop only): the Svelte client's `<video controls>` and
-  `<audio controls>`. Play on a video or audio attachment fetches its blob into a file
-  in a temporary directory (named by a counter, never by data from the post) and opens
-  it on a background thread, since opening blocks until GStreamer plays it: video with
-  the vendored `gpui-video-player`, sound with a `playbin` of its own (the vendored
-  player requires a video stream). Both are a `playbin` underneath, which answers for
-  the state, position, duration, mute and volume. A video plays in place, fitted to 480
+- `player.rs`: the Svelte client's `<video controls>` and `<audio controls>`. Play on a
+  video or audio attachment fetches its blob into a file in a temporary directory (named
+  by a counter, never by data from the post) and opens it on a background thread, since
+  opening blocks until the file is ready to play. `player/gstreamer.rs` plays on desktop:
+  video with the vendored `gpui-video-player`, sound with a `playbin` of its own (the
+  vendored player requires a video stream). Both are a `playbin` underneath, which
+  answers for the state, position, duration, mute and volume. `player/android.rs` plays
+  on Android through the fork's `android::media_player`, and `player/frame.rs` turns the
+  video's frames into pictures (see Video below). A video plays in place, fitted to 480
   by 360 like pictures; below it, or alone for sound, are Pause/Play (a click on the
   picture works too), a seek bar (gpui-component's `Slider`, shown once GStreamer knows
   the length; playback stops moving it while it is dragged, and the release seeks), the
@@ -377,9 +380,11 @@ plays through a fakesink.
   one pauses the one playing, and changing page pauses all of them. A timer follows the
   playback four times a second (the end of a sound arrives on its bus), and the player
   redraws when the play state, the tenths of the position or the mute change; the video
-  element itself requests animation frames while it plays. Tests send sound to a
-  `fakesink`. On Android and iOS the module is compiled out and the attachment says
-  video and audio play on desktop only.
+  element itself requests animation frames while it plays (on Android each new frame
+  redraws it). Tests send sound to a `fakesink`. On iOS the module is compiled out and
+  the attachment says video and audio play on desktop and Android only. On Android the
+  temporary directory is the app's cache directory; the app is stopped there without
+  quitting, so the first Play of a run removes the directories of earlier runs.
 - `cache.rs`: profiles, images with their sizes, quoted posts, post counts and bookmark
   state, the users offered for mentions, and the media players by blob ticket, shared by
   all views; the post actions run here so every card of a post updates.
@@ -437,8 +442,8 @@ What works well:
   link from a browser are untried, as is Windows, where the client neither registers
   the scheme nor stays single (the Tauri app does both); macOS would need an app bundle
   declaring the scheme.
-- **Size of the code.** The client is about 23,800 lines of Rust, tests included, plus
-  the 230-line demo peer, the 1,400-line vendored video player and the 12,200 lines
+- **Size of the code.** The client is about 24,600 lines of Rust, tests included, plus
+  the 230-line demo peer, the 1,400-line vendored video player and the 13,200 lines
   (Rust and Java) of the vendored gpui-mobile fork.
 
 Problems and gaps:
@@ -453,8 +458,8 @@ Problems and gaps:
   have default implementations. The fork leaves out iOS, gpui-mobile's UI components and
   its optional packages (camera and the rest), brings back the Android halves of runtime
   permissions and notifications, adds the keyboard inset, opening URLs, the system
-  clipboard, camera frames and saving documents, and keeps the Java half of the
-  platform (eight files) beside the Rust. Every gpui-kit upgrade that moves GPUI means
+  clipboard, camera frames, saving documents and video playback, and keeps the Java half
+  of the platform (nine files) beside the Rust. Every gpui-kit upgrade that moves GPUI means
   moving the fork too.
   On the x86_64 Android 16 (API 36) image in Android Emulator 37.3.10, the current client
   runs from the APK that `android/build.sh` builds:
@@ -548,9 +553,18 @@ Problems and gaps:
   - gpui-mobile's input connection turns the soft keyboard's Enter key and editor action
     into a typed newline. GPUI never sees an `enter` keystroke, so submit-on-Enter cannot
     fire; hence the Send button.
-  - The video player is not built for Android (its dependency is under
-    `cfg(not(any(target_os = "android", target_os = "ios")))`), so GStreamer stays out of
-    the Android dependency tree.
+  - Video and audio. GStreamer stays out of the Android build (`gpui-video-player` is a
+    desktop dependency); the fork plays through `MediaPlayer` instead (see Video below).
+    Checked in the composer with an H.264/AAC MP4, a VP8/Vorbis WebM, an Ogg Vorbis sound
+    and an MP4 whose display matrix turns it a quarter: the picture shows in place with
+    exact colours (red and blue bars converted to 255,0,0 and 0,0,255; VP8 colour bars
+    within 3 of ffmpeg's), the turned clip upright in a portrait box, and the clock runs.
+    Pause holds the position, a seek while paused stays paused, a seek or Play after the
+    end plays again, Close ends it, Mute sets the track to -inf dB and half volume to -6
+    dB (AudioFlinger's track table), Home pauses it (and it stays paused on return, with
+    its last frame), and starting a sound pauses the video, through audio focus. The
+    emulator has no sound output, so nothing was heard, and a played post (rather than
+    the composer's attachments) has not been tried.
   - What the Tauri app takes from Tauri on Android, and where upstream gpui-mobile (commit
     `5f6afdb`) offers it in the packages the fork leaves out, to be brought back from
     upstream when needed. Read from its source, not yet run:
@@ -569,8 +583,25 @@ Problems and gaps:
   playback on a real desktop and real sound output are untried. A video scrolled out of
   view keeps playing, as one in a web page does, until paused, closed or the page
   changes. There is no fullscreen, and nothing streams: each file plays from a complete
-  copy of its blob on disk. Upstream gpui-mobile's `video_player` package overlays a native
-  Android view; the fork leaves it out, so Android has no player yet.
+  copy of its blob on disk. The player converts every frame as BT.709 full range: it
+  tries that first, and the conversion fails only on a size error, so its limited-range
+  and BT.601 fallbacks never run. Most video is limited range, so the desktop picture is
+  probably low in contrast; unchecked by eye.
+  On Android, upstream gpui-mobile's `video_player` package overlays a native view, which
+  would neither scroll nor clip with the page nor sit under GPUI's dialogs. The fork's
+  `android::media_player` instead plays with `MediaPlayer` on a thread of its own (it
+  answers on that thread's looper; the native side reads a snapshot of its state without
+  waiting) and has it decode into an `ImageReader` (`YUV_420_888`). Each frame's planes
+  are copied out with their crop and the chroma layout found from the buffers' addresses
+  (planar, NV12 or NV21). The client converts them to BGRA with the `yuv` crate, picking
+  the matrix and range from the track's `KEY_COLOR_STANDARD` and `KEY_COLOR_RANGE`
+  (without them: limited range, BT.709 from 720 lines up and BT.601 below), turns them
+  by the rotation `MediaMetadataRetriever` reports (a surface does not apply it), and
+  paints each as a new `RenderImage`, as on Linux. The `yuv` crate's 4:2:0 conversion
+  from an interleaved plane walks whole rows and leaves out a last row shorter than the
+  stride, without an error, while Android's buffers may end with their last pixel, so the
+  planes are padded to whole rows. Playing asks for audio focus (`USAGE_MEDIA`) and
+  pauses on losing it, and the activity pauses every player when it is paused.
 - **Stage and calls.** Their audio needs nothing from the webview: the core captures,
   encodes and plays it itself (cpal and Opus, `audio/` and `stage/`), so a GPUI client
   only adds their UI. That UI is tested from the node's events alone: creating or

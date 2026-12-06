@@ -25,7 +25,7 @@ mod messages;
 mod microphone;
 mod node;
 mod notifications;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 mod player;
 mod post;
 mod post_list;

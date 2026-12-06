@@ -1,6 +1,19 @@
-//! Video and audio attachments played in place with GStreamer, like the Svelte client's
-//! `<video controls>` and `<audio controls>`: video through the vendored gpui-video-player,
-//! sound through a `playbin` of its own. Desktop only: GStreamer is needed at run time.
+//! Video and audio attachments played in place, like the Svelte client's `<video
+//! controls>` and `<audio controls>`: with GStreamer on the desktop (`gstreamer.rs`) and
+//! with Android's `MediaPlayer` on Android (`android.rs`), whose video frames are drawn as
+//! pictures (`frame.rs`).
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(any(target_os = "android", test))]
+mod frame;
+#[cfg(not(target_os = "android"))]
+mod gstreamer;
+
+#[cfg(target_os = "android")]
+use android::Clip;
+#[cfg(not(target_os = "android"))]
+use gstreamer::Clip;
 
 use crate::node::Node;
 use crate::scale;
@@ -8,245 +21,28 @@ use crate::util::fit;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, px, rems, size,
+    AnyElement, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, px, rems,
+    size,
 };
-use gpui_video_player::gst::prelude::*;
-use gpui_video_player::{Url, Video, VideoOptions, gst, video};
+#[cfg(target_os = "android")]
+use gpui_kit::{ObjectFit, RenderImage, StyledImage, img};
 use proscenium_core::api;
 use proscenium_core::error::AppError;
 use proscenium_types::MediaAttachment;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "android")]
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How often the shown position and play state follow the playback.
 const CLOCK_INTERVAL: Duration = Duration::from_millis(250);
-
-/// How long opening a file may wait for GStreamer to start playing it.
-const OPEN_TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(5);
-
-/// The `gst-launch` description of the audio sink, or `None` for the system's output.
-/// Tests make no sound.
-#[cfg(not(test))]
-const AUDIO_SINK: Option<&str> = None;
-#[cfg(test)]
-const AUDIO_SINK: Option<&str> = Some("fakesink sync=true");
 
 pub enum PlayerEvent {
     /// Playback started or resumed.
     Playing,
     /// The user closed the player.
     Closed,
-}
-
-/// A sound file played by a `playbin`. A picture in it, such as cover art, is not shown.
-struct Audio {
-    playbin: gst::Element,
-    eos: bool,
-}
-
-impl Audio {
-    /// Open `uri` and start playing it. This blocks until it plays, for up to five seconds.
-    fn open(uri: &Url) -> Result<Self, String> {
-        gst::init().map_err(|e| e.to_string())?;
-        let make = |factory: &str| {
-            gst::ElementFactory::make(factory)
-                .build()
-                .map_err(|e| format!("{factory}: {e}"))
-        };
-        let playbin = make("playbin")?;
-        playbin.set_property("uri", uri.as_str());
-        playbin.set_property("video-sink", make("fakesink")?);
-        if let Some(sink) = AUDIO_SINK {
-            let sink = gst::parse::bin_from_description(sink, true).map_err(|e| e.to_string())?;
-            playbin.set_property("audio-sink", sink);
-        }
-        let audio = Self {
-            playbin,
-            eos: false,
-        };
-        let started = audio
-            .playbin
-            .set_state(gst::State::Playing)
-            .and_then(|_| audio.playbin.state(OPEN_TIMEOUT).0);
-        if started.is_err() {
-            return Err(audio
-                .error()
-                .unwrap_or_else(|| "GStreamer could not play it".into()));
-        }
-        Ok(audio)
-    }
-
-    /// The first error GStreamer reported and nobody read yet.
-    fn error(&self) -> Option<String> {
-        let message = self
-            .playbin
-            .bus()?
-            .pop_filtered(&[gst::MessageType::Error])?;
-        match message.view() {
-            gst::MessageView::Error(e) => Some(e.error().to_string()),
-            _ => None,
-        }
-    }
-
-    /// Note the end of the stream, and log errors, reported since the last call.
-    fn poll(&mut self) {
-        let Some(bus) = self.playbin.bus() else {
-            return;
-        };
-        while let Some(message) =
-            bus.pop_filtered(&[gst::MessageType::Eos, gst::MessageType::Error])
-        {
-            match message.view() {
-                gst::MessageView::Eos(_) => self.eos = true,
-                gst::MessageView::Error(e) => log::warn!("playing sound: {}", e.error()),
-                _ => {}
-            }
-        }
-    }
-}
-
-impl Drop for Audio {
-    fn drop(&mut self) {
-        if let Err(e) = self.playbin.set_state(gst::State::Null) {
-            log::warn!("stopping sound: {e}");
-        }
-    }
-}
-
-/// What a player plays. Both are a `playbin` underneath, which answers for the state,
-/// position, duration, mute and volume.
-enum Clip {
-    Video(Video),
-    Audio(Audio),
-}
-
-impl Clip {
-    /// Open the file at `path` and start playing it, as a video or as sound. This blocks
-    /// until it plays, for up to five seconds.
-    fn open(path: &Path, is_video: bool) -> Result<Self, String> {
-        let uri = Url::from_file_path(path)
-            .map_err(|()| format!("{} is not an absolute path", path.display()))?;
-        if is_video {
-            let options = VideoOptions {
-                audio_sink: AUDIO_SINK.map(String::from),
-                ..VideoOptions::default()
-            };
-            Video::new_with_options(&uri, options)
-                .map(Self::Video)
-                .map_err(|e| e.to_string())
-        } else {
-            Audio::open(&uri).map(Self::Audio)
-        }
-    }
-
-    fn playbin(&self) -> gst::Element {
-        match self {
-            Self::Video(video) => video.pipeline().upcast(),
-            Self::Audio(audio) => audio.playbin.clone(),
-        }
-    }
-
-    fn eos(&self) -> bool {
-        match self {
-            Self::Video(video) => video.eos(),
-            Self::Audio(audio) => audio.eos,
-        }
-    }
-
-    /// Whether it plays or is about to: the state the pipeline is changing to counts, so a
-    /// pause shows at once.
-    fn playing(&self) -> bool {
-        let (_, current, pending) = self.playbin().state(gst::ClockTime::ZERO);
-        let target = if pending == gst::State::VoidPending {
-            current
-        } else {
-            pending
-        };
-        target == gst::State::Playing && !self.eos()
-    }
-
-    fn set_paused(&self, paused: bool) {
-        match self {
-            Self::Video(video) => video.set_paused(paused),
-            Self::Audio(audio) => {
-                let state = if paused {
-                    gst::State::Paused
-                } else {
-                    gst::State::Playing
-                };
-                if let Err(e) = audio.playbin.set_state(state) {
-                    log::warn!("setting sound to {state:?}: {e}");
-                }
-            }
-        }
-    }
-
-    /// Play again from the start.
-    fn restart(&mut self) {
-        match self {
-            Self::Video(video) => {
-                if let Err(e) = video.restart_stream() {
-                    log::warn!("restarting video: {e}");
-                }
-            }
-            Self::Audio(_) => {
-                self.seek(Duration::ZERO);
-                self.set_paused(false);
-            }
-        }
-    }
-
-    /// Jump to `to`, exactly rather than to a key frame. Playback continues if it ended.
-    fn seek(&mut self, to: Duration) {
-        let result = match self {
-            Self::Video(video) => video.seek(to, true).map_err(|e| e.to_string()),
-            Self::Audio(audio) => {
-                audio.eos = false;
-                audio
-                    .playbin
-                    .seek_simple(
-                        gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
-                        gst::ClockTime::from_nseconds(to.as_nanos() as u64),
-                    )
-                    .map_err(|e| e.to_string())
-            }
-        };
-        if let Err(e) = result {
-            log::warn!("seeking to {to:?}: {e}");
-        }
-    }
-
-    fn position(&self) -> Duration {
-        self.playbin()
-            .query_position::<gst::ClockTime>()
-            .map_or(Duration::ZERO, Duration::from)
-    }
-
-    /// The length, once GStreamer knows it.
-    fn duration(&self) -> Option<Duration> {
-        self.playbin()
-            .query_duration::<gst::ClockTime>()
-            .map(Duration::from)
-            .filter(|duration| !duration.is_zero())
-    }
-
-    fn muted(&self) -> bool {
-        self.playbin().property("mute")
-    }
-
-    fn set_muted(&self, muted: bool) {
-        self.playbin().set_property("mute", muted);
-    }
-
-    /// The volume, from 0 (silent) to 1 (unchanged).
-    fn volume(&self) -> f64 {
-        self.playbin().property("volume")
-    }
-
-    fn set_volume(&self, volume: f64) {
-        self.playbin().set_property("volume", volume);
-    }
 }
 
 /// An open clip with its seek bar, once its length is known, and its volume slider.
@@ -273,14 +69,20 @@ struct Shown {
     muted: bool,
 }
 
-/// One video or audio attachment: fetched into a file, opened with GStreamer and played,
-/// with Play/Pause, a seek bar, the position, Mute, a volume slider and Close.
+/// One video or audio attachment: fetched into a file, opened and played, with
+/// Play/Pause, a seek bar, the position, Mute, a volume slider and Close.
 pub struct Player {
     attachment: MediaAttachment,
     /// The file the attachment is written to.
     path: Option<PathBuf>,
     state: State,
     shown: Shown,
+    /// The latest frame of a video, drawn by GPUI.
+    #[cfg(target_os = "android")]
+    picture: Option<Arc<RenderImage>>,
+    /// Turns the video's frames into `picture`.
+    #[cfg(target_os = "android")]
+    _frames: Task<()>,
     _task: Task<()>,
 }
 
@@ -302,6 +104,10 @@ impl Player {
                     path: None,
                     state: State::Failed(error.into()),
                     shown: Shown::default(),
+                    #[cfg(target_os = "android")]
+                    picture: None,
+                    #[cfg(target_os = "android")]
+                    _frames: Task::ready(()),
                     _task: Task::ready(()),
                 };
             }
@@ -339,11 +145,22 @@ impl Player {
                 }
             }
         });
+        #[cfg(target_os = "android")]
+        cx.on_release(|this, cx| {
+            if let Some(picture) = this.picture.take() {
+                cx.drop_image(picture, None);
+            }
+        })
+        .detach();
         Self {
             attachment,
             path: Some(path),
             state: State::Loading,
             shown: Shown::default(),
+            #[cfg(target_os = "android")]
+            picture: None,
+            #[cfg(target_os = "android")]
+            _frames: Task::ready(()),
             _task: task,
         }
     }
@@ -373,10 +190,16 @@ impl Player {
         });
         let on_volume = cx.subscribe_in(&volume, window, |this, _, event, _, _| {
             let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
-            if let State::Ready(ready) = &this.state {
+            if let State::Ready(ready) = &mut this.state {
                 ready.clip.set_volume(f64::from(value.end()) / 100.);
             }
         });
+        #[cfg(target_os = "android")]
+        if let Some((frames, colors, rotation)) = clip.frames() {
+            self._frames = cx.spawn(async move |this, cx| {
+                show_frames(frames, colors, rotation, this, cx).await;
+            });
+        }
         self.state = State::Ready(Box::new(Ready {
             clip,
             seek: None,
@@ -395,8 +218,11 @@ impl Player {
         let State::Ready(ready) = &mut self.state else {
             return;
         };
-        if let Clip::Audio(audio) = &mut ready.clip {
-            audio.poll();
+        if let Some(error) = ready.clip.poll() {
+            log::warn!("playing {}: {error}", self.attachment.filename);
+            self.state = State::Failed(format!("Cannot play this file: {error}").into());
+            cx.notify();
+            return;
         }
         if ready.seek.is_none()
             && let Some(duration) = ready.clip.duration()
@@ -474,8 +300,9 @@ impl Player {
     }
 
     fn toggle_mute(&mut self, cx: &mut Context<Self>) {
-        if let State::Ready(ready) = &self.state {
-            ready.clip.set_muted(!ready.clip.muted());
+        if let State::Ready(ready) = &mut self.state {
+            let muted = !ready.clip.muted();
+            ready.clip.set_muted(muted);
         }
         self.refresh(cx);
     }
@@ -493,7 +320,7 @@ impl Player {
         self.path.as_deref()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "android")))]
     fn clip(&self) -> Option<&Clip> {
         match &self.state {
             State::Ready(ready) => Some(&ready.clip),
@@ -502,19 +329,82 @@ impl Player {
     }
 
     /// Whether it is open and playing; `None` while it loads or after it failed.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "android")))]
     pub fn is_playing(&self) -> Option<bool> {
         self.clip().map(Clip::playing)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "android")))]
     pub fn position(&self) -> Option<Duration> {
         self.clip().map(Clip::position)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "android")))]
     pub fn volume(&self) -> Option<(f64, bool)> {
         self.clip().map(|clip| (clip.volume(), clip.muted()))
+    }
+}
+
+impl Player {
+    /// The element that draws the video's frames.
+    #[cfg(not(target_os = "android"))]
+    fn frame(&self, clip: &Clip, hash: &str) -> Option<AnyElement> {
+        let video = clip.video()?.clone();
+        Some(
+            gpui_video_player::video(video)
+                .id(format!("frame-{hash}"))
+                .fill()
+                .into_any_element(),
+        )
+    }
+
+    /// The latest frame of the video, once one was drawn.
+    #[cfg(target_os = "android")]
+    fn frame(&self, _clip: &Clip, hash: &str) -> Option<AnyElement> {
+        let picture = self.picture.clone()?;
+        Some(
+            img(picture)
+                .id(SharedString::from(format!("frame-{hash}")))
+                .size_full()
+                .object_fit(ObjectFit::Fill)
+                .into_any_element(),
+        )
+    }
+}
+
+/// Turn each frame of `frames` into the player's picture, on a background thread, always
+/// from the latest frame. Frames that come while one is turned are skipped.
+#[cfg(target_os = "android")]
+async fn show_frames(
+    mut frames: android::Frames,
+    colors: frame::Colors,
+    rotation: u32,
+    this: gpui_kit::WeakEntity<Player>,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    while frames.changed().await.is_ok() {
+        let Some(frame) = frames.borrow_and_update().clone() else {
+            continue;
+        };
+        let picture = cx
+            .background_spawn(async move { frame::picture(&frame, colors, rotation) })
+            .await;
+        let picture = match picture {
+            Ok(picture) => Arc::new(RenderImage::new([image::Frame::new(picture)])),
+            Err(e) => {
+                log::warn!("drawing a video frame: {e}");
+                continue;
+            }
+        };
+        let shown = this.update(cx, |this, cx| {
+            if let Some(old) = this.picture.replace(picture) {
+                cx.drop_image(old, None);
+            }
+            cx.notify();
+        });
+        if shown.is_err() {
+            return;
+        }
     }
 }
 
@@ -569,28 +459,25 @@ impl Render for Player {
             }
             State::Ready(ready) => ready,
         };
-        let picture = match &ready.clip {
-            Clip::Video(clip) => {
-                let (width, height) = clip.size();
-                let (width, height) = (width.max(1) as u32, height.max(1) as u32);
-                let factor = scale::factor(cx);
-                let shown = fit(size(width, height), size(px(480.), px(360.)))
-                    .map(|length| length * factor);
-                Some(
-                    div()
-                        .id(SharedString::from(format!("video-{hash}")))
-                        .test_support()
-                        .w(shown.width)
-                        .max_w_full()
-                        .aspect_ratio(width as f32 / height as f32)
-                        .bg(gpui_kit::black())
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
-                        .child(video(clip.clone()).id(format!("frame-{hash}")).fill()),
-                )
-            }
-            Clip::Audio(_) => None,
-        };
+        let picture = ready.clip.size().map(|(width, height)| {
+            let factor = scale::factor(cx);
+            let shown =
+                fit(size(width, height), size(px(480.), px(360.))).map(|length| length * factor);
+            // In this wrapper a shrink-to-fit parent takes the box's height at its final
+            // width rather than at `shown.width`, as with an image attachment.
+            h_flex().min_w_0().max_w_full().child(
+                div()
+                    .id(SharedString::from(format!("video-{hash}")))
+                    .test_support()
+                    .w(shown.width)
+                    .max_w_full()
+                    .aspect_ratio(width as f32 / height as f32)
+                    .bg(gpui_kit::black())
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
+                    .children(self.frame(&ready.clip, &hash)),
+            )
+        });
         let duration = ready.clip.duration();
         let position = ready.clip.position();
         let time = match duration {
@@ -651,7 +538,7 @@ impl Render for Player {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::CLOCK_INTERVAL;
     use crate::app::AppView;
