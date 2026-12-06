@@ -1,5 +1,6 @@
-use crate::app::{open_profile, open_thread, post_deleted};
+use crate::app::{open_lightbox, open_profile, open_thread, post_deleted};
 use crate::cache::{Cache, Media, PostAction};
+use crate::lightbox::save_attachment;
 use crate::node::Node;
 use crate::util::{
     AUTO_FETCH_MAX_BYTES, body_markdown, fit, format_size, is_image, mention_link_pubkey, preview,
@@ -461,6 +462,11 @@ pub fn attachment_view(
                         div()
                             .id(SharedString::from(format!("image-{}", attachment.hash)))
                             .test_support()
+                            .cursor_pointer()
+                            .on_click({
+                                let attachment = attachment.clone();
+                                move |_, _, cx| open_lightbox(attachment.clone(), cx)
+                            })
                             .w(size.width)
                             .max_w_full()
                             .aspect_ratio(natural.width as f32 / natural.height as f32)
@@ -530,7 +536,19 @@ pub fn attachment_view(
                         .text_color(theme.muted_foreground)
                         .child(format_size(attachment.size)),
                 )
-                .children(load_button),
+                .children(load_button)
+                .child({
+                    let attachment = attachment.clone();
+                    div()
+                        .id(SharedString::from(format!("save-{}", attachment.hash)))
+                        .test_support()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme.link)
+                        .cursor_pointer()
+                        .child("Save as")
+                        .on_click(move |_, window, cx| save_attachment(&attachment, window, cx))
+                }),
         )
         .children(status.map(|status| {
             div()

@@ -113,6 +113,43 @@ pub fn day_label(date: Date, today: Date) -> String {
     }
 }
 
+/// Most characters of a suggested file name, as in the Svelte `sanitizeFilename`.
+const MAX_FILENAME_CHARS: usize = 128;
+/// Most characters of an extension kept when a file name is shortened.
+const MAX_EXTENSION_CHARS: usize = 16;
+
+/// A file name to suggest when saving an attachment named `name` by its sender: the last
+/// path component without control or bidirectional formatting characters, with
+/// characters that Windows forbids replaced, without leading dots or spaces or trailing
+/// ones, and at most `MAX_FILENAME_CHARS` characters, keeping a short extension. As the
+/// Svelte `sanitizeFilename`.
+pub fn sanitize_filename(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let control_or_bidi = |c: char| matches!(c as u32, 0..=0x1f | 0x7f..=0x9f | 0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069);
+    let cleaned: String = base
+        .chars()
+        .filter(|&c| !control_or_bidi(c))
+        .map(|c| if "<>:\"|?*".contains(c) { '_' } else { c })
+        .collect();
+    let edge = |c: char| c == '.' || c.is_whitespace();
+    let cleaned = cleaned.trim_start_matches(edge).trim_end_matches(edge);
+    let chars: Vec<char> = cleaned.chars().collect();
+    if chars.is_empty() {
+        return "download".to_string();
+    }
+    if chars.len() <= MAX_FILENAME_CHARS {
+        return cleaned.to_string();
+    }
+    let extension = match chars.iter().rposition(|&c| c == '.') {
+        Some(dot) if dot > 0 && chars.len() - dot <= MAX_EXTENSION_CHARS => &chars[dot..],
+        _ => &[][..],
+    };
+    chars[..MAX_FILENAME_CHARS - extension.len()]
+        .iter()
+        .chain(extension)
+        .collect()
+}
+
 /// The first `max_chars` characters of `text`, with `...` when it is longer.
 pub fn preview(text: &str, max_chars: usize) -> String {
     match text.char_indices().nth(max_chars) {
@@ -382,5 +419,26 @@ mod tests {
         assert_eq!(preview("short", 10), "short");
         assert_eq!(preview("caf\u{e9} au lait", 4), "caf\u{e9}...");
         assert_eq!(preview("", 3), "");
+    }
+
+    #[test]
+    fn file_names_from_senders_are_made_safe_to_suggest() {
+        assert_eq!(sanitize_filename("photo.png"), "photo.png");
+        assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_filename("C:\\Users\\me\\a.txt"), "a.txt");
+        assert_eq!(sanitize_filename("a<b>c:d.txt"), "a_b_c_d.txt");
+        assert_eq!(sanitize_filename("evil\u{202e}gnp.exe"), "evilgnp.exe");
+        assert_eq!(sanitize_filename("  ..hidden. "), "hidden");
+        assert_eq!(sanitize_filename("..."), "download");
+        assert_eq!(sanitize_filename(""), "download");
+        let long = format!("{}.jpeg", "x".repeat(200));
+        let short = sanitize_filename(&long);
+        assert_eq!(short.chars().count(), MAX_FILENAME_CHARS);
+        assert!(short.ends_with("x.jpeg"));
+        let no_extension = "y".repeat(200);
+        assert_eq!(
+            sanitize_filename(&no_extension).chars().count(),
+            MAX_FILENAME_CHARS
+        );
     }
 }

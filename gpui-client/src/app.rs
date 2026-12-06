@@ -1,5 +1,6 @@
 use crate::cache::Cache;
 use crate::feed::FeedView;
+use crate::lightbox::{Lightbox, LightboxEvent};
 use crate::messages::MessagesView;
 use crate::node::{Node, UiMessage};
 use crate::post::avatar;
@@ -16,7 +17,7 @@ use gpui_kit::{
 };
 use proscenium_core::api;
 use proscenium_core::host::AppEvent;
-use proscenium_types::{Post, short_id};
+use proscenium_types::{MediaAttachment, Post, short_id};
 use std::collections::BTreeSet;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -67,6 +68,26 @@ pub fn posted(post: Post, cx: &mut App) {
         }
         app.feed
             .update(cx, |feed, cx| feed.add_newer(vec![post], cx));
+    });
+}
+
+/// Show the picture `attachment` over the whole window.
+pub fn open_lightbox(attachment: MediaAttachment, cx: &mut App) {
+    navigate(cx, move |app, cx| {
+        let cache = app.cache.clone();
+        let lightbox = cx.new(|cx| Lightbox::new(attachment, cache, cx));
+        let events = cx.subscribe(
+            &lightbox,
+            |this, _, event: &LightboxEvent, cx| match event {
+                LightboxEvent::Close => {
+                    this.lightbox = None;
+                    cx.notify();
+                }
+            },
+        );
+        app.lightbox = Some((lightbox, events));
+        app.focus_lightbox = true;
+        cx.notify();
     });
 }
 
@@ -143,6 +164,10 @@ pub struct AppView {
     cache: Entity<Cache>,
     feed: Entity<FeedView>,
     messages: Entity<MessagesView>,
+    /// A picture shown over the window.
+    lightbox: Option<(Entity<Lightbox>, Subscription)>,
+    /// The lightbox opened and is to take the keyboard focus.
+    focus_lightbox: bool,
     _events: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -173,6 +198,8 @@ impl AppView {
         let this = Self {
             page: Page::Feed,
             history: Vec::new(),
+            lightbox: None,
+            focus_lightbox: false,
             _subscriptions: vec![
                 cx.observe(&cache, |_, _, cx| cx.notify()),
                 // For the unread count on the Messages button.
@@ -425,6 +452,12 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lightbox = self.lightbox.as_ref().map(|(lightbox, _)| lightbox.clone());
+        if let Some(lightbox) = lightbox.as_ref().filter(|_| self.focus_lightbox) {
+            self.focus_lightbox = false;
+            let focus = lightbox.read(cx).focus_handle().clone();
+            window.focus(&focus, cx);
+        }
         let own = Node::global(cx).pubkey().to_string();
         let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
         let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
@@ -448,6 +481,7 @@ impl Render for AppView {
         // Clear of the system bars, display cutouts and the soft keyboard on mobile.
         let insets = window.insets().effective();
         let root = div()
+            .relative()
             .size_full()
             .pt(insets.top)
             .pr(insets.right)
@@ -486,6 +520,7 @@ impl Render for AppView {
                         .child(bar)
                         .child(div().flex_1().w_full().min_h_0().child(page)),
                 )
+                .children(lightbox)
                 .into_any_element();
         }
 
@@ -529,6 +564,7 @@ impl Render for AppView {
                 .child(sidebar)
                 .child(div().flex_1().h_full().min_w_0().child(page)),
         )
+        .children(lightbox)
         .into_any_element()
     }
 }

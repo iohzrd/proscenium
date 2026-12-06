@@ -130,6 +130,13 @@ other over loopback, with each endpoint told the other's address, so no network 
   picked with `App::prompt_for_paths` (pictures only) or removed, display name and bio
   (gpui-component `Input` and `Textarea`), and the Public, Listed or Private visibility,
   saved with `api::save_my_profile` once something changed, as the Svelte editor does.
+- `lightbox.rs`: a picture clicked in a post or a message opens over the whole window
+  (an absolutely positioned, `occlude`d child of the app view, focused so that Escape
+  closes it; a click beside the picture or Close does too), as the Svelte lightbox.
+  Save as there, and beside every attachment that is not a shown picture, asks for a
+  file with `App::prompt_for_new_path`, suggesting the sender's file name made safe
+  (`util::sanitize_filename`, as Svelte's `sanitizeFilename`), and writes the blob's
+  bytes there (`api::fetch_blob_bytes`).
 - `attachments.rs`: files picked with `App::prompt_for_paths`, dropped on a composer
   (`on_drop::<ExternalPaths>`, highlighted with `drag_over`), or pasted (the `Textarea`
   paste hook takes an image without text, or copied files), added to the blob store and

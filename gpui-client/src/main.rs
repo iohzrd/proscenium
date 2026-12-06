@@ -10,6 +10,7 @@ mod attachments;
 mod cache;
 mod composer;
 mod feed;
+mod lightbox;
 mod messages;
 mod node;
 mod post;
