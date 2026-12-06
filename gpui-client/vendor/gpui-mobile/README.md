@@ -24,8 +24,8 @@ app. This copy is moved to 0.3.15.
   camera, notifications, permissions, sensors and the rest; parts of notifications and
   permissions are back, see below), `src/target_platform.rs`, `src/frame_demand.rs` (iOS display link), and the
   example app with its Java classes other than those listed below. The deep-link and
-  media-session hooks in `jni.rs` that called into the packages are removed;
-  `nativeOnDeepLink` only logs.
+  media-session hooks in `jni.rs` that called into the packages are removed; opened URLs
+  go to GPUI instead, see below.
 - **Java.** `java/dev/gpui/mobile` holds the platform's Java half, compiled into the
   app's APK: `GpuiActivity` (without the media session), `GpuiInputActivity`,
   `GpuiPathPicker`, `GpuiPlatformView` with only the `container` view type, the
@@ -53,6 +53,11 @@ app. This copy is moved to 0.3.15.
   reported to `on_system_notification_response`, and action buttons are not shown.
   `request_permission` asks for `POST_NOTIFICATIONS` from Android 13 and resolves to
   granted before it. The app's manifest declares the permission.
+- **Opened URLs.** The data URI of the intent that started the activity, and each one
+  `GpuiActivity.onNewIntent` passes to `nativeOnDeepLink` on the UI thread, is queued;
+  the event loop hands the queue to GPUI's `on_open_urls` once GPUI registered it.
+  Upstream's `deeplink` package keeps the latest link for the app to ask for instead.
+  The app's manifest declares the intent filter.
 - **API level.** `request_high_frame_rate` reads the device's API level with
   `AndroidApp::sdk_version()` (the `ro.build.version.sdk` property). Upstream calls
   `android_get_device_api_level`, which libc exports only from API 29 (the NDK's

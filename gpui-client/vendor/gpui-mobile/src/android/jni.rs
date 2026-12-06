@@ -94,6 +94,10 @@ static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
 static IME_INSETS: parking_lot::Mutex<(i32, i32, i32, i32)> =
     parking_lot::Mutex::new((0, 0, 0, 0));
 
+/// URLs the activity was asked to open (the intent that started it, then each
+/// `onNewIntent`), waiting for GPUI's native thread to hand them to `on_open_urls`.
+static OPENED_URLS: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
 /// GPUI consumed the key-down of the Back press in flight, so its key-up is
 /// GPUI's too.
 static BACK_DOWN_CONSUMED: AtomicBool = AtomicBool::new(false);
@@ -791,6 +795,11 @@ pub fn run_event_loop(app: &AndroidApp) {
     let mut iteration: u64 = 0;
     let mut last_heartbeat = std::time::Instant::now();
     let mut app_is_active = false;
+    match launch_url() {
+        Ok(Some(url)) => OPENED_URLS.lock().push(url),
+        Ok(None) => {}
+        Err(e) => log::warn!("reading the launch intent's URL failed: {e}"),
+    }
 
     loop {
         iteration += 1;
@@ -988,6 +997,16 @@ pub fn run_event_loop(app: &AndroidApp) {
             }
             // Resume platform views
             resume_platform_views();
+        }
+
+        // 7. URLs to open, once GPUI listens for them
+        if let Some(platform) = PLATFORM.get() {
+            if platform.has_open_urls_callback() {
+                let urls = std::mem::take(&mut *OPENED_URLS.lock());
+                if !urls.is_empty() {
+                    platform.deliver_open_urls(urls);
+                }
+            }
         }
 
         // Track active/focused state.
@@ -1684,8 +1703,9 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeIsInitialized(
 /// JNI bridge: receive a deeplink URL from `GpuiActivity.onNewIntent()`.
 ///
 /// When the app is already running and a deeplink is opened (e.g. via
-/// `adb shell am start -d gpui://video_player`), the Java side calls
-/// this to notify the Rust deeplink handler.
+/// `adb shell am start -d gpui://video_player`), the Java side calls this on
+/// the UI thread; the URL is queued for the native thread, which hands it to
+/// GPUI's `on_open_urls`.
 ///
 /// # Safety
 /// Must only be called from the JVM on a valid JNI thread with a valid `url` jobject.
@@ -1706,8 +1726,36 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOnDeepLink(
             return Ok(());
         }
         log::info!("nativeOnDeepLink: {}", url_string);
+        OPENED_URLS.lock().push(url_string);
+        super::frame_source::wake();
         Ok(())
     });
+}
+
+/// The data URI of the intent that started the activity, if it has one.
+fn launch_url() -> Result<Option<String>, String> {
+    with_env(|env| {
+        let activity = activity(env)?;
+        let intent = env.call_method(
+            &activity,
+            jni::jni_str!("getIntent"),
+            jni::jni_sig!("()Landroid/content/Intent;"),
+            &[],
+        );
+        let intent = checked(env, intent.and_then(|v| v.l()))?;
+        if intent.is_null() {
+            return Ok(None);
+        }
+        let data = env.call_method(
+            &intent,
+            jni::jni_str!("getDataString"),
+            jni::jni_sig!("()Ljava/lang/String;"),
+            &[],
+        );
+        let data = checked(env, data.and_then(|v| v.l()))?;
+        let url = get_string(env, &data);
+        Ok((!url.is_empty()).then_some(url))
+    })
 }
 
 #[cfg(test)]

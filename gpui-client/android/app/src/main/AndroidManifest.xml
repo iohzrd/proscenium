@@ -40,6 +40,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- proscenium:// links (links.rs), as the Tauri app's deep-link plugin declares. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="org.chromium.arc.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="proscenium" />
+            </intent-filter>
         </activity>
 
         <!-- GPUI's file prompts: copies the picked documents into the cache. -->

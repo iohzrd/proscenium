@@ -27,6 +27,14 @@ installed to build and run on desktop.
 The node's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.gpui` under
 the platform data directory, so the client never shares an identity with the Tauri app.
 
+On Linux, with the platform data directory, the client runs once per user: a second
+launch hands its arguments to the running client over the session bus and exits. It
+also makes itself the handler of `proscenium://` links each time it starts, as the
+Tauri app does: it writes `com.proscenium.gpui.handler.desktop` to
+`~/.local/share/applications` and runs `xdg-mime default`, which takes the links over
+from the Tauri app. A client run with `$PROSCENIUM_DATA_DIR` does neither, so it can run
+beside another one.
+
 ### Android
 
 ```sh
@@ -244,6 +252,20 @@ plays through a fakesink.
   window. A newer message from the same peer replaces the older one's notification where
   the platform can (Android). On Android it asks for `POST_NOTIFICATIONS` at startup, as
   the Svelte layout does when it mounts.
+- `links.rs`: `proscenium://` links, as the Svelte layout's `handleDeepLink`: a link to
+  a profile (`profile/<pubkey>` or `user/<pubkey>`) opens it, and its `transport` node
+  ID is what the profile follows through when the node knows no device of the user, as
+  the Svelte profile's `transportHint`. Links arrive from GPUI's `on_open_urls` (Android
+  intents through the fork, and macOS), from the command line, and from a second launch.
+- `single_instance.rs` (Linux): the Tauri app's `tauri-plugin-single-instance`. The
+  first launch owns `com.proscenium.gpui.SingleInstance` on the session bus (zbus, with
+  name replacement off) and serves an object there; a later launch calls it with its
+  arguments and exits, and the running client comes to the front and opens the link
+  among them.
+- `scheme.rs` (Linux): tauri-plugin-deep-link's `register`: the desktop entry that runs
+  the client for a link, with its `Exec` value quoted and escaped as the Desktop Entry
+  Specification 1.5 requires (§7 and §4), made the default for
+  `x-scheme-handler/proscenium` with `xdg-mime`.
 - `microphone.rs`: the Svelte `ensureMicrophonePermission`. On Android it asks for
   `RECORD_AUDIO` before creating a stage, raising a hand, and placing or answering a
   call, and fails the action if it is denied; elsewhere it does nothing.
@@ -391,7 +413,17 @@ What works well:
   headless tests check what is shown, from real messages between two nodes and from
   emitted events, without posting a real notification. On a real desktop they are
   untried.
-- **Size of the code.** The client is about 22,000 lines of Rust, tests included, plus
+- **Links and single instance.** GPUI delivers opened URLs on macOS only; on Linux and
+  Windows `register_url_scheme` is unimplemented and `on_open_urls` never fires, so the
+  client registers the scheme and hands links between launches itself on Linux. Headless
+  tests check how links are read, a link opening a profile whose Follow then goes
+  through the device the link names between two real nodes, the hand-off between
+  launches on a private `dbus-daemon` (never the session bus), and the desktop entry
+  (checked with `desktop-file-validate`). Registering with the desktop and opening a
+  link from a browser are untried, as is Windows, where the client neither registers
+  the scheme nor stays single (the Tauri app does both); macOS would need an app bundle
+  declaring the scheme.
+- **Size of the code.** The client is about 22,600 lines of Rust, tests included, plus
   the 230-line demo peer, the 1,400-line vendored video player and the 11,600 lines
   (Rust and Java) of the vendored gpui-mobile fork.
 
@@ -449,6 +481,13 @@ Problems and gaps:
     the running app back to the front and clears the notification. After "Don't allow"
     Android drops them and the app runs on. A tap is not reported to the app, and a
     notification from a real message has not been seen there.
+  - `proscenium://` links. The Tauri app gets them from `tauri-plugin-deep-link` and its
+    intent filter; the client's manifest has the same filter on `GpuiActivity`, and the
+    fork hands the URL of the intent that started the activity, and of each later one
+    (`onNewIntent`), to GPUI's `on_open_urls`. Checked with `am start -a VIEW -d`: a link
+    while the app was stopped started it on the profile, one while it ran in the
+    background brought the same process to the front on the next profile, and a link to
+    no profile was logged and ignored.
   - Opening URLs (links in posts) starts an `ACTION_VIEW` intent; it has not been
     exercised, as that needs a post with a link.
   - The API 36.1 and 37 images abort surfaceflinger every few seconds in the guest gralloc
@@ -467,9 +506,6 @@ Problems and gaps:
   - What the Tauri app takes from Tauri on Android, and where upstream gpui-mobile (commit
     `5f6afdb`) offers it in the packages the fork leaves out, to be brought back from
     upstream when needed. Read from its source, not yet run:
-    - `proscenium://` links (`tauri-plugin-deep-link` and the manifest's intent filter):
-      `deeplink`, with `set_deep_link_handler` and `get_initial_link`; the intent filter
-      would move to the app's manifest.
     - The core's own JNI code (`audio/android.rs`, through `ndk_context`): android-activity
       0.6.1, which gpui-mobile runs on, initializes `ndk-context` (`src/init.rs`).
     - Haptics (`tauri-plugin-haptics`): `vibration`, with `haptic_feedback`.

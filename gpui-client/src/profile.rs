@@ -50,6 +50,9 @@ pub struct ProfileView {
     remote_total: Option<u64>,
     /// The user's transport node IDs.
     node_ids: Vec<String>,
+    /// A node ID of the user's device from the link that opened the profile, to follow
+    /// them through when the node knows none.
+    transport_hint: Option<String>,
     /// The ID copied last, to show "Copied" beside it for a while.
     copied: Option<String>,
     _copied_reset: Option<Task<()>>,
@@ -162,6 +165,7 @@ impl ProfileView {
             stored: None,
             remote_total: None,
             node_ids: Vec::new(),
+            transport_hint: None,
             copied: None,
             _copied_reset: None,
             follows: None,
@@ -378,6 +382,12 @@ impl ProfileView {
 
     pub fn pubkey(&self) -> &str {
         &self.pubkey
+    }
+
+    /// Follow the user through `node_id` when the node knows no device of theirs, as
+    /// the Svelte profile does with its `transport` parameter.
+    pub fn set_transport_hint(&mut self, node_id: String) {
+        self.transport_hint = Some(node_id);
     }
 
     fn load_following(&mut self, cx: &mut Context<Self>) {
@@ -666,14 +676,16 @@ impl ProfileView {
         }
     }
 
-    /// Follow the user through a device of theirs that the node knows.
+    /// Follow the user through a device of theirs that the node knows, or else the one
+    /// the link to the profile named.
     fn follow(&mut self, cx: &mut Context<Self>) {
         self.toggling = true;
         self.notice = None;
         let pubkey = self.pubkey.clone();
+        let hint = self.transport_hint.clone();
         let follow = Node::global(cx).call(move |state| async move {
             let node_ids = api::get_peer_node_ids(&state, pubkey.clone()).await?;
-            let Some(node_id) = node_ids.into_iter().next() else {
+            let Some(node_id) = node_ids.into_iter().next().or(hint) else {
                 return Err(AppError::Other("no device of this user is known".into()));
             };
             api::follow_user(&state, node_id, Some(pubkey)).await

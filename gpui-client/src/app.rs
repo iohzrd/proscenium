@@ -78,6 +78,17 @@ pub fn open_profile(pubkey: String, cx: &mut App) {
     navigate(cx, move |app, cx| app.show_profile(pubkey, cx));
 }
 
+/// Show the profile of `pubkey` from a link, which may name a device of the user's to
+/// follow them through (`transport`).
+pub fn open_profile_link(pubkey: String, transport: Option<String>, cx: &mut App) {
+    navigate(cx, move |app, cx| {
+        app.show_profile(pubkey, cx);
+        if let (Some(transport), Page::Profile(profile)) = (transport, &app.page) {
+            profile.update(cx, |profile, _| profile.set_transport_hint(transport));
+        }
+    });
+}
+
 /// Show the post `id` with its replies.
 pub fn open_thread(id: String, cx: &mut App) {
     navigate(cx, move |app, cx| app.show_thread(id, cx));

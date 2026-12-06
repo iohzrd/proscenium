@@ -547,6 +547,11 @@ impl AndroidPlatform {
         self.state.lock().is_active = false;
     }
 
+    /// Whether GPUI registered a callback for URLs to open.
+    pub fn has_open_urls_callback(&self) -> bool {
+        self.state.lock().open_urls_callback.is_some()
+    }
+
     /// Deliver URLs from an implicit or explicit intent.
     pub fn deliver_open_urls(&self, urls: Vec<String>) {
         log::debug!("AndroidPlatform: delivering {} URL(s)", urls.len());

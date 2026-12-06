@@ -1,7 +1,7 @@
 //! The Android entry point: gpui-mobile supplies the platform, and the node keeps its
 //! data in the app's internal storage.
 
-use crate::{Started, assets, launch, start_node};
+use crate::{Started, assets, forward_opened_urls, launch, links, start_node};
 use android_activity::AndroidApp;
 use gpui_kit::{Application, WindowOptions};
 use gpui_mobile::android::jni;
@@ -39,8 +39,18 @@ fn android_main(app: AndroidApp) {
         return;
     };
     // The platform's event loop runs inside `run` until the activity is destroyed.
-    Application::with_platform(platform.into_rc())
-        .with_assets(assets::AppAssets)
-        .run(move |cx| launch(node, messages, scale, WindowOptions::default(), cx));
+    let (incoming, incoming_receiver) = links::channel();
+    let application = Application::with_platform(platform.into_rc()).with_assets(assets::AppAssets);
+    forward_opened_urls(&application, incoming);
+    application.run(move |cx| {
+        launch(
+            node,
+            messages,
+            incoming_receiver,
+            scale,
+            WindowOptions::default(),
+            cx,
+        )
+    });
     drop(runtime);
 }

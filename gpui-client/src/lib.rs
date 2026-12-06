@@ -20,6 +20,7 @@ mod feed;
 mod follows;
 mod legal;
 mod lightbox;
+mod links;
 mod messages;
 mod microphone;
 mod node;
@@ -34,7 +35,11 @@ mod profile_editor;
 mod qr;
 mod recovery;
 mod scale;
+#[cfg(target_os = "linux")]
+mod scheme;
 mod servers;
+#[cfg(target_os = "linux")]
+mod single_instance;
 mod stage;
 #[cfg(test)]
 mod test_node;
@@ -45,12 +50,13 @@ mod util;
 mod welcome;
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::{App, AppContext, WindowOptions};
+use gpui_kit::{App, AppContext, Application, WindowOptions};
+use links::Incoming;
 use node::{GpuiFrontend, Node, UiMessage};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -92,10 +98,20 @@ fn start_node(data_dir: PathBuf) -> Result<Started, Error> {
     })
 }
 
-/// Sets the app up and opens its window.
+/// Send the URLs the platform asks the app to open to `incoming`.
+fn forward_opened_urls(application: &Application, incoming: UnboundedSender<Incoming>) {
+    application.on_open_urls(move |urls| {
+        for url in urls {
+            let _ = incoming.send(Incoming::Link(url));
+        }
+    });
+}
+
+/// Sets the app up and opens its window, then acts on what reaches it from `incoming`.
 fn launch(
     node: Node,
     messages: UnboundedReceiver<UiMessage>,
+    incoming: UnboundedReceiver<Incoming>,
     scale: Option<u32>,
     options: WindowOptions,
     cx: &mut App,
@@ -120,12 +136,17 @@ fn launch(
     }) {
         log::error!("failed to open the window: {e}");
         cx.quit();
+        return;
     }
+    links::listen(incoming, cx);
 }
 
 /// Runs the desktop app. The data directory is `$PROSCENIUM_DATA_DIR`, or
 /// `com.proscenium.gpui` in the platform data directory, so it never shares an identity
-/// with the Tauri app.
+/// with the Tauri app. With the platform's data directory, on Linux, a launch while the
+/// app runs hands its arguments to the running app and exits (`single_instance`), and
+/// the app registers itself as the handler of `proscenium://` links (`scheme`); an app
+/// on a data directory of its own does neither.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn run() -> Result<(), Error> {
     use gpui_kit::{Bounds, TitlebarOptions, WindowBounds, px, size};
@@ -135,7 +156,42 @@ pub fn run() -> Result<(), Error> {
     ))
     .init();
 
-    let data_dir = match std::env::var_os("PROSCENIUM_DATA_DIR") {
+    let own_dir = std::env::var_os("PROSCENIUM_DATA_DIR");
+    let args: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let (incoming, incoming_receiver) = links::channel();
+    #[cfg(target_os = "linux")]
+    let _instance = match own_dir {
+        Some(_) => None,
+        None => {
+            use single_instance::Claim;
+            let claim = single_instance::claim(None, args.clone(), incoming.clone());
+            match futures_lite::future::block_on(claim) {
+                Ok(Claim::Owner(connection)) => {
+                    std::thread::spawn(|| {
+                        if let Err(e) = scheme::register() {
+                            log::warn!("registering the proscenium:// handler failed: {e}");
+                        }
+                    });
+                    Some(connection)
+                }
+                Ok(Claim::HandedOff) => {
+                    log::info!("the app is running already; it was handed this launch");
+                    return Ok(());
+                }
+                Err(e) => {
+                    log::warn!("no single instance (the session bus failed): {e}");
+                    None
+                }
+            }
+        }
+    };
+    if let Some(link) = links::from_args(&args) {
+        let _ = incoming.send(Incoming::Link(link));
+    }
+
+    let data_dir = match own_dir {
         Some(dir) => PathBuf::from(dir),
         None => dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -148,30 +204,30 @@ pub fn run() -> Result<(), Error> {
         scale,
     } = start_node(data_dir)?;
 
-    gpui_kit::application()
-        .with_assets(assets::AppAssets)
-        .run(move |cx| {
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1100.), px(820.)),
-                    cx,
-                ))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(APP_NAME.into()),
-                    ..Default::default()
-                }),
-                app_id: Some(APP_ID.into()),
+    let application = gpui_kit::application().with_assets(assets::AppAssets);
+    forward_opened_urls(&application, incoming);
+    application.run(move |cx| {
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1100.), px(820.)),
+                cx,
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(APP_NAME.into()),
                 ..Default::default()
-            };
-            launch(node, messages, scale, options, cx);
-        });
+            }),
+            app_id: Some(APP_ID.into()),
+            ..Default::default()
+        };
+        launch(node, messages, incoming_receiver, scale, options, cx);
+    });
     drop(runtime);
     Ok(())
 }
