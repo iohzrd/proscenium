@@ -1,8 +1,8 @@
 //! The accent colors of the Svelte client (`src/lib/accent.ts`), applied to
-//! gpui-component's theme: primary buttons, focus rings and links.
+//! gpui-component's theme: primary buttons, switches, focus rings and links.
 
 use gpui_kit::component::theme::Theme;
-use gpui_kit::{App, Hsla, rgb};
+use gpui_kit::{App, Hsla, rgb, white};
 
 pub struct Accent {
     /// The name the node stores.
@@ -91,16 +91,26 @@ pub fn accent(name: &str) -> &'static Accent {
         .expect("the default accent is listed")
 }
 
-/// Color the theme with the accent named `name`.
+/// Color the theme with the accent named `name`. Text on the accent is white, as the
+/// Svelte client's `--text-on-accent`. `Theme::update` carries the colors into the
+/// theme's tokens, which gpui-component's buttons read, and redraws every window.
 pub fn apply(name: &str, cx: &mut App) {
     let accent = accent(name);
-    let theme = Theme::global_mut(cx);
-    theme.primary = rgb(accent.accent).into();
-    theme.primary_hover = rgb(accent.hover).into();
-    theme.primary_active = rgb(accent.hover).into();
-    theme.ring = rgb(accent.accent).into();
-    theme.link = rgb(accent.light).into();
-    theme.link_hover = rgb(accent.light_hover).into();
-    theme.link_active = rgb(accent.light_hover).into();
-    cx.refresh_windows();
+    let (color, hover): (Hsla, Hsla) = (rgb(accent.accent).into(), rgb(accent.hover).into());
+    let (light, light_hover): (Hsla, Hsla) =
+        (rgb(accent.light).into(), rgb(accent.light_hover).into());
+    Theme::update(cx, |theme| {
+        theme.primary = color;
+        theme.primary_hover = hover;
+        theme.primary_active = hover;
+        theme.primary_foreground = white();
+        theme.button_primary = color;
+        theme.button_primary_hover = hover;
+        theme.button_primary_active = hover;
+        theme.button_primary_foreground = white();
+        theme.ring = color;
+        theme.link = light;
+        theme.link_hover = light_hover;
+        theme.link_active = light_hover;
+    });
 }

@@ -250,8 +250,10 @@ plays through a fakesink.
   a window at least 1150 px wide at the default size also shows them beside every page, as the Svelte
   `RightSidebar`.
 - `accent.rs`: the Svelte accent presets (`src/lib/accent.ts`), applied to
-  gpui-component's theme: primary buttons, focus rings and links. The stored accent is
-  applied at startup.
+  gpui-component's theme: primary buttons (white text, as the Svelte
+  `--text-on-accent`), switches, focus rings and links, set through `Theme::update` so
+  the theme's tokens, which the buttons read, follow. The stored accent is applied at
+  startup.
 - `scale.rs`: the interface size, 75% to 200% in nine steps, stored in the node's
   preferences (`api::get_ui_scale` / `set_ui_scale`) and applied before the window
   opens. gpui-component sets the window's rem to the theme's font size, so the scale sets

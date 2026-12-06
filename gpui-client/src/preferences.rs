@@ -969,8 +969,15 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{TestAppContext, px};
 
+    /// The theme's primary color, after checking that primary buttons are drawn in it
+    /// with white text.
     fn primary(cx: &mut TestAppContext) -> gpui_kit::Hsla {
-        cx.update(|cx| Theme::global(cx).primary)
+        cx.update(|cx| {
+            let theme = Theme::global(cx);
+            assert_eq!(theme.tokens.button_primary.color, theme.primary);
+            assert_eq!(theme.button_primary_foreground, gpui_kit::white());
+            theme.primary
+        })
     }
 
     #[gpui_kit::test]
