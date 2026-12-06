@@ -71,7 +71,12 @@ other over loopback, with each endpoint told the other's address, so no network 
   `mergeFirstPage` does: new posts are inserted and posts deleted elsewhere removed, each
   with a `ListState::splice`. `splice` moves the scroll position down past items
   inserted above it, which hides new posts even when the list is at the top, so the
-  list scrolls back to the top after a change when it was there. Clicking an author
+  list scrolls back to the top after a change when it was there. Once the first post
+  scrolls out of view a Top button appears over the list. The feed's Refresh button
+  asks the node to sync every followed user (`api::sync_all_peers`), as do a timer every
+  10 minutes while the window is active and activating the window a minute or more
+  after the last request; within 10 seconds of a request, Refresh only reads the feed
+  again, as in the Svelte feed. Clicking an author
   opens their profile; clicking a post's age or a quoted post opens its thread. Below
   each post: Like, Reply with the reply count, Repost,
   Quote and Bookmark, and Delete on the user's own posts (confirmed with `Window::prompt`),

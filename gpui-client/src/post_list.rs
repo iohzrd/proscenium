@@ -6,8 +6,8 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FontWeight, IntoElement,
-    ListAlignment, ListOffset, ListState, ParentElement, Styled, Subscription, Window, div, list,
-    px,
+    ListAlignment, ListOffset, ListState, ParentElement, Styled, Subscription, TestSupportExt,
+    Window, div, list, prelude::*, px,
 };
 use proscenium_types::Post;
 use std::collections::HashSet;
@@ -27,6 +27,8 @@ pub trait PostListOwner: Sized + 'static {
 /// virtual list. A reply or quote composer can be open under one of them.
 pub struct PostList {
     posts: Vec<Post>,
+    /// Whether the first post is scrolled out of view.
+    scrolled_away: bool,
     /// The post whose thread this list shows.
     thread: Option<String>,
     list: ListState,
@@ -52,6 +54,12 @@ impl PostList {
             // The list is borrowed while it reports a scroll; changing it has to wait.
             cx.defer(move |cx| {
                 let _ = view.update(cx, |this, cx| {
+                    let list = this.posts_mut();
+                    let scrolled_away = list.list.logical_scroll_top().item_ix > 0;
+                    if scrolled_away != list.scrolled_away {
+                        list.scrolled_away = scrolled_away;
+                        cx.notify();
+                    }
                     if last_visible + LOAD_MORE_THRESHOLD >= this.posts().posts.len() {
                         this.near_end(cx);
                     }
@@ -60,6 +68,7 @@ impl PostList {
         });
         Self {
             posts: Vec::new(),
+            scrolled_away: false,
             thread: None,
             list,
             cache,
@@ -138,6 +147,11 @@ impl PostList {
         self.composing.as_ref().map(|inline| &inline.composer)
     }
 
+    pub fn scroll_to_top(&mut self) {
+        self.list.scroll_to(ListOffset::default());
+        self.scrolled_away = false;
+    }
+
     pub fn len(&self) -> usize {
         self.posts.len()
     }
@@ -157,6 +171,7 @@ impl PostList {
 
     pub fn clear(&mut self) {
         self.posts.clear();
+        self.scrolled_away = false;
         self.composing = None;
         self.list.reset(0);
     }
@@ -298,6 +313,8 @@ impl PostList {
     /// The list element, rendered by the view `V` that owns this list.
     pub fn element<V: PostListOwner>(&self, cx: &Context<V>) -> AnyElement {
         div()
+            .id("posts")
+            .test_support()
             .relative()
             .flex_1()
             .min_h_0()
@@ -330,6 +347,31 @@ impl PostList {
                 .size_full(),
             )
             .vertical_scrollbar(&self.list)
+            .when(self.scrolled_away, |this| {
+                let theme = cx.theme();
+                this.child(
+                    div()
+                        .id("scroll-top")
+                        .test_support()
+                        .absolute()
+                        .bottom_4()
+                        .right_6()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.secondary)
+                        .text_sm()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.secondary_hover))
+                        .child("Top")
+                        .on_click(cx.listener(|this: &mut V, _, _, cx| {
+                            this.posts_mut().scroll_to_top();
+                            cx.notify();
+                        })),
+                )
+            })
             .into_any_element()
     }
 }
