@@ -3,6 +3,7 @@ use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::{avatar, body};
 use crate::post_list::{PostList, PostListOwner, load_related};
+use crate::profile_editor::{EditorEvent, ProfileEditor};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
@@ -11,7 +12,7 @@ use gpui_kit::{
 };
 use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::{AppError, CmdResult};
-use proscenium_types::{Post, short_id};
+use proscenium_types::{Post, Profile, Visibility, short_id};
 use std::time::Duration;
 
 const PAGE_SIZE: usize = 30;
@@ -49,6 +50,8 @@ pub struct ProfileView {
     /// The ID copied last, to show "Copied" beside it for a while.
     copied: Option<String>,
     _copied_reset: Option<Task<()>>,
+    /// The form for the user's own profile, while open.
+    editor: Option<(Entity<ProfileEditor>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -132,6 +135,7 @@ impl ProfileView {
             node_ids: Vec::new(),
             copied: None,
             _copied_reset: None,
+            editor: None,
         };
         this.load_following(cx);
         this.load_moderation(cx);
@@ -139,6 +143,44 @@ impl ProfileView {
         this.load_sync_status(cx);
         this.load_more(cx);
         this
+    }
+
+    #[cfg(test)]
+    pub fn editor(&self) -> Option<Entity<ProfileEditor>> {
+        self.editor.as_ref().map(|(editor, _)| editor.clone())
+    }
+
+    /// Open the form for the user's own profile.
+    pub fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.own || self.editor.is_some() {
+            return;
+        }
+        let stored = self
+            .cache
+            .read(cx)
+            .profile(&self.pubkey)
+            .cloned()
+            .unwrap_or_else(|| Profile {
+                display_name: String::new(),
+                bio: String::new(),
+                avatar_hash: None,
+                avatar_ticket: None,
+                visibility: Visibility::default(),
+                updated_at: 0,
+                signature: String::new(),
+            });
+        let (pubkey, cache) = (self.pubkey.clone(), self.cache.clone());
+        let editor = cx.new(|cx| ProfileEditor::new(pubkey, stored, cache, window, cx));
+        let events = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
+            this.editor = None;
+            if let EditorEvent::Saved = event {
+                this.notice = Some("Profile saved.".into());
+            }
+            cx.notify();
+        });
+        self.editor = Some((editor, events));
+        self.notice = None;
+        cx.notify();
     }
 
     /// Load the user's transport node IDs: the node's own for the user's profile.
@@ -590,6 +632,21 @@ impl Render for ProfileView {
             .profile(&self.pubkey)
             .map(|profile| profile.bio.trim())
             .filter(|bio| !bio.is_empty());
+        if let Some((editor, _)) = &self.editor {
+            return v_flex()
+                .id("profile-editor")
+                .size_full()
+                .p_4()
+                .overflow_y_scroll()
+                .child(editor.clone());
+        }
+        let edit = self.own.then(|| {
+            Button::new("edit-profile")
+                .label("Edit profile")
+                .outline()
+                .small()
+                .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
+        });
         let actions = (!self.own).then(|| {
             let following = self.following == Some(true);
             let blocked = self.moderation.is_some_and(|m| m.blocked);
@@ -676,7 +733,8 @@ impl Render for ProfileView {
                                     .child(short_id(&self.pubkey).to_string()),
                             ),
                     )
-                    .children(actions),
+                    .children(actions)
+                    .children(edit),
             )
             .when_some(bio, |this, bio| this.child(body("profile-bio", bio, cache)))
             .children(moderation)
@@ -786,6 +844,7 @@ impl Render for ProfileView {
             self.posts.element(cx)
         };
         v_flex()
+            .id("profile")
             .size_full()
             .child(header)
             .child(filters)

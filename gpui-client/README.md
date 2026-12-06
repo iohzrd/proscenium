@@ -3,7 +3,8 @@
 A desktop test client for the Proscenium node, built on [GPUI](https://www.gpui.rs) through
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
 to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
-home feed, the post composer, direct messages, profiles and post threads, and nothing else.
+home feed, the post composer, direct messages, profiles (with editing one's own) and post
+threads, and nothing else.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
 GPUI dependency tree does not reach the Tauri app.
@@ -121,6 +122,10 @@ other over loopback, with each endpoint told the other's address, so no network 
   the post from `api::get_post`, then replies a page at a time from `api::get_replies`
   after the last one shown, under a "Replies (n)" heading counted from storage. A post
   that is not in storage, or was deleted while shown, says so.
+- `profile_editor.rs`: the user's own profile, opened with Edit profile: an avatar
+  picked with `App::prompt_for_paths` (pictures only) or removed, display name and bio
+  (gpui-component `Input` and `Textarea`), and the Public, Listed or Private visibility,
+  saved with `api::save_my_profile` once something changed, as the Svelte editor does.
 - `attachments.rs`: files picked with `App::prompt_for_paths` and added to the blob store,
   shown with Remove buttons; the composer and the message input share it. The headless
   tests answer the prompt with `simulate_path_prompt_response`.

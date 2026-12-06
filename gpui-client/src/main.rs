@@ -15,6 +15,7 @@ mod node;
 mod post;
 mod post_list;
 mod profile;
+mod profile_editor;
 #[cfg(test)]
 mod test_node;
 mod thread;
