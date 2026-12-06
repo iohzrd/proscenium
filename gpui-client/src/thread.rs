@@ -122,10 +122,14 @@ impl ThreadView {
 
     /// Read the post and its first replies again, as many as are shown up to
     /// `REFRESH_MAX`, and make the list match them: new replies show and deleted ones
-    /// leave. A deleted post leaves the page saying it is not stored.
+    /// leave. A deleted post leaves the page saying it is not stored, and a post that was
+    /// not stored is looked for again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.found != Some(true) {
-            return;
+        match self.found {
+            Some(true) => {}
+            // The post may have been stored since.
+            Some(false) => return self.load_post(cx),
+            None => return,
         }
         let limit = self
             .posts
@@ -361,6 +365,34 @@ mod tests {
         cx.update(|cx| open_thread("missing".into(), cx));
         wait_until(cx, |cx| {
             thread(cx).is_some_and(|t| t.read_with(cx, |t, _| t.found == Some(false)))
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_post_stored_after_its_thread_opened_shows(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let post = peer.run(|state| async move {
+            api::create_post(&state, "Later".into(), None, None, None, None, None).await
+        });
+        let (_window, app) = open(cx, node.take_events());
+        let id = post.id.clone();
+        cx.update(|cx| open_thread(id, cx));
+        let thread = |cx: &mut TestAppContext| app.read_with(cx, |app, _| app.thread());
+        wait_until(cx, |cx| {
+            thread(cx).is_some_and(|t| t.read_with(cx, |t, _| t.found == Some(false)))
+        });
+
+        node.befriend(&peer);
+        let bea = peer.pubkey();
+        node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        wait_until(cx, |cx| {
+            thread(cx).is_some_and(|t| {
+                t.read_with(cx, |t, _| t.found == Some(true) && t.posts.len() == 1)
+            })
         });
     }
 }
