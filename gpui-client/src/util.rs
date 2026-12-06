@@ -1,6 +1,9 @@
 use gpui_kit::{ImageFormat, Pixels, Size, px, size};
 use image::metadata::Orientation;
 use image::{ImageDecoder, ImageReader};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use proscenium_types::now_millis;
 use std::io::Cursor;
 use std::ops::Range;
@@ -76,6 +79,37 @@ pub fn relative_time(timestamp_ms: u64) -> String {
         60..3600 => format!("{}m", secs / 60),
         3600..86400 => format!("{}h", secs / 3600),
         _ => format!("{}d", secs / 86400),
+    }
+}
+
+fn zoned(timestamp_ms: u64, tz: &TimeZone) -> ZonedDateTime {
+    let ms = i64::try_from(timestamp_ms).unwrap_or(i64::MAX);
+    Timestamp::from_millisecond(ms)
+        .unwrap_or(Timestamp::MAX)
+        .to_zoned_datetime(tz.clone())
+}
+
+/// The day of a Unix-millisecond timestamp in `tz`.
+pub fn local_date(timestamp_ms: u64, tz: &TimeZone) -> Date {
+    zoned(timestamp_ms, tz).date()
+}
+
+/// The time of day of a Unix-millisecond timestamp in `tz`, on a 24-hour clock: `09:05`.
+pub fn clock_time(timestamp_ms: u64, tz: &TimeZone) -> String {
+    zoned(timestamp_ms, tz).strftime("%H:%M").to_string()
+}
+
+/// A day divider label, as in the Svelte conversation view: `Today`, `Yesterday`,
+/// `Mar 5`, or `Mar 5, 2024` outside the current year.
+pub fn day_label(date: Date, today: Date) -> String {
+    if date == today {
+        "Today".into()
+    } else if today.yesterday().is_ok_and(|yesterday| yesterday == date) {
+        "Yesterday".into()
+    } else if date.year() == today.year() {
+        date.strftime("%b %-d").to_string()
+    } else {
+        date.strftime("%b %-d, %Y").to_string()
     }
 }
 
@@ -319,5 +353,19 @@ mod tests {
         assert_eq!(fit(size(900, 600), max), size(px(480.), px(320.)));
         assert_eq!(fit(size(400, 1000), max), size(px(144.), px(360.)));
         assert_eq!(fit(size(100, 50), max), size(px(100.), px(50.)));
+    }
+
+    #[test]
+    fn message_times_are_local_and_days_are_named_relative_to_today() {
+        let tz = TimeZone::fixed(jiff::tz::offset(2));
+        let ms: Timestamp = "2024-03-05T22:30:00Z".parse().unwrap();
+        let ms = ms.as_millisecond() as u64;
+        assert_eq!(clock_time(ms, &tz), "00:30");
+        let day = local_date(ms, &tz);
+        assert_eq!(day, jiff::civil::date(2024, 3, 6));
+        assert_eq!(day_label(day, day), "Today");
+        assert_eq!(day_label(day, jiff::civil::date(2024, 3, 7)), "Yesterday");
+        assert_eq!(day_label(day, jiff::civil::date(2024, 12, 31)), "Mar 6");
+        assert_eq!(day_label(day, jiff::civil::date(2025, 1, 1)), "Mar 6, 2024");
     }
 }

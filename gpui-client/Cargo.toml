@@ -19,6 +19,7 @@ image = { version = "0.25", default-features = false, features = [
     "tiff",
     "webp",
 ] }
+jiff = "1.1"
 log = "0.4"
 proscenium-core = { path = "../crates/proscenium-core" }
 proscenium-types = { path = "../crates/proscenium-types" }

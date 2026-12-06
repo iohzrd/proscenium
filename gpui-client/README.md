@@ -69,7 +69,10 @@ other over loopback, with each endpoint told the other's address, so no network 
   Enter and Escape to the list while it is open.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
   following, prepending older pages) with `Bubble`s; below 900 px, one of the two with a
-  Back button. A Send button sits beside the input. As in the Svelte view, an open
+  Back button. A Send button sits beside the input. Messages show their local time on a
+  24-hour clock and a divider ("Today", "Yesterday", "Mar 5") starts each day, both from
+  jiff with the system time zone; the Svelte view uses the locale's clock format, which
+  jiff does not provide. As in the Svelte view, an open
   conversation is marked read, and the peer sent a read receipt, only while the Messages
   page is shown in the active window (`Window::is_window_active`, kept current with
   `observe_window_activation`). Typing sends the peer a typing signal at most every 3

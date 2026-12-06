@@ -1,7 +1,9 @@
 use crate::cache::Cache;
 use crate::node::Node;
 use crate::post::{attachment_view, author, avatar, body};
-use crate::util::{AUTO_FETCH_MAX_BYTES, is_image, relative_time};
+use crate::util::{
+    AUTO_FETCH_MAX_BYTES, clock_time, day_label, is_image, local_date, relative_time,
+};
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -14,6 +16,7 @@ use gpui_kit::{
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, TestSupportExt, Window, div, prelude::*, px,
 };
+use jiff::tz::TimeZone;
 use proscenium_core::api;
 use proscenium_types::{ConversationMeta, StoredMessage, is_valid_pubkey, now_millis, short_id};
 use std::collections::{HashMap, HashSet};
@@ -517,6 +520,12 @@ impl MessagesView {
             return div().into_any_element();
         };
         let own = message.from_pubkey == Node::global(cx).pubkey();
+        let tz = TimeZone::system();
+        let day = local_date(message.timestamp, &tz);
+        let first_of_day = ix
+            .checked_sub(1)
+            .and_then(|previous| self.messages.get(previous))
+            .is_none_or(|previous| local_date(previous.timestamp, &tz) != day);
         let failed =
             own && !message.read && !message.delivered && self.failed.contains(&message.id);
         let status = if !own || failed {
@@ -530,7 +539,7 @@ impl MessagesView {
         };
         let meta = h_flex()
             .gap_1()
-            .child(format!("{}{status}", relative_time(message.timestamp)))
+            .child(format!("{}{status}", clock_time(message.timestamp, &tz)))
             .when(failed, |meta| {
                 let view = view.downgrade();
                 let id = message.id.clone();
@@ -566,7 +575,28 @@ impl MessagesView {
         for attachment in &message.media {
             bubble = bubble.child(attachment_view(attachment, &self.cache, cx));
         }
-        message_row(bubble, meta, own, cx)
+        let row = message_row(bubble, meta, own, cx);
+        if !first_of_day {
+            return row;
+        }
+        let today = local_date(now_millis(), &tz);
+        v_flex()
+            .w_full()
+            .child(
+                div()
+                    .id(SharedString::from(format!("day-{}", message.id)))
+                    .test_support()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(day_label(day, today)),
+            )
+            .child(row)
+            .into_any_element()
     }
 
     fn render_conversations(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -981,6 +1011,8 @@ mod tests {
         let sent = view.read_with(cx, |view, _| view.messages[0].clone());
         assert_eq!(sent.content, "Hello Bea");
         assert!(!sent.read);
+        assert!(shows(window, &format!("day-{}", sent.id), cx));
+        let sent_id = sent.id.clone();
 
         let to = tess.clone();
         peer.run(move |state| async move {
@@ -995,6 +1027,10 @@ mod tests {
         });
         wait_until(cx, |cx| thread(&view, cx).len() == 2);
         assert_eq!(thread(&view, cx)[1], ("Hi Tess".into(), true));
+        // Both messages are from today: one divider, above the first.
+        let reply = view.read_with(cx, |view, _| view.messages[1].id.clone());
+        assert!(shows(window, &format!("day-{sent_id}"), cx));
+        assert!(!shows(window, &format!("day-{reply}"), cx));
         wait_until(cx, |_| read_by_recipient(&peer, &tess, "Hi Tess"));
 
         // In an inactive window a message stays unread until the window is active again.
