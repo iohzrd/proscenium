@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 /// How long `wait_until` waits for the node before failing the test.
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -20,6 +20,8 @@ pub struct TestNode {
     node: Node,
     runtime: Runtime,
     events: Option<UnboundedReceiver<UiMessage>>,
+    /// The sending end of `events`, as the node's frontend holds it.
+    sender: UnboundedSender<UiMessage>,
     _dir: tempfile::TempDir,
 }
 
@@ -48,7 +50,7 @@ impl TestNode {
         let state = runtime
             .block_on(proscenium_core::start(
                 dir.path().to_path_buf(),
-                Arc::new(GpuiFrontend(tx)),
+                Arc::new(GpuiFrontend(tx.clone())),
             ))
             .expect("start the node");
         let pubkey = runtime
@@ -58,6 +60,7 @@ impl TestNode {
             node: Node::new(state, runtime.handle().clone(), pubkey),
             runtime,
             events: Some(events),
+            sender: tx,
             _dir: dir,
         }
     }
@@ -69,6 +72,14 @@ impl TestNode {
     /// The node's events and requests to the UI, for an `AppView`. Panics when taken twice.
     pub fn take_events(&mut self) -> UnboundedReceiver<UiMessage> {
         self.events.take().expect("events not yet taken")
+    }
+
+    /// Deliver `event` to the app as if the node had emitted it, for views of states that
+    /// tests do not create, such as calls and stages, which open audio devices.
+    pub fn emit(&self, event: proscenium_core::host::AppEvent) {
+        self.sender
+            .send(UiMessage::Event(event))
+            .expect("the app receives events");
     }
 
     /// Publish a public profile named `name`.

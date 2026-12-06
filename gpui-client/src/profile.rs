@@ -425,6 +425,24 @@ impl ProfileView {
     }
 
     /// Mute or unmute the user. Muted users' posts are left out of the home feed.
+    /// Call the user; the call is shown over the window once the node reports it.
+    fn start_call(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        let pubkey = self.pubkey.clone();
+        let call =
+            Node::global(cx).call(|state| async move { api::start_call(&state, pubkey).await });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = call.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.notice = Some(format!("Failed to start call: {e}").into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         let Some(moderation) = self.moderation.filter(|_| !self.moderating) else {
             return;
@@ -797,6 +815,14 @@ impl Render for ProfileView {
                         .outline()
                         .small()
                         .on_click(move |_, _, cx| open_conversation(pubkey.clone(), cx)),
+                )
+                .child(
+                    Button::new("profile-call")
+                        .label("Call")
+                        .outline()
+                        .small()
+                        .disabled(blocked)
+                        .on_click(cx.listener(|this, _, _, cx| this.start_call(cx))),
                 )
                 .child(if following {
                     follow.outline()

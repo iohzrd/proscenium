@@ -1,6 +1,7 @@
 use crate::accent;
 use crate::activity::ActivityView;
 use crate::cache::Cache;
+use crate::call::{self, CallView};
 use crate::devices::DevicesView;
 use crate::discover::DiscoverView;
 use crate::feed::FeedView;
@@ -26,7 +27,7 @@ use gpui_kit::{
 };
 use proscenium_core::api;
 use proscenium_core::host::AppEvent;
-use proscenium_types::{MediaAttachment, Post, short_id};
+use proscenium_types::{CallEvent, CallState, MediaAttachment, Post, short_id};
 use std::collections::BTreeSet;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -219,6 +220,10 @@ pub struct AppView {
     terms: Option<(Entity<TermsGate>, Subscription)>,
     /// Shown in place of the feed while the user has no profile.
     welcome: Option<(Entity<WelcomeView>, Subscription)>,
+    /// The call shown over the window.
+    call: Option<Entity<CallView>>,
+    /// Removes an ended call from the window a moment after it ended.
+    _call_dismissal: Option<Task<()>>,
     /// A picture shown over the window.
     lightbox: Option<(Entity<Lightbox>, Subscription)>,
     /// The lightbox opened and is to take the keyboard focus.
@@ -278,6 +283,8 @@ impl AppView {
             devices,
             terms: None,
             welcome: None,
+            call: None,
+            _call_dismissal: None,
             _events: events,
         };
         this.load_mention_users(cx);
@@ -631,6 +638,7 @@ impl AppView {
                 self.messages
                     .update(cx, |messages, cx| messages.on_synced(peer, cx));
             }
+            AppEvent::CallState(event) => self.on_call(event, cx),
             AppEvent::LinkedDevicesChanged => {
                 self.devices.update(cx, |devices, cx| devices.reload(cx));
             }
@@ -645,6 +653,45 @@ impl AppView {
             }
             other => log::debug!("unhandled node event {}", other.name()),
         }
+    }
+
+    /// Show the call of `event` in its new state; an ended or failed call is removed a
+    /// moment later.
+    fn on_call(&mut self, event: CallEvent, cx: &mut Context<Self>) {
+        let shown = self
+            .call
+            .clone()
+            .filter(|call| call.read(cx).call_id() == event.call_id);
+        match shown {
+            Some(call) => call.update(cx, |call, cx| call.set_state(event.state, cx)),
+            None => {
+                let cache = self.cache.clone();
+                let (call_id, peer) = (event.call_id.clone(), event.peer_pubkey.clone());
+                self.call = Some(cx.new(|cx| CallView::new(call_id, peer, event.state, cache, cx)));
+            }
+        }
+        if matches!(event.state, CallState::Ended | CallState::Failed) {
+            let call_id = event.call_id;
+            self._call_dismissal = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(call::END_DISPLAY).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this
+                        .call
+                        .as_ref()
+                        .is_some_and(|call| call.read(cx).call_id() == call_id)
+                    {
+                        this.call = None;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn call(&self) -> Option<Entity<CallView>> {
+        self.call.clone()
     }
 
     fn nav_button(
@@ -763,6 +810,7 @@ impl Render for AppView {
                         .child(div().flex_1().w_full().min_h_0().child(page)),
                 )
                 .children(lightbox)
+                .children(self.call.clone())
                 .into_any_element();
         }
 
@@ -815,6 +863,7 @@ impl Render for AppView {
                 .child(div().flex_1().h_full().min_w_0().child(page)),
         )
         .children(lightbox)
+        .children(self.call.clone())
         .into_any_element()
     }
 }

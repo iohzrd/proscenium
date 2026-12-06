@@ -9,6 +9,7 @@ mod activity;
 mod app;
 mod attachments;
 mod cache;
+mod call;
 mod composer;
 mod devices;
 mod discover;

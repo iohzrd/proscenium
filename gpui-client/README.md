@@ -55,6 +55,9 @@ Discovery servers are stood in for by `test_server.rs`, a local HTTP listener th
 each request with what the test routes it to, as the core's server client tests do.
 The devices tests link a second node to the window's node, and the window's node to a
 second node's identity, answering the second node's questions from a thread.
+Calls and stages are never placed, answered, created or joined in tests, as that opens
+the microphone: `TestNode::emit` delivers the node's call and stage events to the app as
+the node would, and the views are checked from them.
 No test opens an audio device: none presses "Choose devices" in Preferences, and audio
 plays through a fakesink.
 
@@ -196,6 +199,11 @@ plays through a fakesink.
   screen shown instead of the app until the terms dated by their "Last updated:" line
   are accepted, as the Svelte layout's `TermsAcceptance`. Test nodes accept the current
   terms when they start.
+- `call.rs`: the Svelte call overlay, over the whole window while the node reports a
+  call: the peer, Calling... with Cancel, an incoming call with Answer and Decline, an
+  active call's duration with Mute, Audio (the devices, listed only when opened) and
+  Hang up, and Call ended or Call failed, removed two seconds later. Profiles of other
+  users have a Call button (`api::start_call`).
 - `accent.rs`: the Svelte accent presets (`src/lib/accent.ts`), applied to
   gpui-component's theme: primary buttons, focus rings and links. The stored accent is
   applied at startup.

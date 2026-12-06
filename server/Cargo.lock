@@ -2681,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium-types"
-version = "0.2.114"
+version = "0.2.115"
 dependencies = [
  "hex",
  "iroh",
