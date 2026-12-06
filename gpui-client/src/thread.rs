@@ -11,7 +11,9 @@ use gpui_kit::{
 use proscenium_core::api;
 use proscenium_types::Post;
 
-const PAGE_SIZE: u32 = 50;
+const PAGE_SIZE: usize = 50;
+/// Most replies one refresh reads again, as in the Svelte thread.
+const REFRESH_MAX: usize = 200;
 
 /// A post and its direct replies, oldest first, as in the Svelte thread page. Replies come
 /// from storage a page at a time.
@@ -23,8 +25,6 @@ pub struct ThreadView {
     /// Whether the post is stored, once known.
     found: Option<bool>,
     loading: bool,
-    /// Whether newer replies may have been stored while a page was loading.
-    stale: bool,
     exhausted: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -39,7 +39,6 @@ impl ThreadView {
             posts,
             found: None,
             loading: false,
-            stale: false,
             exhausted: false,
         };
         this.load_post(cx);
@@ -94,7 +93,14 @@ impl ThreadView {
         self.loading = true;
         let (id, after, after_id) = (self.id.clone(), last.timestamp, last.id.clone());
         let fetch = Node::global(cx).call(move |state| async move {
-            api::get_replies(&state, id, Some(PAGE_SIZE), Some(after), Some(after_id)).await
+            api::get_replies(
+                &state,
+                id,
+                Some(PAGE_SIZE as u32),
+                Some(after),
+                Some(after_id),
+            )
+            .await
         });
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
@@ -102,14 +108,11 @@ impl ThreadView {
                 this.loading = false;
                 match result {
                     Ok(replies) => {
-                        this.exhausted = replies.len() < PAGE_SIZE as usize;
+                        this.exhausted = replies.len() < PAGE_SIZE;
                         let added = this.posts.append(replies);
                         load_related(added, &this.cache, cx);
                     }
                     Err(e) => log::warn!("loading replies: {e}"),
-                }
-                if std::mem::take(&mut this.stale) {
-                    this.refresh(cx);
                 }
                 cx.notify();
             });
@@ -117,14 +120,43 @@ impl ThreadView {
         .detach();
     }
 
-    /// Look for replies after the last one shown, once all earlier ones are shown.
+    /// Read the post and its first replies again, as many as are shown up to
+    /// `REFRESH_MAX`, and make the list match them: new replies show and deleted ones
+    /// leave. A deleted post leaves the page saying it is not stored.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.loading {
-            self.stale = true;
-        } else if self.exhausted {
-            self.exhausted = false;
-            self.load_more(cx);
+        if self.found != Some(true) {
+            return;
         }
+        let limit = self
+            .posts
+            .len()
+            .saturating_sub(1)
+            .clamp(PAGE_SIZE, REFRESH_MAX);
+        let id = self.id.clone();
+        let fetch = Node::global(cx).call(move |state| async move {
+            let post = api::get_post(&state, id.clone()).await?;
+            let replies = api::get_replies(&state, id, Some(limit as u32), None, None).await?;
+            Ok((post, replies))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((None, _)) => {
+                        this.found = Some(false);
+                        this.posts.clear();
+                    }
+                    Ok((Some(_), replies)) => {
+                        let (added, every) = this.posts.merge_head(replies, limit);
+                        this.exhausted = every;
+                        load_related(&added, &this.cache, cx);
+                    }
+                    Err(e) => log::warn!("loading replies: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -257,10 +289,11 @@ mod tests {
         act(cx, &|window, cx| window.press("enter", cx));
         wait_until(cx, |cx| shown(cx).len() == 4);
         assert_eq!(shown(cx)[3], "Mine");
-        let feed = app.read_with(cx, |app, _| app.feed().clone());
-        let newest = feed.read_with(cx, |feed, _| {
-            feed.posts().posts().first().map(|p| p.content.clone())
-        });
+        let newest = app
+            .read_with(cx, |app, _| app.feed().clone())
+            .read_with(cx, |feed, _| {
+                feed.posts().posts().first().map(|p| p.content.clone())
+            });
         assert_eq!(newest.as_deref(), Some("Mine"));
 
         // A reply that arrives later shows too.
@@ -268,6 +301,22 @@ mod tests {
         sync(&node);
         wait_until(cx, |cx| shown(cx).len() == 5);
         assert_eq!(shown(cx)[4], "Third reply");
+
+        // A reply its author deleted leaves the thread and the feed.
+        let deleted = first.id.clone();
+        peer.run(move |state| async move { api::delete_post(&state, deleted).await });
+        sync(&node);
+        wait_until(cx, |cx| shown(cx).len() == 4);
+        assert_eq!(
+            shown(cx),
+            ["From Bea", "Second reply", "Mine", "Third reply"]
+        );
+        let feed = app.read_with(cx, |app, _| app.feed().clone());
+        wait_until(cx, |cx| {
+            feed.read_with(cx, |feed, _| {
+                feed.posts().posts().iter().all(|p| p.id != first.id)
+            })
+        });
 
         // Back returns to the feed, where a quote opens the thread of the quoted post.
         cx.update(go_back);
@@ -290,7 +339,7 @@ mod tests {
         let quoted = format!("quoted-{}", quote.id);
         wait_until(cx, |cx| shows(window, &quoted, cx));
         click(window, &quoted, cx);
-        wait_until(cx, |cx| thread(cx).is_some_and(|_| shown(cx).len() == 5));
+        wait_until(cx, |cx| thread(cx).is_some_and(|_| shown(cx).len() == 4));
         let opened = |cx: &mut TestAppContext| {
             thread(cx).map(|t| t.read_with(cx, |t, _| t.id().to_string()))
         };

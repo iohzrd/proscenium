@@ -11,6 +11,8 @@ use proscenium_core::api;
 use proscenium_types::Post;
 
 const PAGE_SIZE: usize = 30;
+/// Most posts one refresh reads again, as in the Svelte feed.
+const REFRESH_MAX: usize = 100;
 
 /// The home feed: a composer above a virtual list of posts, newest first, that loads older
 /// pages as it scrolls.
@@ -60,10 +62,12 @@ impl FeedView {
         cx.notify();
     }
 
-    /// Load the newest page and add the posts that are not shown yet above the others.
+    /// Read the newest posts again, as many as are shown up to `REFRESH_MAX`, and make the
+    /// start of the list match them: new posts show and deleted ones leave.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let limit = self.posts.len().clamp(PAGE_SIZE, REFRESH_MAX);
         let fetch = Node::global(cx)
-            .call(|state| async move { api::get_feed(&state, Some(PAGE_SIZE), None, None).await });
+            .call(move |state| async move { api::get_feed(&state, Some(limit), None, None).await });
         let generation = self.generation;
         cx.spawn(async move |this, cx| match fetch.await {
             Ok(posts) => {
@@ -71,10 +75,12 @@ impl FeedView {
                     if this.generation != generation {
                         return;
                     }
-                    if this.posts.is_empty() && posts.len() < PAGE_SIZE {
+                    let (added, every) = this.posts.merge_head(posts, limit);
+                    if every {
                         this.exhausted = true;
                     }
-                    this.add_newer(posts, cx);
+                    load_related(&added, &this.cache, cx);
+                    cx.notify();
                 });
             }
             Err(e) => log::warn!("loading the feed: {e}"),

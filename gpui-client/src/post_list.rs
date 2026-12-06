@@ -138,6 +138,10 @@ impl PostList {
         self.composing.as_ref().map(|inline| &inline.composer)
     }
 
+    pub fn len(&self) -> usize {
+        self.posts.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.posts.is_empty()
     }
@@ -153,6 +157,7 @@ impl PostList {
 
     pub fn clear(&mut self) {
         self.posts.clear();
+        self.composing = None;
         self.list.reset(0);
     }
 
@@ -201,17 +206,77 @@ impl PostList {
 
     /// Remove the reposts of `target` by `author`. Returns whether any was shown.
     pub fn drop_reposts(&mut self, author: &str, target: &str) -> bool {
-        let mut dropped = false;
-        for ix in (0..self.posts.len()).rev() {
-            let post = &self.posts[ix];
-            if post.author == author && post.quote_of.as_deref() == Some(target) && is_repost(post)
-            {
-                self.posts.remove(ix);
-                self.list.splice(ix..ix + 1, 0);
-                dropped = true;
-            }
+        let reposts: Vec<String> = self
+            .posts
+            .iter()
+            .filter(|p| p.author == author && p.quote_of.as_deref() == Some(target) && is_repost(p))
+            .map(|p| p.id.clone())
+            .collect();
+        for id in &reposts {
+            self.remove(id);
         }
-        dropped
+        !reposts.is_empty()
+    }
+
+    /// Make the start of the list match `fresh`, the first `limit` posts in storage in
+    /// this list's order: remove the shown posts in its range that storage no longer has
+    /// and insert the ones not shown. Posts after its range stay, unless `fresh` is
+    /// shorter than `limit` and so holds every post. A thread keeps its own post. Returns
+    /// the inserted posts and whether `fresh` holds every post.
+    pub fn merge_head(&mut self, fresh: Vec<Post>, limit: usize) -> (Vec<Post>, bool) {
+        let every = fresh.len() < limit;
+        let oldest_first = self.thread.is_some();
+        let mut fresh = fresh;
+        sort(&mut fresh, oldest_first);
+        fresh.dedup_by(|a, b| a.id == b.id);
+        let fresh_ids: HashSet<&str> = fresh.iter().map(|p| p.id.as_str()).collect();
+        let last = fresh.last().map(|p| (p.timestamp, p.id.as_str()));
+        // Whether `post` comes after the range of `fresh`.
+        let after_range = |post: &Post| {
+            !every
+                && last.is_some_and(|last| {
+                    let position = (post.timestamp, post.id.as_str());
+                    if oldest_first {
+                        position > last
+                    } else {
+                        position < last
+                    }
+                })
+        };
+        let gone: Vec<String> = self
+            .posts
+            .iter()
+            .filter(|p| {
+                !fresh_ids.contains(p.id.as_str())
+                    && !after_range(p)
+                    && self.thread.as_deref() != Some(p.id.as_str())
+            })
+            .map(|p| p.id.clone())
+            .collect();
+        let at_top = self.list.logical_scroll_top() == ListOffset::default();
+        for id in &gone {
+            self.remove(id);
+        }
+        let shown: HashSet<String> = self.posts.iter().map(|p| p.id.clone()).collect();
+        let mut added = Vec::new();
+        for post in fresh.into_iter().filter(|p| !shown.contains(&p.id)) {
+            let position = (post.timestamp, post.id.as_str());
+            let ix = self.posts.partition_point(|p| {
+                let shown = (p.timestamp, p.id.as_str());
+                if oldest_first {
+                    shown < position
+                } else {
+                    shown > position
+                }
+            });
+            self.posts.insert(ix, post.clone());
+            self.list.splice(ix..ix, 1);
+            added.push(post);
+        }
+        if at_top && !(gone.is_empty() && added.is_empty()) {
+            self.list.scroll_to(ListOffset::default());
+        }
+        (added, every)
     }
 
     /// Add the next page at the end, without the posts already shown: older posts in a
@@ -418,6 +483,52 @@ mod tests {
             list.clear();
             assert!(list.is_empty());
             assert_eq!(list.list.item_count(), 0);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_fresh_first_page_replaces_the_start_of_the_list(cx: &mut TestAppContext) {
+        let holder = cx.new(|cx| Holder {
+            posts: PostList::new(cx.new(|_| Cache::new()), cx),
+        });
+        holder.update(cx, |holder, _| {
+            let list = &mut holder.posts;
+            list.append(vec![post("e", 5), post("d", 4), post("c", 3), post("b", 2)]);
+            // "d" was deleted and "f" is new; "b" is after the range and stays.
+            let (added, every) = list.merge_head(vec![post("f", 6), post("e", 5), post("c", 3)], 3);
+            assert_eq!(
+                added.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+                ["f"]
+            );
+            assert!(!every);
+            assert_eq!(ids(list), ["f", "e", "c", "b"]);
+            assert_eq!(list.list.item_count(), 4);
+            // A page shorter than the limit is every post.
+            let (added, every) = list.merge_head(vec![post("e", 5), post("c", 3)], 3);
+            assert!(added.is_empty() && every);
+            assert_eq!(ids(list), ["e", "c"]);
+            assert_eq!(list.list.item_count(), 2);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_thread_keeps_its_post_and_orders_replies_oldest_first(cx: &mut TestAppContext) {
+        let holder = cx.new(|cx| Holder {
+            posts: PostList::new(cx.new(|_| Cache::new()), cx).thread("p".into()),
+        });
+        holder.update(cx, |holder, _| {
+            let list = &mut holder.posts;
+            list.append(vec![post("p", 1)]);
+            list.append(vec![post("r3", 4), post("r1", 2)]);
+            assert_eq!(ids(list), ["p", "r1", "r3"]);
+            let (added, every) = list.merge_head(vec![post("r2", 3), post("r3", 4)], 50);
+            assert_eq!(
+                added.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+                ["r2"]
+            );
+            assert!(every);
+            assert_eq!(ids(list), ["p", "r2", "r3"]);
+            assert_eq!(list.list.item_count(), 3);
         });
     }
 }

@@ -65,11 +65,15 @@ other over loopback, with each endpoint told the other's address, so no network 
   `on_app_quit` until the node has shut down, because GPUI gives quit handlers only 200 ms.
 - `post_list.rs` / `feed.rs` / `post.rs`: a variable-height virtual list (`ListState`),
   newest first (oldest first in a thread), that asks for the next page as the end comes
-  into view and inserts new posts at the top with `splice`; the feed, the profile page and
-  the thread share it. `ListState::splice` moves the scroll position down past the
-  inserted items, which hides new posts even when the list is at the top, so the list
-  scrolls back to the top after inserting when it was there. Clicking an author opens
-  their profile; clicking a post's age or a quoted post opens its thread. Below each post: Like, Reply with the reply count, Repost,
+  into view; the feed, the profile page and the thread share it. On each feed update a
+  view reads its first posts again (as many as are shown, up to 100, or 200 replies) and
+  `PostList::merge_head` makes the start of the list match them, as Svelte's
+  `mergeFirstPage` does: new posts are inserted and posts deleted elsewhere removed, each
+  with a `ListState::splice`. `splice` moves the scroll position down past items
+  inserted above it, which hides new posts even when the list is at the top, so the
+  list scrolls back to the top after a change when it was there. Clicking an author
+  opens their profile; clicking a post's age or a quoted post opens its thread. Below
+  each post: Like, Reply with the reply count, Repost,
   Quote and Bookmark, and Delete on the user's own posts (confirmed with `Window::prompt`),
   as text labels (Svelte's symbols may have no glyph in GPUI's fonts), with counts read
   from storage again after each action and interaction event, as in the Svelte post
@@ -106,8 +110,8 @@ other over loopback, with each endpoint told the other's address, so no network 
   asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
 - `thread.rs`: a post and its direct replies, oldest first, as on the Svelte post page:
   the post from `api::get_post`, then replies a page at a time from `api::get_replies`
-  after the last one shown, under a "Replies (n)" heading counted from storage. Feed
-  updates and own replies look for newer replies. A post that is not in storage says so.
+  after the last one shown, under a "Replies (n)" heading counted from storage. A post
+  that is not in storage, or was deleted while shown, says so.
 - `attachments.rs`: files picked with `App::prompt_for_paths` and added to the blob store,
   shown with Remove buttons; the composer and the message input share it. The headless
   tests answer the prompt with `simulate_path_prompt_response`.

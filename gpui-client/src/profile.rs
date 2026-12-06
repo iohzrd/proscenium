@@ -14,6 +14,8 @@ use proscenium_core::error::{AppError, CmdResult};
 use proscenium_types::{Post, short_id};
 
 const PAGE_SIZE: usize = 30;
+/// Most posts one refresh reads again.
+const REFRESH_MAX: usize = 100;
 
 /// A user's profile: who they are, following them, and their posts, newest first. Posts
 /// come from storage; once it runs out, the user's device is asked for theirs, once.
@@ -274,21 +276,21 @@ impl ProfileView {
         }
     }
 
-    /// Add the newest stored posts that are not shown yet above the others.
+    /// Read the newest stored posts again, as many as are shown up to `REFRESH_MAX`, and
+    /// make the start of the list match them: new posts show and deleted ones leave.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let pubkey = self.pubkey.clone();
         let who = short_id(&pubkey).to_string();
+        let limit = self.posts.len().clamp(PAGE_SIZE, REFRESH_MAX);
         let fetch = Node::global(cx).call(move |state| async move {
-            api::get_user_posts(&state, pubkey, Some(PAGE_SIZE), None, None, None).await
+            api::get_user_posts(&state, pubkey, Some(limit), None, None, None).await
         });
         cx.spawn(async move |this, cx| match fetch.await {
             Ok(posts) => {
                 let _ = this.update(cx, |this, cx| {
-                    let added = this.posts.add_newer(posts);
-                    if !added.is_empty() {
-                        load_related(added, &this.cache, cx);
-                        cx.notify();
-                    }
+                    let (added, _) = this.posts.merge_head(posts, limit);
+                    load_related(&added, &this.cache, cx);
+                    cx.notify();
                 });
             }
             Err(e) => log::warn!("loading posts of {who}: {e}"),
