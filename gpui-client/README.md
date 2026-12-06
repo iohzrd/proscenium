@@ -66,8 +66,7 @@ other over loopback, with each endpoint told the other's address, so no network 
   from storage again after each action and interaction event, as in the Svelte post
   actions. Reply and Quote open a composer inside the post's list row, as Svelte's
   `PostFeed` does; `ListState::remeasure_items` makes the list measure that row again.
-  A quote without text is a repost. Views that own a list implement `PostListOwner`. The
-  inline composer offers no mention list yet. Post and message text is a selectable gpui-component `TextView`, fed Markdown
+  A quote without text is a repost. Views that own a list implement `PostListOwner`. Post and message text is a selectable gpui-component `TextView`, fed Markdown
   that `util::body_markdown` escapes so that the text renders literally; mentions become
   `@Name` links to the profile and web addresses become links that open in the browser. Images are
   `gpui::Image`s from blob bytes, sized from their headers (`util::probe_image`).
@@ -95,8 +94,8 @@ other over loopback, with each endpoint told the other's address, so no network 
 - `attachments.rs`: files picked with `App::prompt_for_paths` and added to the blob store,
   shown with Remove buttons; the composer and the message input share it. The headless
   tests answer the prompt with `simulate_path_prompt_response`.
-- `cache.rs`: profiles, images with their sizes, and post counts and bookmark state,
-  shared by all views; the post actions run here so every card of a post updates.
+- `cache.rs`: profiles, images with their sizes, post counts and bookmark state, and the
+  users offered for mentions, shared by all views; the post actions run here so every card of a post updates.
 
 ## Findings
 

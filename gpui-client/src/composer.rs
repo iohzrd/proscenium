@@ -55,8 +55,6 @@ pub struct Composer {
     cache: Entity<Cache>,
     target: Option<ComposeTarget>,
     attachments: Entity<Attachments>,
-    /// Pubkeys offered for mentions: follows and followers.
-    users: Vec<String>,
     popup: Option<MentionPopup>,
     posting: bool,
     error: Option<SharedString>,
@@ -94,7 +92,6 @@ impl Composer {
             cache,
             target,
             attachments,
-            users: Vec::new(),
             popup: None,
             posting: false,
             error: None,
@@ -108,12 +105,6 @@ impl Composer {
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.focus(window, cx));
-    }
-
-    /// Set the users offered for mentions, in the order they are listed.
-    pub fn set_users(&mut self, users: Vec<String>, cx: &mut Context<Self>) {
-        self.users = users;
-        self.update_popup(cx);
     }
 
     fn on_input_event(
@@ -138,8 +129,8 @@ impl Composer {
         self.popup = mention_query(&text, cursor).and_then(|(range, query)| {
             let query = query.to_lowercase();
             let cache = self.cache.read(cx);
-            let candidates: Vec<String> = self
-                .users
+            let candidates: Vec<String> = cache
+                .mention_users()
                 .iter()
                 .filter(|pubkey| {
                     pubkey.starts_with(&query)
@@ -432,6 +423,8 @@ mod tests {
                 for (pubkey, name) in users {
                     cache.insert_profile(pubkey.clone(), profile(name), cx);
                 }
+                let pubkeys = users.iter().map(|(pubkey, _)| pubkey.clone()).collect();
+                cache.set_mention_users(pubkeys, cx);
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -445,8 +438,6 @@ mod tests {
             })
             .expect("open test window")
         });
-        let pubkeys = users.iter().map(|(pubkey, _)| pubkey.clone()).collect();
-        composer.update(cx, |composer, cx| composer.set_users(pubkeys, cx));
         let input_id = ("input", composer.read_with(cx, |c, _| c.input.entity_id())).into();
         (window, composer, input_id)
     }

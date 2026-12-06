@@ -52,10 +52,6 @@ impl FeedView {
         this
     }
 
-    pub fn composer(&self) -> &Entity<Composer> {
-        &self.composer
-    }
-
     /// Show the feed from its newest page again, for when posts left it: their author
     /// was unfollowed, muted or blocked.
     pub fn reload(&mut self, cx: &mut Context<Self>) {

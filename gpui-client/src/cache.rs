@@ -48,6 +48,8 @@ pub struct Cache {
     acting: HashSet<String>,
     /// A scheduled reload of all post counts.
     engagement_reload: Option<Task<()>>,
+    /// Pubkeys offered for mentions in every composer: follows and followers.
+    mention_users: Vec<String>,
 }
 
 impl Cache {
@@ -59,6 +61,7 @@ impl Cache {
             engagement: HashMap::new(),
             acting: HashSet::new(),
             engagement_reload: None,
+            mention_users: Vec::new(),
         }
     }
 
@@ -87,6 +90,16 @@ impl Cache {
 
     pub fn media(&self, ticket: &str) -> Option<&Media> {
         self.media.get(ticket)
+    }
+
+    pub fn mention_users(&self) -> &[String] {
+        &self.mention_users
+    }
+
+    /// Set the users offered for mentions, in the order they are listed.
+    pub fn set_mention_users(&mut self, users: Vec<String>, cx: &mut Context<Self>) {
+        self.mention_users = users;
+        cx.notify();
     }
 
     pub fn engagement(&self, post_id: &str) -> Option<&Engagement> {

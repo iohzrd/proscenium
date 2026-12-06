@@ -185,7 +185,7 @@ impl AppView {
     }
 
     /// Offer the user's follows and followers, sorted by pubkey, for mentions in the
-    /// composer.
+    /// composers.
     fn load_mention_users(&self, cx: &mut Context<Self>) {
         let node = Node::global(cx);
         let own = node.pubkey().to_string();
@@ -198,7 +198,6 @@ impl AppView {
                 .map(|entry| entry.pubkey)
                 .collect::<BTreeSet<_>>())
         });
-        let composer = self.feed.read(cx).composer().clone();
         let cache = self.cache.clone();
         cx.spawn(async move |_, cx| {
             let users: Vec<String> = match lookup.await {
@@ -209,8 +208,10 @@ impl AppView {
                 }
             };
             cx.update(|cx| {
-                cache.update(cx, |cache, cx| cache.load_profiles(users.clone(), cx));
-                composer.update(cx, |composer, cx| composer.set_users(users, cx));
+                cache.update(cx, |cache, cx| {
+                    cache.load_profiles(users.clone(), cx);
+                    cache.set_mention_users(users, cx);
+                });
             });
         })
         .detach();
