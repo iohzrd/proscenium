@@ -12,14 +12,15 @@ use iroh::{
     protocol::AcceptError,
 };
 use protocol::{
-    LinkedDevicesAnnouncement, MAX_SYNC_IDS, MAX_SYNC_TOMBSTONES, Post, StageAnnouncement,
-    SyncFrame, SyncMode, SyncRequest, SyncSummary, Visibility, is_valid_id, now_millis,
+    Id, LinkedDevicesAnnouncement, MAX_SYNC_IDS, MAX_SYNC_TOMBSTONES, Post, Pubkey,
+    StageAnnouncement, SyncFrame, SyncMode, SyncRequest, SyncSummary, Visibility, now_millis,
     post_ids_digest, short_id, sign_stage_announcement, verify_linked_devices_announcement,
 };
 
-/// Byte limit of the JSON id list a requester sends in `NeedIdDiff` mode:
-/// `MAX_SYNC_IDS` ids of 32 characters, each with two quotes and a comma, plus brackets.
-const MAX_ID_LIST_BYTES: usize = MAX_SYNC_IDS * 35 + 2;
+/// Byte limit of the encoded id list a requester sends in `NeedIdDiff` mode:
+/// `MAX_SYNC_IDS` ids of 32 characters, each after a one-byte length, after the list
+/// length, a varint of at most 3 bytes.
+const MAX_ID_LIST_BYTES: usize = MAX_SYNC_IDS * 33 + 3;
 
 fn reject(reason: &'static str) -> AcceptError {
     AcceptError::from_err(std::io::Error::other(reason))
@@ -36,7 +37,7 @@ fn reject(reason: &'static str) -> AcceptError {
 pub async fn handle_sync(
     storage: &Storage,
     identity: &SharedIdentity,
-    remote_str: &str,
+    remote_node_id: &Pubkey,
     conn: &Connection,
     mut send: SendStream,
     req: SyncRequest,
@@ -47,19 +48,25 @@ pub async fn handle_sync(
         (id.master_pubkey.clone(), id.master_key.clone())
     };
 
-    let author = req.author.as_str();
+    let author = &req.author;
     let mirror = author != my_pubkey;
     if mirror {
         authorize_mirror_requester(
             storage,
             &my_pubkey,
             author,
-            remote_str,
+            remote_node_id,
             req.announcement.as_ref(),
         )
         .await?;
     } else {
-        authorize_requester(storage, &my_pubkey, remote_str, req.announcement.as_ref()).await?;
+        authorize_requester(
+            storage,
+            &my_pubkey,
+            remote_node_id,
+            req.announcement.as_ref(),
+        )
+        .await?;
     }
 
     let map_err = |e: AppError| AcceptError::from_err(e);
@@ -124,7 +131,7 @@ pub async fn handle_sync(
 
     log::info!(
         "[sync-server] requester={}, author={}{}, client=({}/{}/{}), server=({server_post_count}/{server_interaction_count}/{server_tombstone_count}), mode={mode:?}",
-        short_id(remote_str),
+        short_id(remote_node_id),
         short_id(author),
         if mirror { " (mirror)" } else { "" },
         req.post_count,
@@ -143,11 +150,11 @@ pub async fn handle_sync(
         announcement,
         server_tombstone_count,
     };
-    let mut summary_bytes = serde_json::to_vec(&summary).map_err(AcceptError::from_err)?;
+    let mut summary_bytes = protocol::to_wire(&summary).map_err(AcceptError::from_err)?;
     // A requester reads at most `SYNC_MAX_SUMMARY_BYTES`. The stage announcement is the
     // only field without a length bound; it is omitted if the summary would not fit.
     if summary_bytes.len() > SYNC_MAX_SUMMARY_BYTES && summary.active_stage.take().is_some() {
-        summary_bytes = serde_json::to_vec(&summary).map_err(AcceptError::from_err)?;
+        summary_bytes = protocol::to_wire(&summary).map_err(AcceptError::from_err)?;
     }
     write_all_timeout(&mut send, &summary_bytes, PEER_RESPONSE_WRITE_TIMEOUT)
         .await
@@ -163,25 +170,25 @@ pub async fn handle_sync(
         .await
         .map_err(|_| reject("requester did not open the data stream"))??;
 
-    let post_ids_to_send: Vec<String> = match mode {
+    let post_ids_to_send: Vec<Id> = match mode {
         SyncMode::NeedIdDiff => {
             let ids_bytes =
                 read_to_end_timeout(&mut data_recv, MAX_ID_LIST_BYTES, SYNC_STEP_TIMEOUT)
                     .await
                     .map_err(map_err)?;
-            let known_ids: Vec<String> =
-                serde_json::from_slice(&ids_bytes).map_err(AcceptError::from_err)?;
+            let known_ids: Vec<Id> =
+                protocol::from_wire(&ids_bytes).map_err(AcceptError::from_err)?;
             drop(ids_bytes);
-            if known_ids.len() > MAX_SYNC_IDS || !known_ids.iter().all(|id| is_valid_id(id)) {
+            if known_ids.len() > MAX_SYNC_IDS {
                 return Err(reject("invalid post id list"));
             }
-            let wanted: std::collections::HashSet<&str> =
-                id_timestamps.iter().map(|(id, _)| id.as_str()).collect();
+            let wanted: std::collections::HashSet<&Id> =
+                id_timestamps.iter().map(|(id, _)| id).collect();
             let mut missing = storage
                 .get_missing_post_ids(author, &known_ids)
                 .await
                 .map_err(map_err)?;
-            missing.retain(|id| wanted.contains(id.as_str()));
+            missing.retain(|id| wanted.contains(id));
             missing
         }
         _ => id_timestamps
@@ -269,7 +276,7 @@ pub async fn handle_sync(
     log::info!(
         "[sync-server] sent {posts_sent} posts of {} to {} (mode={mode:?})",
         short_id(author),
-        short_id(remote_str),
+        short_id(remote_node_id),
     );
 
     wait_closed(conn, PEER_CLOSE_WAIT).await;
@@ -286,11 +293,11 @@ pub async fn handle_sync(
 /// requester's set. Otherwise `NeedIdDiff`.
 fn select_mode(
     req: &SyncRequest,
-    id_timestamps: &[(String, u64)],
+    id_timestamps: &[(Id, u64)],
     interaction_count: u64,
     tombstone_count: u64,
 ) -> SyncMode {
-    let mut all_ids: Vec<String> = id_timestamps.iter().map(|(id, _)| id.clone()).collect();
+    let mut all_ids: Vec<Id> = id_timestamps.iter().map(|(id, _)| id.clone()).collect();
     if req.post_count == all_ids.len() as u64
         && req.interaction_count == interaction_count
         && req.tombstone_count == tombstone_count
@@ -298,7 +305,7 @@ fn select_mode(
     {
         return SyncMode::UpToDate;
     }
-    let mut ids_up_to_newest: Vec<String> = id_timestamps
+    let mut ids_up_to_newest: Vec<Id> = id_timestamps
         .iter()
         .filter(|(_, timestamp)| *timestamp <= req.newest_timestamp)
         .map(|(id, _)| id.clone())
@@ -310,7 +317,7 @@ fn select_mode(
     }
 }
 
-/// Return an error unless the NodeId `remote_str` is another device of the local user or
+/// Return an error unless the NodeId `remote_node_id` is another device of the local user or
 /// the local visibility allows it to sync.
 ///
 /// The requester is identified by `identify_unblocked_requester`, which rejects a blocked
@@ -320,19 +327,19 @@ fn select_mode(
 /// rows. A failed device, block, visibility or follower lookup rejects the request.
 async fn authorize_requester(
     storage: &Storage,
-    my_pubkey: &str,
-    remote_str: &str,
+    my_pubkey: &Pubkey,
+    remote_node_id: &Pubkey,
     announcement: Option<&LinkedDevicesAnnouncement>,
 ) -> Result<(), AcceptError> {
     if storage
-        .is_other_device(remote_str)
+        .is_other_device(remote_node_id)
         .await
         .map_err(AcceptError::from_err)?
     {
         return Ok(());
     }
     let (remote_pubkey, presented) =
-        identify_unblocked_requester(storage, my_pubkey, remote_str, announcement).await?;
+        identify_unblocked_requester(storage, my_pubkey, remote_node_id, announcement).await?;
     let visibility = storage
         .get_visibility(my_pubkey)
         .await
@@ -343,7 +350,7 @@ async fn authorize_requester(
     let Some(remote_pubkey) = remote_pubkey else {
         log::warn!(
             "[sync-server] rejecting unknown NodeId {} ({visibility} profile)",
-            short_id(remote_str)
+            short_id(remote_node_id)
         );
         return Err(reject("not authorized"));
     };
@@ -360,7 +367,9 @@ async fn authorize_requester(
         return Err(reject("not authorized"));
     }
     if let Some(a) = presented
-        && let Err(e) = storage.cache_peer_announcement(a, Some(remote_str)).await
+        && let Err(e) = storage
+            .cache_peer_announcement(a, Some(remote_node_id))
+            .await
     {
         log::warn!(
             "[sync-server] failed to store the device list of {}: {e}",
@@ -370,27 +379,27 @@ async fn authorize_requester(
     Ok(())
 }
 
-/// The master pubkey of the requesting NodeId `remote_str`, if known, and the device
+/// The master pubkey of the requesting NodeId `remote_node_id`, if known, and the device
 /// list that identified it, if any. Returns an error if that master is blocked.
 ///
 /// The requester is the master of `announcement` if that list verifies, is not the local
-/// user's and lists `remote_str`, which QUIC authenticates; otherwise the master that
-/// `remote_str` is mapped to, if any.
+/// user's and lists `remote_node_id`, which QUIC authenticates; otherwise the master that
+/// `remote_node_id` is mapped to, if any.
 async fn identify_unblocked_requester<'a>(
     storage: &Storage,
-    my_pubkey: &str,
-    remote_str: &str,
+    my_pubkey: &Pubkey,
+    remote_node_id: &Pubkey,
     announcement: Option<&'a LinkedDevicesAnnouncement>,
-) -> Result<(Option<String>, Option<&'a LinkedDevicesAnnouncement>), AcceptError> {
+) -> Result<(Option<Pubkey>, Option<&'a LinkedDevicesAnnouncement>), AcceptError> {
     let presented = announcement.filter(|a| {
         a.master_pubkey != my_pubkey
-            && a.devices.iter().any(|d| d.node_id == remote_str)
+            && a.devices.iter().any(|d| d.node_id == remote_node_id)
             && verify_linked_devices_announcement(a).is_ok()
     });
     let remote_pubkey = match presented {
         Some(a) => Some(a.master_pubkey.clone()),
         None => storage
-            .try_get_master_pubkey_for_transport(remote_str)
+            .try_get_master_pubkey_for_transport(remote_node_id)
             .await
             .map_err(AcceptError::from_err)?,
     };
@@ -407,7 +416,7 @@ async fn identify_unblocked_requester<'a>(
 }
 
 /// Return an error unless the local node serves, as a mirror, the content of `author`,
-/// another user, to the NodeId `remote_str`. Conditions:
+/// another user, to the NodeId `remote_node_id`. Conditions:
 ///
 /// - The local profile is Public and the local user shares its follow list: whether the
 ///   node serves an author reveals that the local user follows it.
@@ -427,13 +436,13 @@ async fn identify_unblocked_requester<'a>(
 /// response as it verifies the author's.
 async fn authorize_mirror_requester(
     storage: &Storage,
-    my_pubkey: &str,
-    author: &str,
-    remote_str: &str,
+    my_pubkey: &Pubkey,
+    author: &Pubkey,
+    remote_node_id: &Pubkey,
     announcement: Option<&LinkedDevicesAnnouncement>,
 ) -> Result<(), AcceptError> {
     let map_err = AcceptError::from_err;
-    let is_public = async |pubkey: &str| {
+    let is_public = async |pubkey: &Pubkey| {
         storage
             .get_profile(pubkey)
             .await
@@ -458,11 +467,11 @@ async fn authorize_mirror_requester(
         log::debug!(
             "[sync-server] not a mirror of {} for {}",
             short_id(author),
-            short_id(remote_str)
+            short_id(remote_node_id)
         );
         return Err(reject("author is not served by this node"));
     }
-    identify_unblocked_requester(storage, my_pubkey, remote_str, announcement).await?;
+    identify_unblocked_requester(storage, my_pubkey, remote_node_id, announcement).await?;
     Ok(())
 }
 
@@ -470,7 +479,7 @@ async fn authorize_mirror_requester(
 /// Returns `None` if the local user is not the host in the announcement.
 fn sign_own_stage(
     mut stage: StageAnnouncement,
-    my_pubkey: &str,
+    my_pubkey: &Pubkey,
     master_key: &SecretKey,
 ) -> Option<StageAnnouncement> {
     if stage.host_pubkey != my_pubkey {
@@ -488,11 +497,11 @@ fn sign_own_stage(
 }
 
 async fn write_sync_frame(send: &mut SendStream, frame: &SyncFrame) -> Result<(), AppError> {
-    let bytes = serde_json::to_vec(frame)?;
+    let bytes = protocol::to_wire(frame)?;
     write_frame(send, &bytes).await
 }
 
-/// Send `posts` as `Posts` frames in order. A frame whose JSON exceeds
+/// Send `posts` as `Posts` frames in order. A frame whose encoding exceeds
 /// `SYNC_FRAME_TARGET_BYTES` is split in two until it fits or holds one post.
 async fn write_post_frames(send: &mut SendStream, posts: Vec<Post>) -> Result<(), AppError> {
     if posts.is_empty() {
@@ -502,7 +511,7 @@ async fn write_post_frames(send: &mut SendStream, posts: Vec<Post>) -> Result<()
     let mut pending = vec![posts];
     while let Some(batch) = pending.pop() {
         let frame = SyncFrame::Posts(batch);
-        let bytes = serde_json::to_vec(&frame)?;
+        let bytes = protocol::to_wire(&frame)?;
         if bytes.len() > SYNC_FRAME_TARGET_BYTES
             && let SyncFrame::Posts(mut batch) = frame
             && batch.len() > 1
@@ -521,11 +530,12 @@ async fn write_post_frames(send: &mut SendStream, posts: Vec<Post>) -> Result<()
 mod tests {
     use super::*;
     use protocol::Profile;
+    use protocol::test_util::*;
 
     #[tokio::test]
     async fn other_devices_may_sync_a_private_profile() {
         let storage = Storage::open_in_memory().await.unwrap();
-        let node_id = |seed: u8| SecretKey::from_bytes(&[seed; 32]).public().to_string();
+        let node_id = |seed: u8| Pubkey::from(SecretKey::from_bytes(&[seed; 32]).public());
         let me = node_id(1);
         let profile = Profile {
             display_name: "me".to_string(),
@@ -534,7 +544,7 @@ mod tests {
             avatar_ticket: None,
             visibility: Visibility::Private,
             updated_at: 1,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         storage.save_profile(&me, &profile).await.unwrap();
         storage
@@ -562,10 +572,10 @@ mod tests {
     }
 
     /// The device list `node_ids` of the identity with master seed `master`, signed.
-    fn device_list(master: u8, node_ids: &[String]) -> LinkedDevicesAnnouncement {
+    fn device_list(master: u8, node_ids: &[Pubkey]) -> LinkedDevicesAnnouncement {
         let key = SecretKey::from_bytes(&[master; 32]);
         let mut announcement = LinkedDevicesAnnouncement {
-            master_pubkey: key.public().to_string(),
+            master_pubkey: Pubkey::from(key.public()),
             devices: node_ids
                 .iter()
                 .map(|node_id| protocol::DeviceEntry {
@@ -576,7 +586,7 @@ mod tests {
                 .collect(),
             removed: vec![],
             version: 1,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         protocol::sign_linked_devices_announcement(&mut announcement, &key);
         announcement
@@ -585,9 +595,9 @@ mod tests {
     #[tokio::test]
     async fn requester_of_a_private_profile_is_identified_by_its_presented_list() {
         let storage = Storage::open_in_memory().await.unwrap();
-        let node_id = |seed: u8| SecretKey::from_bytes(&[seed; 32]).public().to_string();
-        let me = SecretKey::from_bytes(&[1u8; 32]).public().to_string();
-        let mutual = SecretKey::from_bytes(&[20u8; 32]).public().to_string();
+        let node_id = |seed: u8| Pubkey::from(SecretKey::from_bytes(&[seed; 32]).public());
+        let me = Pubkey::from(SecretKey::from_bytes(&[1u8; 32]).public());
+        let mutual = Pubkey::from(SecretKey::from_bytes(&[20u8; 32]).public());
         let profile = Profile {
             display_name: "me".to_string(),
             bio: String::new(),
@@ -595,7 +605,7 @@ mod tests {
             avatar_ticket: None,
             visibility: Visibility::Private,
             updated_at: 1,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         storage.save_profile(&me, &profile).await.unwrap();
         storage
@@ -624,11 +634,8 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(
-            storage
-                .get_master_pubkey_for_transport(&node_id(22))
-                .await
-                .as_deref(),
-            Some(mutual.as_str())
+            storage.get_master_pubkey_for_transport(&node_id(22)).await,
+            Some(mutual.clone())
         );
 
         // A list that does not name the requesting NodeId, and a stranger's list.
@@ -655,9 +662,9 @@ mod tests {
     #[tokio::test]
     async fn blocked_follower_is_refused_from_any_node_id() {
         let storage = Storage::open_in_memory().await.unwrap();
-        let node_id = |seed: u8| SecretKey::from_bytes(&[seed; 32]).public().to_string();
-        let me = SecretKey::from_bytes(&[1u8; 32]).public().to_string();
-        let follower = SecretKey::from_bytes(&[20u8; 32]).public().to_string();
+        let node_id = |seed: u8| Pubkey::from(SecretKey::from_bytes(&[seed; 32]).public());
+        let me = Pubkey::from(SecretKey::from_bytes(&[1u8; 32]).public());
+        let follower = Pubkey::from(SecretKey::from_bytes(&[20u8; 32]).public());
         let profile = Profile {
             display_name: "me".to_string(),
             bio: String::new(),
@@ -665,7 +672,7 @@ mod tests {
             avatar_ticket: None,
             visibility: Visibility::Listed,
             updated_at: 1,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         storage.save_profile(&me, &profile).await.unwrap();
         storage
@@ -714,10 +721,10 @@ mod tests {
     #[tokio::test]
     async fn mirror_serves_only_under_every_condition() {
         let storage = Storage::open_in_memory().await.unwrap();
-        let node_id = |seed: u8| SecretKey::from_bytes(&[seed; 32]).public().to_string();
-        let me = SecretKey::from_bytes(&[1u8; 32]).public().to_string();
+        let node_id = |seed: u8| Pubkey::from(SecretKey::from_bytes(&[seed; 32]).public());
+        let me = Pubkey::from(SecretKey::from_bytes(&[1u8; 32]).public());
         let author_key = SecretKey::from_bytes(&[10u8; 32]);
-        let author = author_key.public().to_string();
+        let author = Pubkey::from(author_key.public());
         let requester = device_list(20, &[node_id(21)]);
         let allowed = async |storage: &Storage| {
             authorize_mirror_requester(storage, &me, &author, &node_id(21), Some(&requester))
@@ -732,7 +739,7 @@ mod tests {
                 avatar_ticket: None,
                 visibility,
                 updated_at,
-                signature: String::new(),
+                signature: Signature::default(),
             };
             protocol::sign_profile(&mut profile, &author, &author_key);
             profile
@@ -751,7 +758,7 @@ mod tests {
             avatar_ticket: None,
             visibility,
             updated_at,
-            signature: String::new(),
+            signature: Signature::default(),
         };
 
         // No stored profile, then Public but not followed.
@@ -839,18 +846,18 @@ mod tests {
         assert!(!allowed(&storage).await);
     }
 
-    fn rows(posts: &[(&str, u64)]) -> Vec<(String, u64)> {
+    fn rows(posts: &[(&str, u64)]) -> Vec<(Id, u64)> {
         posts
             .iter()
-            .map(|(id, timestamp)| (id.to_string(), *timestamp))
+            .map(|(name, timestamp)| (id(name), *timestamp))
             .collect()
     }
 
     /// The request a requester holding `posts` builds, as `sync_from_peer` does.
     fn request(posts: &[(&str, u64)], interaction_count: u64, tombstone_count: u64) -> SyncRequest {
-        let mut ids: Vec<String> = posts.iter().map(|(id, _)| id.to_string()).collect();
+        let mut ids: Vec<Id> = posts.iter().map(|(name, _)| id(name)).collect();
         SyncRequest {
-            author: "author".to_string(),
+            author: pk("author"),
             post_count: posts.len() as u64,
             interaction_count,
             newest_timestamp: posts.iter().map(|(_, ts)| *ts).max().unwrap_or(0),

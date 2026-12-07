@@ -1,4 +1,5 @@
 use crate::error::AppError;
+use protocol::{Id, Pubkey};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 
@@ -16,17 +17,20 @@ impl Storage {
     pub async fn insert_notification(
         &self,
         kind: &str,
-        actor: &str,
-        target_post_id: Option<&str>,
-        post_id: Option<&str>,
+        actor: &Pubkey,
+        target_post_id: Option<&Id>,
+        post_id: Option<&Id>,
         timestamp: u64,
     ) -> Result<(), AppError> {
         let mut hasher = Sha256::new();
         hasher.update(kind.as_bytes());
         hasher.update(actor.as_bytes());
-        hasher.update(target_post_id.unwrap_or("").as_bytes());
-        hasher.update(post_id.unwrap_or("").as_bytes());
-        let id = hex::encode(hasher.finalize());
+        hasher.update(target_post_id.map_or(&[][..], |id| &id.as_bytes()[..]));
+        hasher.update(post_id.map_or(&[][..], |id| &id.as_bytes()[..]));
+        let digest = hasher.finalize();
+        let mut id = [0u8; Id::LEN];
+        id.copy_from_slice(&digest[..Id::LEN]);
+        let id = Id::from_bytes(id);
 
         let mut tx = self.pool.begin().await?;
         let result = sqlx::query(

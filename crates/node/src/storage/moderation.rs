@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use protocol::now_millis;
+use protocol::{Id, Pubkey, now_millis};
 use sqlx::Row;
 
 use super::Storage;
@@ -10,7 +10,7 @@ impl Storage {
     /// device sync delivers the removal to the user's other devices; `last_changed_at` is
     /// set above the stored value, so device sync keeps this change even if the clock
     /// moved backwards.
-    pub async fn toggle_bookmark(&self, post_id: &str) -> Result<bool, AppError> {
+    pub async fn toggle_bookmark(&self, post_id: &Id) -> Result<bool, AppError> {
         let now = now_millis() as i64;
         let state: String = sqlx::query_scalar(
             "INSERT INTO bookmarks (post_id, created_at, state, last_changed_at)
@@ -29,7 +29,7 @@ impl Storage {
         Ok(state == "active")
     }
 
-    pub async fn is_bookmarked(&self, post_id: &str) -> Result<bool, AppError> {
+    pub async fn is_bookmarked(&self, post_id: &Id) -> Result<bool, AppError> {
         let exists: bool = sqlx::query_scalar(
             "SELECT COUNT(*) > 0 FROM bookmarks WHERE post_id=?1 AND state='active'",
         )
@@ -39,7 +39,7 @@ impl Storage {
         Ok(exists)
     }
 
-    pub async fn mute_user(&self, pubkey: &str) -> Result<(), AppError> {
+    pub async fn mute_user(&self, pubkey: &Pubkey) -> Result<(), AppError> {
         let now = now_millis() as i64;
         sqlx::query(
             "INSERT INTO moderation (pubkey, kind, created_at, state, last_changed_at) VALUES (?1, 'mute', ?2, 'active', ?2)
@@ -52,7 +52,7 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn unmute_user(&self, pubkey: &str) -> Result<(), AppError> {
+    pub async fn unmute_user(&self, pubkey: &Pubkey) -> Result<(), AppError> {
         let now = now_millis() as i64;
         sqlx::query(
             "UPDATE moderation SET state='removed', last_changed_at=?2 WHERE pubkey=?1 AND kind='mute'",
@@ -64,7 +64,7 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn is_muted(&self, pubkey: &str) -> Result<bool, AppError> {
+    pub async fn is_muted(&self, pubkey: &Pubkey) -> Result<bool, AppError> {
         let exists: bool = sqlx::query_scalar(
             "SELECT COUNT(*) > 0 FROM moderation WHERE pubkey=?1 AND kind='mute' AND state='active'",
         )
@@ -74,7 +74,7 @@ impl Storage {
         Ok(exists)
     }
 
-    pub async fn get_muted_pubkeys(&self) -> Result<Vec<String>, AppError> {
+    pub async fn get_muted_pubkeys(&self) -> Result<Vec<Pubkey>, AppError> {
         let rows = sqlx::query(
             "SELECT pubkey FROM moderation WHERE kind='mute' AND state='active' ORDER BY created_at DESC",
         )
@@ -83,7 +83,7 @@ impl Storage {
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
-    pub async fn block_user(&self, pubkey: &str) -> Result<(), AppError> {
+    pub async fn block_user(&self, pubkey: &Pubkey) -> Result<(), AppError> {
         let now = now_millis() as i64;
         sqlx::query(
             "INSERT INTO moderation (pubkey, kind, created_at, state, last_changed_at) VALUES (?1, 'block', ?2, 'active', ?2)
@@ -96,7 +96,7 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn unblock_user(&self, pubkey: &str) -> Result<(), AppError> {
+    pub async fn unblock_user(&self, pubkey: &Pubkey) -> Result<(), AppError> {
         let now = now_millis() as i64;
         sqlx::query(
             "UPDATE moderation SET state='removed', last_changed_at=?2 WHERE pubkey=?1 AND kind='block'",
@@ -108,7 +108,7 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn is_blocked(&self, pubkey: &str) -> Result<bool, AppError> {
+    pub async fn is_blocked(&self, pubkey: &Pubkey) -> Result<bool, AppError> {
         let exists: bool = sqlx::query_scalar(
             "SELECT COUNT(*) > 0 FROM moderation WHERE pubkey=?1 AND kind='block' AND state='active'",
         )
@@ -118,7 +118,7 @@ impl Storage {
         Ok(exists)
     }
 
-    pub async fn get_blocked_pubkeys(&self) -> Result<Vec<String>, AppError> {
+    pub async fn get_blocked_pubkeys(&self) -> Result<Vec<Pubkey>, AppError> {
         let rows = sqlx::query(
             "SELECT pubkey FROM moderation WHERE kind='block' AND state='active' ORDER BY created_at DESC",
         )
@@ -127,7 +127,7 @@ impl Storage {
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
-    pub async fn is_hidden(&self, pubkey: &str) -> Result<bool, AppError> {
+    pub async fn is_hidden(&self, pubkey: &Pubkey) -> Result<bool, AppError> {
         let exists: bool = sqlx::query_scalar(
             "SELECT COUNT(*) > 0 FROM moderation WHERE pubkey=?1 AND state='active'",
         )

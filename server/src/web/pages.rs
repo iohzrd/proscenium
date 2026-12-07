@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::Html;
 use axum::routing::get;
 use maud::html;
-use protocol::Post;
+use protocol::{Id, Post, Pubkey};
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -20,7 +20,7 @@ const PAGE_USERS: i64 = 50;
 /// filtered out.
 const HASHTAG_CANDIDATES: i64 = 200;
 
-type StatsMap = HashMap<(String, String), PostStats>;
+type StatsMap = HashMap<(Pubkey, Id), PostStats>;
 
 // --- Helpers ---
 
@@ -89,7 +89,7 @@ fn render_post(post: &Post, display_name: Option<&str>, stats: Option<&PostStats
     }
 }
 
-fn render_posts(posts: &[Post], names: &HashMap<String, String>, stats: &StatsMap) -> maud::Markup {
+fn render_posts(posts: &[Post], names: &HashMap<Pubkey, String>, stats: &StatsMap) -> maud::Markup {
     html! {
         @for post in posts {
             (render_post(
@@ -105,8 +105,8 @@ fn render_posts(posts: &[Post], names: &HashMap<String, String>, stats: &StatsMa
 async fn load_display_names(
     state: &AppState,
     posts: &[Post],
-) -> Result<HashMap<String, String>, StatusCode> {
-    let mut authors: Vec<&str> = posts.iter().map(|p| p.author.as_str()).collect();
+) -> Result<HashMap<Pubkey, String>, StatusCode> {
+    let mut authors: Vec<Pubkey> = posts.iter().map(|p| p.author.clone()).collect();
     authors.sort_unstable();
     authors.dedup();
     state
@@ -118,10 +118,7 @@ async fn load_display_names(
 
 /// Like, repost, reply and quote counts of `posts`, in one query.
 async fn load_stats(state: &AppState, posts: &[Post]) -> Result<StatsMap, StatusCode> {
-    let keys: Vec<(&str, &str)> = posts
-        .iter()
-        .map(|p| (p.author.as_str(), p.id.as_str()))
-        .collect();
+    let keys: Vec<(&Pubkey, &Id)> = posts.iter().map(|p| (&p.author, &p.id)).collect();
     state
         .storage
         .get_post_stats_batch(&keys)
@@ -172,7 +169,7 @@ async fn feed_page(
 
 async fn user_page(
     State(state): State<AppState>,
-    Path(pubkey): Path<String>,
+    Path(pubkey): Path<Pubkey>,
     Query(params): Query<FeedParams>,
 ) -> Result<Html<String>, StatusCode> {
     let user = state
@@ -239,7 +236,7 @@ async fn user_page(
 /// public registration.
 async fn post_page(
     State(state): State<AppState>,
-    Path((author, post_id)): Path<(String, String)>,
+    Path((author, post_id)): Path<(Pubkey, Id)>,
 ) -> Result<Html<String>, StatusCode> {
     let post = state
         .storage

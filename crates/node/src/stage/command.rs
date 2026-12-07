@@ -3,7 +3,7 @@ use crate::stage::control::VerifiedControl;
 use crate::stage::pipeline::IncomingAudio;
 use crate::types::StageState;
 use iroh::endpoint::Connection;
-use protocol::StageTicket;
+use protocol::{Id, Pubkey, StageTicket};
 use tokio::sync::{mpsc, oneshot};
 
 // ---- Command enum -------------------------------------------------------
@@ -33,26 +33,26 @@ pub(crate) enum StageCommand {
 
     // The task serving a listener connection ended
     ListenerConnClosed {
-        node_id: String,
+        node_id: Pubkey,
         conn_id: u64,
     },
 
     // The receive loop of a speaker connection ended (host only)
     SpeakerConnClosed {
-        node_id: String,
+        node_id: Pubkey,
         conn_id: u64,
     },
 
     // A speaker pipeline, or a listener pipeline connected to the host: the host closed
     // the audio connection with `CLOSE_ENDED`
     HostEnded {
-        stage_id: String,
+        stage_id: Id,
     },
 
     // The listener pipeline stopped using a relay and returned to the host
     UpstreamFailed {
-        stage_id: String,
-        node_id: String,
+        stage_id: Id,
+        node_id: Pubkey,
     },
 
     // Verified control message from the gossip receive task
@@ -66,24 +66,24 @@ pub(crate) enum StageCommand {
 
     // Moderation (host or co-host)
     PromoteSpeaker {
-        pubkey: String,
+        pubkey: Pubkey,
         reply: oneshot::Sender<Result<(), AppError>>,
     },
     DemoteSpeaker {
-        pubkey: String,
+        pubkey: Pubkey,
         reply: oneshot::Sender<Result<(), AppError>>,
     },
     MuteSpeaker {
-        pubkey: String,
+        pubkey: Pubkey,
         reply: oneshot::Sender<Result<(), AppError>>,
     },
     Kick {
-        pubkey: String,
+        pubkey: Pubkey,
         reply: oneshot::Sender<Result<(), AppError>>,
     },
     // Host only
     Ban {
-        pubkey: String,
+        pubkey: Pubkey,
         reply: oneshot::Sender<Result<(), AppError>>,
     },
     // Participant actions
@@ -188,27 +188,27 @@ impl StageActorHandle {
         self.request(|reply| StageCommand::EndStage { reply }).await
     }
 
-    pub async fn promote_speaker(&self, pubkey: String) -> Result<(), AppError> {
+    pub async fn promote_speaker(&self, pubkey: Pubkey) -> Result<(), AppError> {
         self.request(|reply| StageCommand::PromoteSpeaker { pubkey, reply })
             .await
     }
 
-    pub async fn demote_speaker(&self, pubkey: String) -> Result<(), AppError> {
+    pub async fn demote_speaker(&self, pubkey: Pubkey) -> Result<(), AppError> {
         self.request(|reply| StageCommand::DemoteSpeaker { pubkey, reply })
             .await
     }
 
-    pub async fn mute_speaker(&self, pubkey: String) -> Result<(), AppError> {
+    pub async fn mute_speaker(&self, pubkey: Pubkey) -> Result<(), AppError> {
         self.request(|reply| StageCommand::MuteSpeaker { pubkey, reply })
             .await
     }
 
-    pub async fn kick(&self, pubkey: String) -> Result<(), AppError> {
+    pub async fn kick(&self, pubkey: Pubkey) -> Result<(), AppError> {
         self.request(|reply| StageCommand::Kick { pubkey, reply })
             .await
     }
 
-    pub async fn ban(&self, pubkey: String) -> Result<(), AppError> {
+    pub async fn ban(&self, pubkey: Pubkey) -> Result<(), AppError> {
         self.request(|reply| StageCommand::Ban { pubkey, reply })
             .await
     }

@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use protocol::{Profile, Visibility};
+use protocol::{Profile, Pubkey, Visibility};
 use sqlx::Row;
 
 use super::Storage;
@@ -9,7 +9,7 @@ impl Storage {
     /// An existing row is replaced only if `(updated_at, signature)` of `profile` is greater
     /// than the stored pair, so two profiles with the same `updated_at` leave the same row
     /// whatever their arrival order. Returns `true` if a row was written.
-    pub async fn save_profile(&self, pubkey: &str, profile: &Profile) -> Result<bool, AppError> {
+    pub async fn save_profile(&self, pubkey: &Pubkey, profile: &Profile) -> Result<bool, AppError> {
         let result = sqlx::query(
             "INSERT INTO profiles (pubkey, display_name, bio, avatar_hash, avatar_ticket, visibility, signature, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -33,7 +33,7 @@ impl Storage {
 
     /// Record that a device of `pubkey` sent its profile with Public visibility at `now`,
     /// in a sync summary. Does nothing unless the stored profile of `pubkey` is Public.
-    pub async fn confirm_public_profile(&self, pubkey: &str, now: u64) -> Result<(), AppError> {
+    pub async fn confirm_public_profile(&self, pubkey: &Pubkey, now: u64) -> Result<(), AppError> {
         sqlx::query(
             "UPDATE profiles SET public_confirmed_at = ?2 WHERE pubkey = ?1 AND visibility = 'public'",
         )
@@ -45,7 +45,7 @@ impl Storage {
     }
 
     /// Last time recorded by `confirm_public_profile` for `pubkey`; 0 if none.
-    pub async fn get_public_confirmed_at(&self, pubkey: &str) -> Result<u64, AppError> {
+    pub async fn get_public_confirmed_at(&self, pubkey: &Pubkey) -> Result<u64, AppError> {
         let at: Option<i64> =
             sqlx::query_scalar("SELECT public_confirmed_at FROM profiles WHERE pubkey = ?1")
                 .bind(pubkey)
@@ -54,7 +54,7 @@ impl Storage {
         Ok(at.map_or(0, |at| u64::try_from(at).unwrap_or(0)))
     }
 
-    pub async fn get_profile(&self, pubkey: &str) -> Result<Option<Profile>, AppError> {
+    pub async fn get_profile(&self, pubkey: &Pubkey) -> Result<Option<Profile>, AppError> {
         let row = sqlx::query(
             "SELECT display_name, bio, avatar_hash, avatar_ticket, visibility, signature, updated_at FROM profiles WHERE pubkey=?1",
         )
@@ -81,7 +81,7 @@ impl Storage {
     }
 
     /// Number of follower rows `get_followers(me)` returns, without loading them.
-    pub async fn count_followers(&self, me: &str) -> Result<u64, AppError> {
+    pub async fn count_followers(&self, me: &Pubkey) -> Result<u64, AppError> {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM social_graph WHERE followee=?1 AND first_seen IS NOT NULL",
         )

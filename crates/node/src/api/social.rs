@@ -2,9 +2,7 @@ use crate::constants::MAX_NODE_IDS_TRIED;
 use crate::error::CmdResult;
 use crate::state::{AppState, SyncCommand};
 use crate::storage::RemoteListKind;
-use protocol::{
-    FollowResponse, SocialGraphEntry, Visibility, is_valid_pubkey, now_millis, short_id,
-};
+use protocol::{FollowResponse, Pubkey, SocialGraphEntry, Visibility, now_millis, short_id};
 use std::sync::Arc;
 
 /// 60-minute cache staleness threshold.
@@ -45,8 +43,8 @@ pub enum FollowOutcome {
 /// local node approves only if it already follows that user.
 pub async fn follow_user(
     state: &Arc<AppState>,
-    node_id: String,
-    expected_pubkey: Option<String>,
+    node_id: Pubkey,
+    expected_pubkey: Option<Pubkey>,
 ) -> CmdResult<FollowOutcome> {
     let (my_id, my_transport) = {
         let id = state.identity.read().await;
@@ -57,7 +55,7 @@ pub async fn follow_user(
     }
     log::info!("[follow] resolving identity for {}...", short_id(&node_id));
 
-    let target: iroh::EndpointId = node_id.parse()?;
+    let target = iroh::EndpointId::from(&node_id);
     let identity = crate::peer::query_identity(&state.endpoint(), target)
         .await
         .map_err(|e| format!("failed to query identity from {}: {e}", short_id(&node_id)))?;
@@ -164,7 +162,7 @@ pub async fn follow_user(
 ///
 /// Fails for the local user's own pubkey. Posts are deleted only if an active follow
 /// existed, so the function cannot be used to delete posts of an arbitrary author.
-pub async fn unfollow_user(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
+pub async fn unfollow_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {
     let my_id = state.identity.read().await.master_pubkey.clone();
     if pubkey == my_id {
         return Err("cannot unfollow yourself".into());
@@ -194,7 +192,7 @@ pub async fn get_followers(state: &Arc<AppState>) -> CmdResult<Vec<SocialGraphEn
     state.storage.get_followers(&my_id).await
 }
 
-pub async fn get_peer_node_ids(state: &Arc<AppState>, pubkey: String) -> CmdResult<Vec<String>> {
+pub async fn get_peer_node_ids(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<Vec<Pubkey>> {
     state.storage.get_peer_transport_node_ids(&pubkey).await
 }
 
@@ -210,13 +208,10 @@ fn cache_is_fresh(fetched_at: Option<u64>) -> bool {
 /// with `get_follows` and `get_followers`.
 async fn remote_list(
     state: &AppState,
-    pubkey: &str,
+    pubkey: &Pubkey,
     kind: RemoteListKind,
 ) -> CmdResult<(Vec<SocialGraphEntry>, bool, bool)> {
-    if !is_valid_pubkey(pubkey) {
-        return Err("invalid pubkey".into());
-    }
-    if pubkey == state.identity.read().await.master_pubkey {
+    if *pubkey == state.identity.read().await.master_pubkey {
         return Err("the local user's lists are not fetched from the network".into());
     }
 
@@ -234,9 +229,7 @@ async fn remote_list(
         .unwrap_or_default();
     let endpoint = state.endpoint();
     for node_id in node_ids.iter().take(MAX_NODE_IDS_TRIED) {
-        let Ok(target) = node_id.parse() else {
-            continue;
-        };
+        let target = iroh::EndpointId::from(node_id);
         match crate::peer::fetch_remote_list(&endpoint, target, kind, pubkey).await {
             Ok(list) => {
                 if let Err(e) = state
@@ -262,7 +255,7 @@ async fn remote_list(
 
 pub async fn get_remote_follows(
     state: &Arc<AppState>,
-    pubkey: String,
+    pubkey: Pubkey,
 ) -> CmdResult<RemoteFollowsResult> {
     let (follows, hidden, cached) = remote_list(state, &pubkey, RemoteListKind::Follows).await?;
     Ok(RemoteFollowsResult {
@@ -274,7 +267,7 @@ pub async fn get_remote_follows(
 
 pub async fn get_remote_followers(
     state: &Arc<AppState>,
-    pubkey: String,
+    pubkey: Pubkey,
 ) -> CmdResult<RemoteFollowersResult> {
     let (followers, hidden, cached) =
         remote_list(state, &pubkey, RemoteListKind::Followers).await?;

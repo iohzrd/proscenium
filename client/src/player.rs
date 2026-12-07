@@ -2,6 +2,7 @@
 //! (`gstreamer.rs`) and with Android's `MediaPlayer` on Android (`android.rs`), whose
 //! video frames are drawn as pictures (`frame.rs`).
 
+use protocol::{BlobHash, MediaAttachment};
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(any(target_os = "android", test))]
@@ -28,7 +29,6 @@ use gpui_kit::{
 use gpui_kit::{ObjectFit, RenderImage, StyledImage, img};
 use node::api;
 use node::error::AppError;
-use protocol::MediaAttachment;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "android")]
 use std::sync::Arc;
@@ -354,7 +354,7 @@ impl Player {
 impl Player {
     /// The element that draws the video's frames.
     #[cfg(not(target_os = "android"))]
-    fn frame(&self, clip: &Clip, hash: &str) -> Option<AnyElement> {
+    fn frame(&self, clip: &Clip, hash: &BlobHash) -> Option<AnyElement> {
         let video = clip.video()?.clone();
         Some(
             gpui_video_player::video(video)
@@ -366,7 +366,7 @@ impl Player {
 
     /// The latest frame of the video, once one was drawn.
     #[cfg(target_os = "android")]
-    fn frame(&self, _clip: &Clip, hash: &str) -> Option<AnyElement> {
+    fn frame(&self, _clip: &Clip, hash: &BlobHash) -> Option<AnyElement> {
         let picture = self.picture.clone()?;
         Some(
             img(picture)

@@ -3,7 +3,7 @@ use crate::constants::{
     RELAY_WAIT_ATTEMPTS, SYNC_CONCURRENCY,
 };
 use crate::state::{AppState, SyncCommand};
-use protocol::short_id;
+use protocol::{Pubkey, short_id};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -27,10 +27,10 @@ struct SyncScheduler {
     state: Arc<AppState>,
     running: JoinSet<()>,
     /// Pubkey of each running task.
-    task_pubkeys: HashMap<Id, String>,
+    task_pubkeys: HashMap<Id, Pubkey>,
     /// Pubkeys that are queued or running; a pubkey is not queued a second time.
-    active: HashSet<String>,
-    queue: VecDeque<(String, &'static str)>,
+    active: HashSet<Pubkey>,
+    queue: VecDeque<(Pubkey, &'static str)>,
 }
 
 impl SyncScheduler {
@@ -45,7 +45,7 @@ impl SyncScheduler {
     }
 
     /// Queue a sync of `pubkey` unless one is queued or running.
-    fn enqueue(&mut self, pubkey: String, label: &'static str) {
+    fn enqueue(&mut self, pubkey: Pubkey, label: &'static str) {
         if self.active.insert(pubkey.clone()) {
             self.queue.push_back((pubkey, label));
         }
@@ -109,7 +109,7 @@ async fn run(state: Arc<AppState>, mut sync_rx: mpsc::Receiver<SyncCommand>) {
     let mut drip_interval = tokio::time::interval(DRIP_IDLE_INTERVAL);
     drip_interval.tick().await; // consume the immediate first tick
 
-    let mut follows_iter: Vec<String> = Vec::new();
+    let mut follows_iter: Vec<Pubkey> = Vec::new();
     let mut follow_idx: usize = 0;
     let mut last_activity = std::time::Instant::now();
     let mut active_interval = false;
@@ -174,7 +174,7 @@ async fn wait_for_relay(state: &AppState) {
     );
 }
 
-async fn sync_one(state: Arc<AppState>, pubkey: &str, label: &str) {
+async fn sync_one(state: Arc<AppState>, pubkey: &Pubkey, label: &str) {
     let mirrors = state.gossip().feed_neighbors(pubkey);
     match crate::sync::sync_one_peer(
         &state.endpoint(),
@@ -201,7 +201,7 @@ async fn sync_one(state: Arc<AppState>, pubkey: &str, label: &str) {
     }
 }
 
-async fn get_follows(state: &AppState) -> Vec<String> {
+async fn get_follows(state: &AppState) -> Vec<Pubkey> {
     let my_id = state.identity.read().await.master_pubkey.clone();
     match state.storage.get_follows(&my_id).await {
         Ok(entries) => entries.into_iter().map(|e| e.pubkey).collect(),

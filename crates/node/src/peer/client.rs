@@ -6,8 +6,8 @@ use crate::state::SharedIdentity;
 use crate::storage::{RemoteListKind, Storage};
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use protocol::{
-    FollowRequest, FollowResponse, PEER_ALPN, PeerRequest, PeerResponse, SocialGraphEntry,
-    VerifiedIdentity, is_valid_pubkey, now_millis, sign_follow_request, verify_identity_response,
+    FollowRequest, FollowResponse, PEER_ALPN, PeerRequest, PeerResponse, Pubkey, SocialGraphEntry,
+    VerifiedIdentity, now_millis, sign_follow_request, verify_identity_response,
 };
 
 /// Largest identity or follow-request response a requester accepts.
@@ -21,7 +21,7 @@ async fn request_response(
     request: &PeerRequest,
     response_limit: usize,
 ) -> Result<Vec<u8>, AppError> {
-    let req_bytes = serde_json::to_vec(request)?;
+    let req_bytes = protocol::to_wire(request)?;
     tokio::time::timeout(PEER_REQUEST_TIMEOUT, async {
         let conn = endpoint
             .connect(EndpointAddr::from(target), PEER_ALPN)
@@ -51,7 +51,7 @@ pub async fn fetch_remote_list(
     endpoint: &Endpoint,
     target: EndpointId,
     kind: RemoteListKind,
-    expected_pubkey: &str,
+    expected_pubkey: &Pubkey,
 ) -> Result<RemoteList, AppError> {
     let request = match kind {
         RemoteListKind::Follows => PeerRequest::FollowsListRequest,
@@ -59,7 +59,7 @@ pub async fn fetch_remote_list(
     };
     let resp_bytes =
         request_response(endpoint, target, &request, PEER_MAX_LIST_RESPONSE_BYTES).await?;
-    let (pubkey, entries, hidden) = match (kind, serde_json::from_slice(&resp_bytes)?) {
+    let (pubkey, entries, hidden) = match (kind, protocol::from_wire(&resp_bytes)?) {
         (RemoteListKind::Follows, PeerResponse::FollowsList(list)) => {
             (list.pubkey, list.follows, list.hidden)
         }
@@ -79,7 +79,6 @@ pub async fn fetch_remote_list(
         ));
     }
     let mut entries = entries;
-    entries.retain(|entry| is_valid_pubkey(&entry.pubkey));
     entries.truncate(MAX_REMOTE_LIST_ENTRIES);
     Ok(RemoteList { entries, hidden })
 }
@@ -93,7 +92,7 @@ pub async fn send_follow_request(
     storage: &Storage,
     identity: &SharedIdentity,
     target: EndpointId,
-    target_master_pubkey: &str,
+    target_master_pubkey: &Pubkey,
 ) -> Result<FollowResponse, AppError> {
     let own_identity = crate::announcement::build_own_identity_response(storage, identity).await?;
     let (master_pubkey, master_key) = {
@@ -106,17 +105,17 @@ pub async fn send_follow_request(
 
     let request = PeerRequest::FollowRequest(Box::new(FollowRequest {
         requester: master_pubkey,
-        target: target_master_pubkey.to_string(),
+        target: target_master_pubkey.clone(),
         timestamp,
         signature,
         identity: own_identity,
     }));
     let resp_bytes =
         request_response(endpoint, target, &request, MAX_IDENTITY_RESPONSE_BYTES).await?;
-    let response: FollowResponse = serde_json::from_slice(&resp_bytes)?;
+    let response: FollowResponse = protocol::from_wire(&resp_bytes)?;
 
     if let FollowResponse::Approved(ref response) = response {
-        let verified = verify_identity_response((**response).clone(), &target.to_string())?;
+        let verified = verify_identity_response((**response).clone(), &Pubkey::from(target))?;
         if verified.master_pubkey != target_master_pubkey {
             return Err(AppError::Other(
                 "follow response identity does not match the requested user".into(),
@@ -143,9 +142,9 @@ pub async fn query_identity(
         MAX_IDENTITY_RESPONSE_BYTES,
     )
     .await?;
-    match serde_json::from_slice(&resp_bytes)? {
+    match protocol::from_wire(&resp_bytes)? {
         PeerResponse::Identity(identity) => {
-            Ok(verify_identity_response(identity, &target.to_string())?)
+            Ok(verify_identity_response(identity, &Pubkey::from(target))?)
         }
         other => Err(AppError::Other(format!(
             "unexpected response: expected Identity, got {:?}",

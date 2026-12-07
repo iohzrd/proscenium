@@ -10,10 +10,11 @@ use crate::state::{Identity, SharedIdentity, test_support::loopback_endpoint};
 use crate::storage::Storage;
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::{Endpoint, EndpointAddr, SecretKey, TransportAddr};
+use protocol::test_util::*;
 use protocol::{
-    FollowEntry, Interaction, InteractionKind, PEER_ALPN, PeerRequest, Post, PostTombstone,
-    Profile, SyncFrame, Visibility, now_millis, sign_delete_post, sign_interaction, sign_post,
-    sign_profile,
+    FollowEntry, Id, Interaction, InteractionKind, PEER_ALPN, PeerRequest, Post, PostTombstone,
+    Profile, Pubkey, Signature, SyncFrame, Visibility, now_millis, sign_delete_post,
+    sign_interaction, sign_post, sign_profile,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,19 +42,19 @@ fn loopback_addr(endpoint: &Endpoint) -> EndpointAddr {
 
 struct Author {
     key: SecretKey,
-    pubkey: String,
+    pubkey: Pubkey,
 }
 
 impl Author {
     fn new(seed: u8) -> Self {
         let key = SecretKey::from_bytes(&[seed; 32]);
-        let pubkey = key.public().to_string();
+        let pubkey = Pubkey::from(key.public());
         Self { key, pubkey }
     }
 
     fn post(&self, content: &str, timestamp: u64) -> Post {
         let mut post = Post {
-            id: String::new(),
+            id: Id::default(),
             author: self.pubkey.clone(),
             content: content.to_string(),
             timestamp,
@@ -62,7 +63,7 @@ impl Author {
             reply_to_author: None,
             quote_of: None,
             quote_of_author: None,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         sign_post(&mut post, &self.key);
         post
@@ -78,13 +79,13 @@ impl Author {
 
     fn like(&self, target: &Post, n: u32) -> Interaction {
         let mut like = Interaction {
-            id: format!("{n:032x}"),
+            id: Id::from(u128::from(n).to_be_bytes()),
             author: self.pubkey.clone(),
             kind: InteractionKind::Like,
             target_post_id: target.id.clone(),
             target_author: target.author.clone(),
             timestamp: 1_000 + u64::from(n),
-            signature: String::new(),
+            signature: Signature::default(),
         };
         sign_interaction(&mut like, &self.key);
         like
@@ -98,7 +99,7 @@ impl Author {
             avatar_ticket: None,
             visibility,
             updated_at,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         sign_profile(&mut profile, &self.pubkey, &self.key);
         profile
@@ -114,13 +115,13 @@ async fn serve_one(
 ) -> Result<(), String> {
     let incoming = endpoint.accept().await.ok_or("endpoint closed")?;
     let conn = incoming.await.map_err(|e| e.to_string())?;
-    let remote = conn.remote_id().to_string();
+    let remote = Pubkey::from(conn.remote_id());
     let (send, mut recv) = conn.accept_bi().await.map_err(|e| e.to_string())?;
     let bytes = recv
         .read_to_end(64 * 1024)
         .await
         .map_err(|e| e.to_string())?;
-    let PeerRequest::Sync(req) = serde_json::from_slice(&bytes).map_err(|e| e.to_string())? else {
+    let PeerRequest::Sync(req) = protocol::from_wire(&bytes).map_err(|e| e.to_string())? else {
         return Err("unexpected request".to_string());
     };
     // The mirror path does not query the stage actor.
@@ -133,7 +134,11 @@ async fn serve_one(
 
 /// A mirror storage: the local user `mirror_pubkey` is Public and follows `author`, whose
 /// stored profile has `visibility` and was confirmed by a device of the author now.
-async fn mirror_storage(mirror_pubkey: &str, author: &Author, visibility: Visibility) -> Storage {
+async fn mirror_storage(
+    mirror_pubkey: &Pubkey,
+    author: &Author,
+    visibility: Visibility,
+) -> Storage {
     let storage = Storage::open_in_memory().await.unwrap();
     storage
         .save_profile(
@@ -145,7 +150,7 @@ async fn mirror_storage(mirror_pubkey: &str, author: &Author, visibility: Visibi
                 avatar_ticket: None,
                 visibility: Visibility::Public,
                 updated_at: 1,
-                signature: String::new(),
+                signature: Signature::default(),
             },
         )
         .await
@@ -177,7 +182,7 @@ async fn mirror_storage(mirror_pubkey: &str, author: &Author, visibility: Visibi
 async fn sync_from_mirror(
     mirror: (&Arc<Storage>, &SharedIdentity, u8),
     requester: (&Storage, &SharedIdentity, u8),
-    author: &str,
+    author: &Pubkey,
 ) -> (Result<SyncOneResult, AppError>, Result<(), String>) {
     let ep_mirror = loopback_endpoint(SecretKey::from_bytes(&[mirror.2; 32]), PEER_ALPN).await;
     let ep_requester =
@@ -281,7 +286,7 @@ async fn mirror_serves_a_followed_public_author() {
         .unwrap();
     assert_eq!(profile.visibility, Visibility::Public);
     // No interaction was sent, and the like the mirror lacks was kept.
-    let likes: Vec<String> = requester
+    let likes: Vec<Id> = requester
         .get_interactions_paged(&author.pubkey, 10, 0)
         .await
         .unwrap()
@@ -290,7 +295,7 @@ async fn mirror_serves_a_followed_public_author() {
         .collect();
     assert_eq!(likes, vec![own_like.id]);
     // The mirror's NodeId is not mapped to the author.
-    let mirror_node = SecretKey::from_bytes(&[22u8; 32]).public().to_string();
+    let mirror_node = Pubkey::from(SecretKey::from_bytes(&[22u8; 32]).public());
     assert_eq!(
         requester
             .try_get_master_pubkey_for_transport(&mirror_node)
@@ -299,7 +304,7 @@ async fn mirror_serves_a_followed_public_author() {
         None
     );
     // The requester sent no device list: the mirror maps no NodeId to it.
-    let requester_node = SecretKey::from_bytes(&[23u8; 32]).public().to_string();
+    let requester_node = Pubkey::from(SecretKey::from_bytes(&[23u8; 32]).public());
     assert_eq!(
         mirror
             .try_get_master_pubkey_for_transport(&requester_node)
@@ -314,6 +319,7 @@ async fn interactions_from_a_mirror_are_discarded() {
     let author = Author::new(1);
     let storage = Storage::open_in_memory().await.unwrap();
     let host = crate::host::test_support::test_host();
+    let me = pk("me");
     let like = author.like(&Author::new(4).post("other", 500), 1);
     let frame = || SyncFrame::Interactions(vec![like.clone()]);
 
@@ -321,7 +327,7 @@ async fn interactions_from_a_mirror_are_discarded() {
         &storage,
         &author.pubkey,
         "test",
-        "me",
+        &me,
         &host,
         false,
         false,
@@ -339,7 +345,7 @@ async fn interactions_from_a_mirror_are_discarded() {
         &storage,
         &author.pubkey,
         "test",
-        "me",
+        &me,
         &host,
         false,
         true,

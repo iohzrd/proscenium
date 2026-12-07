@@ -1,7 +1,7 @@
 use crate::error::AppError;
 use protocol::{
     DeviceEntry, LinkBundleData, LinkedDevicesAnnouncement, MAX_DEVICE_NAME_LEN,
-    MAX_REMOVED_DEVICES, MAX_TIMESTAMP_DRIFT_MS, now_millis, short_id, truncate_chars,
+    MAX_REMOVED_DEVICES, MAX_TIMESTAMP_DRIFT_MS, Pubkey, now_millis, short_id, truncate_chars,
     validate_profile_fields, verify_linked_devices_announcement,
 };
 use sqlx::{Row, Sqlite, Transaction};
@@ -55,7 +55,7 @@ fn bounded_device_name(name: &str) -> &str {
 impl Storage {
     pub async fn upsert_linked_device(
         &self,
-        node_id: &str,
+        node_id: &Pubkey,
         device_name: &str,
         is_self: bool,
         added_at: u64,
@@ -136,7 +136,7 @@ impl Storage {
     /// false, and changes nothing, unless `node_id` is stored as another device.
     pub async fn remove_linked_device(
         &self,
-        node_id: &str,
+        node_id: &Pubkey,
         removed_at: u64,
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin().await?;
@@ -170,8 +170,8 @@ impl Storage {
     /// stored and `local_removed` is set.
     pub async fn merge_removed_devices(
         &self,
-        removed: &[String],
-        own_node_id: &str,
+        removed: &[Pubkey],
+        own_node_id: &Pubkey,
     ) -> Result<RemovedMerge, AppError> {
         if removed.iter().any(|node_id| node_id == own_node_id) {
             return Ok(RemovedMerge {
@@ -212,7 +212,7 @@ impl Storage {
 
     /// The newest `MAX_REMOVED_DEVICES` recorded removed NodeIds, newest first: the
     /// removed NodeIds of the local device list.
-    pub async fn get_removed_device_ids(&self) -> Result<Vec<String>, AppError> {
+    pub async fn get_removed_device_ids(&self) -> Result<Vec<Pubkey>, AppError> {
         let ids = sqlx::query_scalar(
             "SELECT node_id FROM removed_devices ORDER BY removed_at DESC, node_id LIMIT ?1",
         )
@@ -223,7 +223,7 @@ impl Storage {
     }
 
     /// True if `node_id` is recorded in `removed_devices`.
-    pub async fn is_removed_device(&self, node_id: &str) -> Result<bool, AppError> {
+    pub async fn is_removed_device(&self, node_id: &Pubkey) -> Result<bool, AppError> {
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM removed_devices WHERE node_id = ?1)")
                 .bind(node_id)
@@ -262,7 +262,7 @@ impl Storage {
     }
 
     /// Record that this device sent a link bundle to the new device `node_id` at `now`.
-    pub async fn record_pending_link(&self, node_id: &str, now: u64) -> Result<(), AppError> {
+    pub async fn record_pending_link(&self, node_id: &Pubkey, now: u64) -> Result<(), AppError> {
         sqlx::query(
             "INSERT INTO pending_link_devices (node_id, linked_at) VALUES (?1, ?2)
              ON CONFLICT(node_id) DO UPDATE SET linked_at = excluded.linked_at",
@@ -277,7 +277,7 @@ impl Storage {
     /// Delete the record of `record_pending_link` for `node_id` and return true if it
     /// existed and is at most `PENDING_LINK_TTL_MS` old at `now`. Older records are
     /// deleted too.
-    pub async fn take_pending_link(&self, node_id: &str, now: u64) -> Result<bool, AppError> {
+    pub async fn take_pending_link(&self, node_id: &Pubkey, now: u64) -> Result<bool, AppError> {
         let cutoff = i64::try_from(now.saturating_sub(PENDING_LINK_TTL_MS)).unwrap_or(0);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query("DELETE FROM pending_link_devices WHERE linked_at < ?1")
@@ -295,7 +295,10 @@ impl Storage {
     }
 
     /// The row of `node_id` if it is stored as another device of the local user.
-    pub async fn get_other_device(&self, node_id: &str) -> Result<Option<DeviceEntry>, AppError> {
+    pub async fn get_other_device(
+        &self,
+        node_id: &Pubkey,
+    ) -> Result<Option<DeviceEntry>, AppError> {
         let row = sqlx::query(
             "SELECT node_id, device_name, added_at FROM linked_devices
              WHERE node_id = ?1 AND is_self = 0",
@@ -311,7 +314,7 @@ impl Storage {
     }
 
     /// True if `node_id` is stored as another device of the local user.
-    pub async fn is_other_device(&self, node_id: &str) -> Result<bool, AppError> {
+    pub async fn is_other_device(&self, node_id: &Pubkey) -> Result<bool, AppError> {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM linked_devices WHERE node_id = ?1 AND is_self = 0)",
         )
@@ -321,7 +324,7 @@ impl Storage {
         Ok(exists)
     }
 
-    pub async fn get_other_device_node_ids(&self) -> Result<Vec<String>, AppError> {
+    pub async fn get_other_device_node_ids(&self) -> Result<Vec<Pubkey>, AppError> {
         let rows = sqlx::query(
             "SELECT node_id FROM linked_devices WHERE is_self = 0 ORDER BY added_at ASC",
         )
@@ -346,7 +349,7 @@ impl Storage {
     /// A stored announcement that does not parse is left out.
     pub async fn get_followed_peer_announcements(
         &self,
-        me: &str,
+        me: &Pubkey,
     ) -> Result<Vec<LinkedDevicesAnnouncement>, AppError> {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT a.announcement_json FROM peer_device_announcements a
@@ -373,7 +376,7 @@ impl Storage {
     /// belongs to an actively followed user.
     pub async fn import_link_bundle(
         &self,
-        master_pubkey: &str,
+        master_pubkey: &Pubkey,
         own_device: &DeviceEntry,
         bundle: &LinkBundleData,
     ) -> Result<(), AppError> {
@@ -408,14 +411,14 @@ impl Storage {
         self.merge_follow_requests(master_pubkey, &bundle.follow_requests)
             .await?;
 
-        let followed: HashSet<&str> = bundle
+        let followed: HashSet<&Pubkey> = bundle
             .follows
             .iter()
             .filter(|f| f.state == "active")
-            .map(|f| f.pubkey.as_str())
+            .map(|f| &f.pubkey)
             .collect();
         for announcement in &bundle.peer_announcements {
-            if !followed.contains(announcement.master_pubkey.as_str()) {
+            if !followed.contains(&announcement.master_pubkey) {
                 continue;
             }
             if let Err(reason) = verify_linked_devices_announcement(announcement) {

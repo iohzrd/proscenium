@@ -5,7 +5,7 @@ use crate::audio::{
 };
 use crate::types::CallState;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use protocol::short_id;
+use protocol::{Id, short_id};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -29,7 +29,7 @@ impl super::CallHandler {
         conn: Connection,
         send: SendStream,
         recv: RecvStream,
-        call_id: &str,
+        call_id: &Id,
     ) {
         let session = {
             let lock = self.active_call.lock().await;

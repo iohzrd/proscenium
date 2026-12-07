@@ -3,7 +3,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use protocol::{PostsResponse, is_valid_pubkey};
+use protocol::{PostsResponse, Pubkey};
 use serde::Deserialize;
 
 /// Maximum number of pubkeys in the `authors` query parameter.
@@ -16,17 +16,17 @@ struct FeedParams {
     authors: Option<String>,
 }
 
-/// Split a comma-separated `authors` parameter. `None` if an entry is not a canonical
-/// pubkey or there are more than `MAX_FEED_AUTHORS` entries.
-fn parse_authors(authors: &str) -> Option<Vec<String>> {
-    let authors: Vec<String> = authors
+/// Split a comma-separated `authors` parameter. `None` if an entry is not a public key
+/// or there are more than `MAX_FEED_AUTHORS` entries.
+fn parse_authors(authors: &str) -> Option<Vec<Pubkey>> {
+    let authors = authors
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    (authors.len() <= MAX_FEED_AUTHORS && authors.iter().all(|a| is_valid_pubkey(a)))
-        .then_some(authors)
+        .map(str::parse)
+        .collect::<Result<Vec<Pubkey>, _>>()
+        .ok()?;
+    (authors.len() <= MAX_FEED_AUTHORS).then_some(authors)
 }
 
 async fn get_feed(
@@ -58,14 +58,14 @@ mod tests {
 
     #[test]
     fn authors_parameter_is_validated_and_bounded() {
-        let key = iroh::SecretKey::from_bytes(&[3u8; 32]).public().to_string();
+        let key = Pubkey::from(iroh::SecretKey::from_bytes(&[3u8; 32]).public());
         assert_eq!(
             parse_authors(&format!("{key}, {key},")),
             Some(vec![key.clone(), key.clone()])
         );
         assert_eq!(parse_authors(""), Some(vec![]));
         assert_eq!(parse_authors("not-a-key"), None);
-        let many = vec![key; MAX_FEED_AUTHORS + 1].join(",");
+        let many = vec![key.to_string(); MAX_FEED_AUTHORS + 1].join(",");
         assert_eq!(parse_authors(&many), None);
     }
 }

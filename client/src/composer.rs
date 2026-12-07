@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use node::api;
 use protocol::validation::MAX_POST_CONTENT_LEN;
-use protocol::{Post, short_id};
+use protocol::{Id, Post, Pubkey, short_id};
 use std::ops::Range;
 
 /// Most users shown in the mention list.
@@ -33,20 +33,20 @@ pub enum ComposerEvent {
 #[derive(Clone, PartialEq, Eq)]
 pub enum ComposeTarget {
     Reply {
-        id: String,
-        author: String,
+        id: Id,
+        author: Pubkey,
     },
     /// A quote with no text and no attachments is a repost.
     Quote {
-        id: String,
-        author: String,
+        id: Id,
+        author: Pubkey,
     },
 }
 
 /// The `@` query at the cursor and the users that match it.
 struct MentionPopup {
     range: Range<usize>,
-    candidates: Vec<String>,
+    candidates: Vec<Pubkey>,
     selected: usize,
 }
 
@@ -150,11 +150,11 @@ impl Composer {
         self.popup = mention_query(&text, cursor).and_then(|(range, query)| {
             let query = query.to_lowercase();
             let cache = self.cache.read(cx);
-            let candidates: Vec<String> = cache
+            let candidates: Vec<Pubkey> = cache
                 .mention_users()
                 .iter()
                 .filter(|pubkey| {
-                    pubkey.starts_with(&query)
+                    pubkey.to_string().starts_with(&query)
                         || cache.display_name(pubkey).to_lowercase().contains(&query)
                 })
                 .take(MAX_CANDIDATES)
@@ -464,9 +464,10 @@ mod tests {
         WindowBounds, WindowOptions, px, size,
     };
     use protocol::Profile;
+    use protocol::test_util::*;
 
-    fn pubkey(digit: char) -> String {
-        digit.to_string().repeat(64)
+    fn pubkey(name: char) -> Pubkey {
+        pk(&name.to_string())
     }
 
     fn profile(name: &str) -> Profile {
@@ -477,7 +478,7 @@ mod tests {
             avatar_ticket: None,
             visibility: Default::default(),
             updated_at: 0,
-            signature: String::new(),
+            signature: Signature::default(),
         }
     }
 
@@ -485,7 +486,7 @@ mod tests {
     /// the window, the composer and the id of its text area.
     fn mount(
         cx: &mut TestAppContext,
-        users: &[(String, &str)],
+        users: &[(Pubkey, &str)],
     ) -> (AnyWindowHandle, Entity<Composer>, ElementId) {
         cx.update(gpui_kit::init);
         let (window, composer) = cx.update(|cx| {

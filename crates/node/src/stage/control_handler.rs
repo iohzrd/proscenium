@@ -2,7 +2,7 @@ use super::control::VerifiedControl;
 use super::state::{ActiveStage, Moderation, Participant};
 use super::{CLOSE_BANNED, Outcome};
 use crate::types::StageEvent;
-use protocol::{MAX_STAGE_PARTICIPANTS, StageControl, StageRole, now_millis, short_id};
+use protocol::{MAX_STAGE_PARTICIPANTS, Pubkey, StageControl, StageRole, now_millis, short_id};
 
 impl ActiveStage {
     /// Process a control message whose signature, payload limits and timestamp window
@@ -159,7 +159,7 @@ impl ActiveStage {
 
     /// Record a verified `Presence` of `actor`. Adds the participant if it is new and the
     /// participant limit is not reached.
-    async fn handle_presence(&mut self, actor: String) {
+    async fn handle_presence(&mut self, actor: Pubkey) {
         let now = now_millis();
         if let Some(p) = self.participants.get_mut(&actor) {
             p.last_seen_ms = now;
@@ -189,9 +189,9 @@ impl ActiveStage {
     /// On the host a change is followed by a `RoomState` broadcast.
     async fn handle_moderation(
         &mut self,
-        actor: &str,
+        actor: &Pubkey,
         action: Moderation,
-        target: &str,
+        target: &Pubkey,
     ) -> Outcome {
         if !self.roles.may_moderate(actor, target, action) {
             log::debug!(
@@ -233,7 +233,7 @@ impl ActiveStage {
 
         // Every banned identity, including one with a connection to this node that is not
         // in the participant table.
-        let banned: Vec<String> = self.roles.banned.iter().cloned().collect();
+        let banned: Vec<Pubkey> = self.roles.banned.iter().cloned().collect();
         for pubkey in banned {
             self.close_connections_of(&pubkey, CLOSE_BANNED, b"banned");
             self.participants.remove(&pubkey);
@@ -254,12 +254,12 @@ impl ActiveStage {
     /// Switch the listener pipeline to the source the host assigned.
     /// Ignored unless this node is a listener named in the assignment, and for a relay
     /// that is this node itself or that failed before.
-    fn handle_relay_assignment(&mut self, source_node_id: String, listener_pubkeys: &[String]) {
+    fn handle_relay_assignment(&mut self, source_node_id: Pubkey, listener_pubkeys: &[Pubkey]) {
         if self.my_role != StageRole::Listener
             || !listener_pubkeys.contains(&self.my_pubkey)
             || source_node_id == self.my_node_id
             || self.failed_upstreams.contains(&source_node_id)
-            || self.listener_upstream_id.as_deref() == Some(source_node_id.as_str())
+            || self.listener_upstream_id.as_ref() == Some(&source_node_id)
         {
             return;
         }

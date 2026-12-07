@@ -9,9 +9,8 @@ use gpui_kit::{AppContext, Context, Entity, ImageSource, SharedString, Size, Tas
 use gpui_kit::{Subscription, Window};
 use node::api;
 use node::types::PostCounts;
+use protocol::{Id, MediaAttachment, Post, Profile, Pubkey, short_id};
 #[cfg(not(target_os = "ios"))]
-use protocol::MediaAttachment;
-use protocol::{Post, Profile, short_id};
 use std::collections::{HashMap, HashSet};
 #[cfg(not(target_os = "ios"))]
 use std::path::PathBuf;
@@ -52,21 +51,21 @@ pub enum PostAction {
 /// Profiles, pictures and post engagement shared by every view. Views observe the
 /// cache and redraw when a load finishes.
 pub struct Cache {
-    profiles: HashMap<String, Profile>,
-    requested_profiles: HashSet<String>,
+    profiles: HashMap<Pubkey, Profile>,
+    requested_profiles: HashSet<Pubkey>,
     /// Keyed by blob ticket.
     media: HashMap<String, Media>,
     pictures: Entity<Pictures>,
     /// Keyed by post id.
-    engagement: HashMap<String, Engagement>,
+    engagement: HashMap<Id, Engagement>,
     /// Posts with an action of the user in progress.
-    acting: HashSet<String>,
+    acting: HashSet<Id>,
     /// A scheduled reload of all post counts.
     engagement_reload: Option<Task<()>>,
     /// Pubkeys offered for mentions in every composer: follows and followers.
-    mention_users: Vec<String>,
+    mention_users: Vec<Pubkey>,
     /// Quoted, reposted and replied-to posts by id.
-    posts: HashMap<String, Stored>,
+    posts: HashMap<Id, Stored>,
     /// Video and audio players by blob ticket.
     #[cfg(not(target_os = "ios"))]
     players: HashMap<String, (Entity<Player>, Subscription)>,
@@ -108,7 +107,7 @@ impl Cache {
 
     /// The display name of `pubkey`, or its short id while the profile is unknown or has
     /// no name.
-    pub fn display_name(&self, pubkey: &str) -> SharedString {
+    pub fn display_name(&self, pubkey: &Pubkey) -> SharedString {
         match self.profiles.get(pubkey) {
             Some(profile) if !profile.display_name.trim().is_empty() => {
                 profile.display_name.clone().into()
@@ -117,11 +116,11 @@ impl Cache {
         }
     }
 
-    pub fn profile(&self, pubkey: &str) -> Option<&Profile> {
+    pub fn profile(&self, pubkey: &Pubkey) -> Option<&Profile> {
         self.profiles.get(pubkey)
     }
 
-    pub fn avatar(&self, pubkey: &str) -> Option<ImageSource> {
+    pub fn avatar(&self, pubkey: &Pubkey) -> Option<ImageSource> {
         let ticket = self.profiles.get(pubkey)?.avatar_ticket.as_ref()?;
         self.picture(ticket, Fit::Avatar)
     }
@@ -243,7 +242,7 @@ impl Cache {
     }
 
     /// A quoted, reposted or replied-to post, once loaded from storage.
-    pub fn post(&self, id: &str) -> Option<&Post> {
+    pub fn post(&self, id: &Id) -> Option<&Post> {
         match self.posts.get(id)? {
             Stored::Found(post) => Some(post),
             Stored::Loading | Stored::Missing => None,
@@ -251,13 +250,13 @@ impl Cache {
     }
 
     /// Whether the post `id` was looked up and is not stored.
-    pub fn is_missing(&self, id: &str) -> bool {
+    pub fn is_missing(&self, id: &Id) -> bool {
         matches!(self.posts.get(id), Some(Stored::Missing))
     }
 
     /// Look up again the posts that were not stored, as they may have arrived since.
     pub fn reload_missing(&mut self, cx: &mut Context<Self>) {
-        let missing: Vec<String> = self
+        let missing: Vec<Id> = self
             .posts
             .iter()
             .filter(|(_, stored)| matches!(stored, Stored::Missing))
@@ -271,8 +270,8 @@ impl Cache {
 
     /// Load the stored posts `ids` that were not requested before, with their authors'
     /// profiles, their automatically fetched images and their counts.
-    pub fn load_posts(&mut self, ids: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
-        let missing: Vec<String> = ids
+    pub fn load_posts(&mut self, ids: impl IntoIterator<Item = Id>, cx: &mut Context<Self>) {
+        let missing: Vec<Id> = ids
             .into_iter()
             .filter(|id| !self.posts.contains_key(id))
             .collect();
@@ -322,31 +321,27 @@ impl Cache {
         .detach();
     }
 
-    pub fn mention_users(&self) -> &[String] {
+    pub fn mention_users(&self) -> &[Pubkey] {
         &self.mention_users
     }
 
     /// Set the users offered for mentions, in the order they are listed.
-    pub fn set_mention_users(&mut self, users: Vec<String>, cx: &mut Context<Self>) {
+    pub fn set_mention_users(&mut self, users: Vec<Pubkey>, cx: &mut Context<Self>) {
         self.mention_users = users;
         cx.notify();
     }
 
-    pub fn engagement(&self, post_id: &str) -> Option<&Engagement> {
+    pub fn engagement(&self, post_id: &Id) -> Option<&Engagement> {
         self.engagement.get(post_id)
     }
 
-    pub fn is_acting(&self, post_id: &str) -> bool {
+    pub fn is_acting(&self, post_id: &Id) -> bool {
         self.acting.contains(post_id)
     }
 
     /// Load the counts and the bookmark state of the posts `ids` from storage.
-    pub fn load_engagement(
-        &mut self,
-        ids: impl IntoIterator<Item = String>,
-        cx: &mut Context<Self>,
-    ) {
-        let ids: Vec<String> = ids.into_iter().collect();
+    pub fn load_engagement(&mut self, ids: impl IntoIterator<Item = Id>, cx: &mut Context<Self>) {
+        let ids: Vec<Id> = ids.into_iter().collect();
         if ids.is_empty() {
             return;
         }
@@ -382,7 +377,7 @@ impl Cache {
     }
 
     /// Show `error` under the post `post_id`.
-    pub fn set_error(&mut self, post_id: &str, error: SharedString, cx: &mut Context<Self>) {
+    pub fn set_error(&mut self, post_id: &Id, error: SharedString, cx: &mut Context<Self>) {
         if let Some(engagement) = self.engagement.get_mut(post_id) {
             engagement.error = Some(error);
             cx.notify();
@@ -401,7 +396,7 @@ impl Cache {
             timer.await;
             let _ = this.update(cx, |this, cx| {
                 this.engagement_reload = None;
-                let ids: Vec<String> = this.engagement.keys().cloned().collect();
+                let ids: Vec<Id> = this.engagement.keys().cloned().collect();
                 this.load_engagement(ids, cx);
             });
         }));
@@ -409,15 +404,21 @@ impl Cache {
 
     /// Like or unlike, repost or undo the repost of, or bookmark or unbookmark the post
     /// `post_id` by `author`, depending on its current state, then load its counts again.
-    pub fn act(&mut self, post_id: &str, author: &str, action: PostAction, cx: &mut Context<Self>) {
+    pub fn act(
+        &mut self,
+        post_id: &Id,
+        author: &Pubkey,
+        action: PostAction,
+        cx: &mut Context<Self>,
+    ) {
         let Some(engagement) = self.engagement.get_mut(post_id) else {
             return;
         };
-        if !self.acting.insert(post_id.to_string()) {
+        if !self.acting.insert(post_id.clone()) {
             return;
         }
         engagement.error = None;
-        let (id, author) = (post_id.to_string(), author.to_string());
+        let (id, author) = (post_id.clone(), author.clone());
         let undo = match action {
             PostAction::Like => engagement.counts.liked_by_me,
             PostAction::Repost => engagement.counts.reposted_by_me,
@@ -432,7 +433,7 @@ impl Cache {
                 (PostAction::Bookmark, _) => api::toggle_bookmark(&state, id).await.map(drop),
             }
         });
-        let id = post_id.to_string();
+        let id = post_id.clone();
         cx.spawn(async move |this, cx| {
             let result = run.await;
             let _ = this.update(cx, |this, cx| {
@@ -471,10 +472,10 @@ impl Cache {
     /// avatars.
     pub fn load_profiles(
         &mut self,
-        pubkeys: impl IntoIterator<Item = String>,
+        pubkeys: impl IntoIterator<Item = Pubkey>,
         cx: &mut Context<Self>,
     ) {
-        let missing: Vec<String> = pubkeys
+        let missing: Vec<Pubkey> = pubkeys
             .into_iter()
             .filter(|pubkey| self.requested_profiles.insert(pubkey.clone()))
             .collect();
@@ -482,7 +483,7 @@ impl Cache {
             return;
         }
         let node = Node::global(cx);
-        let own = node.pubkey().to_string();
+        let own = node.pubkey().clone();
         let lookup = node.call(move |state| async move {
             let mut found = Vec::new();
             for pubkey in missing {
@@ -511,7 +512,7 @@ impl Cache {
     }
 
     /// Store the profile of `pubkey` and start loading its avatar.
-    pub fn insert_profile(&mut self, pubkey: String, profile: Profile, cx: &mut Context<Self>) {
+    pub fn insert_profile(&mut self, pubkey: Pubkey, profile: Profile, cx: &mut Context<Self>) {
         if let Some(ticket) = &profile.avatar_ticket {
             self.load_image(ticket.clone(), None, cx);
         }
@@ -521,7 +522,7 @@ impl Cache {
     }
 
     /// Load the profile of `pubkey` again, after it changed.
-    pub fn reload_profile(&mut self, pubkey: String, cx: &mut Context<Self>) {
+    pub fn reload_profile(&mut self, pubkey: Pubkey, cx: &mut Context<Self>) {
         self.requested_profiles.remove(&pubkey);
         self.load_profiles([pubkey], cx);
     }
@@ -615,6 +616,7 @@ mod tests {
     use super::*;
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::{AppContext, TestAppContext};
+    use protocol::test_util::*;
 
     #[gpui_kit::test]
     fn a_post_not_stored_is_missing_until_it_arrives(cx: &mut TestAppContext) {
@@ -630,12 +632,12 @@ mod tests {
         let cache = cx.new(Cache::new);
         let (own, theirs) = (own.id, theirs.id);
         cache.update(cx, |cache, cx| {
-            cache.load_posts([own.clone(), theirs.clone(), "unknown".into()], cx)
+            cache.load_posts([own.clone(), theirs.clone(), id("unknown")], cx)
         });
         wait_until(cx, |cx| cache.read_with(cx, |c, _| c.is_missing(&theirs)));
         cache.read_with(cx, |cache, _| {
             assert_eq!(cache.post(&own).map(|p| p.content.as_str()), Some("Mine"));
-            assert!(cache.is_missing("unknown"));
+            assert!(cache.is_missing(&id("unknown")));
         });
 
         node.befriend(&peer);
@@ -645,6 +647,6 @@ mod tests {
         wait_until(cx, |cx| {
             cache.read_with(cx, |c, _| c.post(&theirs).is_some())
         });
-        assert!(cache.read_with(cx, |c, _| c.is_missing("unknown")));
+        assert!(cache.read_with(cx, |c, _| c.is_missing(&id("unknown"))));
     }
 }

@@ -2,6 +2,7 @@
 //! the client reads. Posts and interactions travel as the signed records their authors
 //! made, so a client verifies them as it verifies records from a peer.
 
+use crate::ids::{BlobHash, Pubkey};
 use crate::types::{Interaction, Post};
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +14,7 @@ pub struct ServerInfo {
     /// The date (UTC) and short hash of the commit the server was built from, or `dev`.
     pub version: String,
     /// The server's iroh NodeId.
-    pub node_id: String,
+    pub node_id: Pubkey,
     pub registered_users: i64,
     pub total_posts: i64,
     pub uptime_seconds: u64,
@@ -69,16 +70,16 @@ pub struct TrendingResponse {
 /// `/api/v1/users/{pubkey}` list them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerUser {
-    pub pubkey: String,
+    pub pubkey: Pubkey,
     pub display_name: Option<String>,
     pub bio: Option<String>,
-    pub avatar_hash: Option<String>,
+    pub avatar_hash: Option<BlobHash>,
     pub visibility: String,
     pub registered_at: i64,
     pub post_count: i64,
     pub latest_post_at: Option<i64>,
     /// Transport NodeId of one of the user's devices, if the server holds one.
-    pub transport_node_id: Option<String>,
+    pub transport_node_id: Option<Pubkey>,
 }
 
 /// `GET /api/v1/users`.
@@ -102,6 +103,6 @@ pub struct UserSearchResponse {
 /// `GET /api/v1/users/{pubkey}/devices`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevicesResponse {
-    pub master_pubkey: String,
-    pub transport_node_ids: Vec<String>,
+    pub master_pubkey: Pubkey,
+    pub transport_node_ids: Vec<Pubkey>,
 }

@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use node::api;
 use node::host::LinkProgress;
-use protocol::{DeviceEntry, LinkQrPayload, is_valid_pubkey, now_millis, short_id};
+use protocol::{DeviceEntry, LinkQrPayload, Pubkey, now_millis, short_id};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,8 +54,7 @@ fn is_relay_url(url: &str) -> bool {
 pub fn parse_link_code(text: &str, now: u64) -> Result<LinkQrPayload, &'static str> {
     const NOT_A_CODE: &str = "Not a device link code.";
     let payload: LinkQrPayload = serde_json::from_str(text).map_err(|_| NOT_A_CODE)?;
-    if !is_valid_pubkey(&payload.node_id)
-        || !is_secret(&payload.secret)
+    if !is_secret(&payload.secret)
         || !payload.relay_url.as_deref().is_none_or(is_relay_url)
         || payload.expires_at > MAX_EXPIRY
     {
@@ -69,10 +68,10 @@ pub fn parse_link_code(text: &str, now: u64) -> Result<LinkQrPayload, &'static s
 
 pub struct DevicesView {
     devices: Vec<DeviceEntry>,
-    own_node_id: String,
+    own_node_id: Option<Pubkey>,
     loaded: bool,
     /// The device being removed.
-    removing: Option<String>,
+    removing: Option<Pubkey>,
     error: Option<SharedString>,
     status: Option<SharedString>,
     /// A link code is being asked for.
@@ -91,7 +90,7 @@ impl DevicesView {
     pub fn new() -> Self {
         Self {
             devices: Vec::new(),
-            own_node_id: String::new(),
+            own_node_id: None,
             loaded: false,
             removing: None,
             error: None,
@@ -117,7 +116,7 @@ impl DevicesView {
                 match result {
                     Ok((devices, own_node_id)) => {
                         this.devices = devices;
-                        this.own_node_id = own_node_id;
+                        this.own_node_id = Some(own_node_id);
                     }
                     Err(e) => this.error = Some(format!("Failed to load devices: {e}").into()),
                 }
@@ -403,10 +402,10 @@ impl DevicesView {
             theme.mono_font_family.clone(),
             theme.primary,
         );
-        let own = device.node_id == self.own_node_id;
-        let short: String = device.node_id.chars().take(12).collect();
-        let removable = !self.own_node_id.is_empty() && !own;
-        let removing = self.removing.as_deref() == Some(device.node_id.as_str());
+        let own = self.own_node_id.as_ref() == Some(&device.node_id);
+        let short: String = device.node_id.to_string().chars().take(12).collect();
+        let removable = self.own_node_id.is_some() && !own;
+        let removing = self.removing.as_ref() == Some(&device.node_id);
         let entry = device.clone();
         h_flex()
             .id(SharedString::from(format!("device-{}", device.node_id)))
@@ -1007,6 +1006,7 @@ mod tests {
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
+    use protocol::test_util::*;
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1025,11 +1025,11 @@ mod tests {
         let payload = ok(code_text(&node_id, &secret, "null", "2000")).expect("a code");
         assert_eq!(
             (
-                payload.node_id.as_str(),
+                payload.node_id.to_string(),
                 payload.relay_url,
                 payload.expires_at
             ),
-            (node_id.as_str(), None, 2000)
+            (node_id.clone(), None, 2000)
         );
         let relay = r#""https://relay.example/""#;
         assert!(ok(code_text(&node_id, &format!("{secret}="), relay, "2000")).is_ok());
@@ -1294,7 +1294,7 @@ mod tests {
     fn a_narrow_device_row_keeps_its_age_beside_the_remove_button(cx: &mut TestAppContext) {
         use gpui_kit::{AppContext, Bounds, Point, WindowBounds, WindowOptions, px, size};
         cx.update(gpui_kit::init);
-        let (own, other) = ("a".repeat(64), "b".repeat(64));
+        let (own, other) = (pk("a"), pk("b"));
         let window = cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -1314,7 +1314,7 @@ mod tests {
                 cx.new(|_| {
                     let mut view = DevicesView::new();
                     view.devices = devices;
-                    view.own_node_id = own.clone();
+                    view.own_node_id = Some(own.clone());
                     view.loaded = true;
                     view
                 })

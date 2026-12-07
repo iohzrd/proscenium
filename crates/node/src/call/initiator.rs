@@ -2,7 +2,7 @@ use crate::error::AppError;
 use crate::types::CallState;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{EndpointAddr, EndpointId};
-use protocol::{CALL_ALPN, DmPayload, is_valid_pubkey, short_id};
+use protocol::{CALL_ALPN, DmPayload, Id, Pubkey, short_id};
 
 use super::state::{ActiveCall, CONNECT_TIMEOUT, CallPhase, IO_TIMEOUT, PeerNotice, RING_TIMEOUT};
 
@@ -10,11 +10,8 @@ impl super::CallHandler {
     /// Initiate an outgoing call to a peer: register the call, then send a CallOffer to
     /// the first device of the peer that answers. The audio connection is opened to the
     /// device that sends the answer.
-    pub async fn start_call(&self, peer_pubkey: &str) -> Result<String, AppError> {
-        if !is_valid_pubkey(peer_pubkey) {
-            return Err(AppError::Other("invalid peer pubkey".into()));
-        }
-        let call_id = crate::util::generate_id();
+    pub async fn start_call(&self, peer_pubkey: &Pubkey) -> Result<Id, AppError> {
+        let call_id = Id::random();
 
         // Register the call before sending, so a second invocation fails while the
         // offer is in transit. The lock is released before the network send.
@@ -87,8 +84,8 @@ impl super::CallHandler {
     /// connection to it.
     pub async fn on_call_answered(
         &self,
-        call_id: &str,
-        peer_pubkey: &str,
+        call_id: &Id,
+        peer_pubkey: &Pubkey,
         peer_device: EndpointId,
     ) {
         let tokens = {
@@ -126,7 +123,7 @@ impl super::CallHandler {
         // Connect in a separate task: the caller of this function processes all call
         // signals and must not wait for the connection.
         let handler = self.clone();
-        let call_id = call_id.to_string();
+        let call_id = call_id.clone();
         tokio::spawn(async move {
             let opened = tokio::select! {
                 _ = call_cancel.cancelled() => return,
@@ -152,7 +149,7 @@ impl super::CallHandler {
     /// closes the connection if it does not serve it.
     async fn open_audio(
         &self,
-        call_id: &str,
+        call_id: &Id,
         target: EndpointId,
     ) -> Result<(Connection, SendStream, RecvStream), String> {
         let conn = tokio::time::timeout(

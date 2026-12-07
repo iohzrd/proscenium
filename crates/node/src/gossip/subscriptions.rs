@@ -6,20 +6,20 @@ use crate::storage::Storage;
 use futures_lite::StreamExt;
 use iroh::EndpointId;
 use iroh_gossip::{Event, GossipSender};
-use protocol::{short_id, user_feed_topic};
+use protocol::{Pubkey, short_id, user_feed_topic};
 
-/// Parse cached transport NodeId strings; entries that do not parse are skipped.
-fn parse_node_ids(node_ids: &[String]) -> Vec<EndpointId> {
-    node_ids.iter().filter_map(|id| id.parse().ok()).collect()
+/// The cached transport NodeIds as endpoint ids.
+fn endpoint_ids(node_ids: &[Pubkey]) -> Vec<EndpointId> {
+    node_ids.iter().map(EndpointId::from).collect()
 }
 
 /// Queue a `SyncCommand::SyncPeer` for `pubkey` on the peer sync task. Does nothing if
 /// the application state is not built yet or the command queue is full.
-fn queue_sync(host: &Host, pubkey: &str) {
+fn queue_sync(host: &Host, pubkey: &Pubkey) {
     if let Some(state) = host.state()
         && state
             .sync_tx()
-            .try_send(SyncCommand::SyncPeer(pubkey.to_string()))
+            .try_send(SyncCommand::SyncPeer(pubkey.clone()))
             .is_err()
     {
         log::debug!(
@@ -30,12 +30,12 @@ fn queue_sync(host: &Host, pubkey: &str) {
 }
 
 /// Call `join_peers` on the topic of `pubkey` with its cached transport NodeIds.
-async fn rejoin(storage: &Storage, sender: &GossipSender, pubkey: &str) {
+async fn rejoin(storage: &Storage, sender: &GossipSender, pubkey: &Pubkey) {
     let node_ids = storage
         .get_peer_transport_node_ids(pubkey)
         .await
         .unwrap_or_default();
-    let peers = parse_node_ids(&node_ids);
+    let peers = endpoint_ids(&node_ids);
     if peers.is_empty() {
         return;
     }
@@ -62,8 +62,8 @@ impl super::GossipService {
     /// because iroh-gossip does not dial a bootstrap peer again after a failed attempt.
     pub async fn follow_user(
         &self,
-        pubkey: String,
-        transport_node_ids: Vec<String>,
+        pubkey: Pubkey,
+        transport_node_ids: Vec<Pubkey>,
     ) -> Result<(), AppError> {
         let mut inner = self.inner.lock().await;
 
@@ -77,7 +77,7 @@ impl super::GossipService {
         }
 
         let topic = user_feed_topic(&pubkey);
-        let bootstrap = parse_node_ids(&transport_node_ids);
+        let bootstrap = endpoint_ids(&transport_node_ids);
 
         if bootstrap.is_empty() {
             return Err(AppError::Other(format!(
@@ -179,7 +179,7 @@ impl super::GossipService {
         Ok(())
     }
 
-    pub async fn unfollow_user(&self, pubkey: &str) {
+    pub async fn unfollow_user(&self, pubkey: &Pubkey) {
         let mut inner = self.inner.lock().await;
         if let Some(handle) = inner.subscriptions.remove(pubkey) {
             log::info!("[gossip] unsubscribed from {}", short_id(pubkey));

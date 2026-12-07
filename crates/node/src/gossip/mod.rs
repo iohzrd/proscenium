@@ -1,3 +1,4 @@
+use protocol::{Profile, Pubkey, PushMessage, Visibility, short_id};
 mod broadcast;
 mod handlers;
 mod health;
@@ -13,7 +14,6 @@ use crate::state::SharedIdentity;
 use crate::storage::Storage;
 use iroh::{Endpoint, EndpointId};
 use iroh_gossip::{Gossip, GossipSender};
-use protocol::{Profile, PushMessage, Visibility, short_id};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Semaphore, mpsc};
@@ -24,9 +24,9 @@ pub(crate) struct GossipInner {
     pub(crate) my_sender: Option<GossipSender>,
     pub(crate) own_feed_handle: Option<JoinHandle<()>>,
     /// Maps a followed user's master pubkey to its subscription task.
-    pub(crate) subscriptions: HashMap<String, JoinHandle<()>>,
+    pub(crate) subscriptions: HashMap<Pubkey, JoinHandle<()>>,
     /// Receiver for reconnect requests; taken by `start_background`.
-    pub(crate) reconnect_rx: Option<mpsc::UnboundedReceiver<String>>,
+    pub(crate) reconnect_rx: Option<mpsc::UnboundedReceiver<Pubkey>>,
 }
 
 /// Cloneable handle to the gossip state. Its methods run on the caller's task. The one
@@ -40,7 +40,7 @@ pub struct GossipService {
     pub(crate) host: Host,
     pub(crate) inner: Arc<tokio::sync::Mutex<GossipInner>>,
     /// Sender for reconnect requests; cloned into each subscription task.
-    pub(crate) reconnect_tx: mpsc::UnboundedSender<String>,
+    pub(crate) reconnect_tx: mpsc::UnboundedSender<Pubkey>,
     /// Current neighbors on the feed topic of each followed user, by master pubkey. Each
     /// subscription task writes its entry on every neighbor change and removes it when
     /// it ends; `unfollow_user` removes the entry of the task it aborts.
@@ -79,7 +79,7 @@ impl GossipService {
     /// NodeIds that are currently neighbors on the feed topic of `pubkey`: devices
     /// subscribed to that topic, which are devices of `pubkey`, of its followers, or of a
     /// discovery server. Empty if the local user does not follow `pubkey`.
-    pub fn feed_neighbors(&self, pubkey: &str) -> Vec<EndpointId> {
+    pub fn feed_neighbors(&self, pubkey: &Pubkey) -> Vec<EndpointId> {
         self.feed_neighbors.get(pubkey)
     }
 
@@ -262,31 +262,31 @@ impl GossipService {
 ///
 /// A `std::sync::Mutex`: every access is one map operation without an await point.
 #[derive(Clone, Default)]
-pub(crate) struct FeedNeighbors(Arc<std::sync::Mutex<HashMap<String, Vec<EndpointId>>>>);
+pub(crate) struct FeedNeighbors(Arc<std::sync::Mutex<HashMap<Pubkey, Vec<EndpointId>>>>);
 
 impl FeedNeighbors {
     /// A poisoned lock is used anyway: every writer replaces or removes a whole entry.
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<EndpointId>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Pubkey, Vec<EndpointId>>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn get(&self, pubkey: &str) -> Vec<EndpointId> {
+    fn get(&self, pubkey: &Pubkey) -> Vec<EndpointId> {
         self.lock().get(pubkey).cloned().unwrap_or_default()
     }
 
     /// Store `neighbors` for `pubkey`; an empty list removes the entry.
-    pub(crate) fn set(&self, pubkey: &str, neighbors: Vec<EndpointId>) {
+    pub(crate) fn set(&self, pubkey: &Pubkey, neighbors: Vec<EndpointId>) {
         let mut map = self.lock();
         if neighbors.is_empty() {
             map.remove(pubkey);
         } else {
-            map.insert(pubkey.to_string(), neighbors);
+            map.insert(pubkey.clone(), neighbors);
         }
     }
 
-    pub(crate) fn remove(&self, pubkey: &str) {
+    pub(crate) fn remove(&self, pubkey: &Pubkey) {
         self.lock().remove(pubkey);
     }
 }
@@ -298,7 +298,7 @@ impl FeedNeighbors {
 async fn push_to_recipient(
     endpoint: &Endpoint,
     storage: &Storage,
-    recipient: &str,
+    recipient: &Pubkey,
     msg: &PushMessage,
 ) {
     let to_every_device = msg.stage.is_some() || msg.stage_ended.is_some();
@@ -308,9 +308,7 @@ async fn push_to_recipient(
         .unwrap_or_default();
     let mut acknowledged = false;
     for node_id in node_ids.iter().take(MAX_NODE_IDS_TRIED) {
-        let Ok(target) = node_id.parse() else {
-            continue;
-        };
+        let target = EndpointId::from(node_id);
         if crate::push::push_to_peer(endpoint, target, msg)
             .await
             .is_ok()

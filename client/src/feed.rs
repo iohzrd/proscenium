@@ -13,7 +13,7 @@ use gpui_kit::{
     TouchPhase, Window, div, prelude::*, px, radians,
 };
 use node::api;
-use protocol::Post;
+use protocol::{Id, Post};
 use std::time::{Duration, Instant};
 
 const PAGE_SIZE: usize = 30;
@@ -202,7 +202,7 @@ impl FeedView {
     }
 
     /// The user reposted `target`, or undid their repost of it.
-    pub fn reposts_changed(&mut self, target: &str, reposted: bool, cx: &mut Context<Self>) {
+    pub fn reposts_changed(&mut self, target: &Id, reposted: bool, cx: &mut Context<Self>) {
         if reposted {
             self.refresh(cx);
         } else if self.posts.drop_reposts(Node::global(cx).pubkey(), target) {

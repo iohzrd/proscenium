@@ -1,6 +1,8 @@
 use crate::error::AppError;
 use crate::storage::Storage;
-use protocol::{LinkedDevicesAnnouncement, MAX_TIMESTAMP_DRIFT_MS, VerifiedIdentity, now_millis};
+use protocol::{
+    LinkedDevicesAnnouncement, MAX_TIMESTAMP_DRIFT_MS, Pubkey, VerifiedIdentity, now_millis,
+};
 
 /// Result of offering a peer's device announcement to the cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +20,7 @@ pub enum AnnouncementOutcome {
 /// identities leave no rows behind.
 pub(super) async fn delete_unreferenced_identities_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    pubkeys: &[String],
+    pubkeys: &[Pubkey],
 ) -> Result<(), AppError> {
     if pubkeys.is_empty() {
         return Ok(());
@@ -63,7 +65,7 @@ impl Storage {
     pub async fn cache_peer_announcement(
         &self,
         announcement: &LinkedDevicesAnnouncement,
-        delivered_by: Option<&str>,
+        delivered_by: Option<&Pubkey>,
     ) -> Result<AnnouncementOutcome, AppError> {
         let json = serde_json::to_string(announcement)?;
         let master = &announcement.master_pubkey;
@@ -116,7 +118,7 @@ impl Storage {
         // The cached list decides, so an older list delivered by a device maps it only
         // if the newer cached list still contains it.
         if let Some(node_id) = delivered_by
-            && announcement.devices.iter().any(|d| d.node_id == node_id)
+            && announcement.devices.iter().any(|d| d.node_id == *node_id)
         {
             sqlx::query(
                 "INSERT INTO peer_transports (node_id, master_pubkey)
@@ -159,8 +161,8 @@ impl Storage {
     /// the NodeIds that delivered a list themselves.
     pub async fn get_peer_transport_node_ids(
         &self,
-        master_pubkey: &str,
-    ) -> Result<Vec<String>, AppError> {
+        master_pubkey: &Pubkey,
+    ) -> Result<Vec<Pubkey>, AppError> {
         let node_ids = sqlx::query_scalar(
             "SELECT json_extract(d.value, '$.node_id')
              FROM peer_device_announcements a,
@@ -180,9 +182,9 @@ impl Storage {
     /// is not mapped.
     pub async fn try_get_master_pubkey_for_transport(
         &self,
-        transport_id: &str,
-    ) -> Result<Option<String>, AppError> {
-        let master: Option<String> =
+        transport_id: &Pubkey,
+    ) -> Result<Option<Pubkey>, AppError> {
+        let master: Option<Pubkey> =
             sqlx::query_scalar("SELECT master_pubkey FROM peer_transports WHERE node_id = ?1")
                 .bind(transport_id)
                 .fetch_optional(&self.pool)
@@ -195,7 +197,7 @@ impl Storage {
     /// conversation and no follow request. Returns the number of lists deleted.
     pub async fn prune_peer_announcements(
         &self,
-        me: &str,
+        me: &Pubkey,
         cached_before: u64,
     ) -> Result<u64, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -230,7 +232,7 @@ impl Storage {
 
     /// `try_get_master_pubkey_for_transport` with a database error mapped to `None`.
     /// A caller that grants access based on the result must use the `try_` variant.
-    pub async fn get_master_pubkey_for_transport(&self, transport_id: &str) -> Option<String> {
+    pub async fn get_master_pubkey_for_transport(&self, transport_id: &Pubkey) -> Option<Pubkey> {
         match self.try_get_master_pubkey_for_transport(transport_id).await {
             Ok(master) => master,
             Err(e) => {

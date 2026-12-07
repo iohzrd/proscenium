@@ -11,6 +11,9 @@ pub enum AppError {
     #[error("{0}")]
     SerdeJson(#[from] serde_json::Error),
 
+    #[error("{0}")]
+    Wire(#[from] protocol::WireError),
+
     // -- HTTP --
     #[error("{0}")]
     Reqwest(#[from] reqwest::Error),

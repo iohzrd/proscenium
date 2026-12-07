@@ -10,7 +10,7 @@ pub const SYNC_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const SYNC_STEP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Upper bound of the run time of one `sync_one_peer` call, over all NodeIds it connects to.
 pub const SYNC_PEER_TIMEOUT: Duration = Duration::from_secs(300);
-/// A responder splits a `Posts` frame whose JSON is larger than this.
+/// A responder splits a `Posts` frame whose encoding is larger than this.
 pub const SYNC_FRAME_TARGET_BYTES: usize = 512 * 1024;
 /// Largest sync frame a requester accepts.
 pub const SYNC_MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -44,11 +44,11 @@ pub const PEER_CLOSE_WAIT: Duration = Duration::from_secs(5);
 pub const PEER_MAX_SMALL_REQUEST_BYTES: usize = 2 * 1024;
 /// A sync request carries the requester's device list.
 pub const PEER_MAX_SYNC_REQUEST_BYTES: usize =
-    protocol::MAX_ANNOUNCEMENT_JSON_LEN + PEER_MAX_SMALL_REQUEST_BYTES;
+    protocol::MAX_ANNOUNCEMENT_LEN + PEER_MAX_SMALL_REQUEST_BYTES;
 pub const PEER_MAX_FOLLOW_REQUEST_BYTES: usize = 64 * 1024;
 pub const PEER_MAX_LINK_REQUEST_BYTES: usize = 1024;
 pub const PEER_MAX_PUSH_BYTES: usize = 4 * 1024 * 1024;
-pub const PEER_MAX_DEVICE_SYNC_REQUEST_BYTES: usize = protocol::MAX_ANNOUNCEMENT_JSON_LEN + 64;
+pub const PEER_MAX_DEVICE_SYNC_REQUEST_BYTES: usize = protocol::MAX_ANNOUNCEMENT_LEN + 64;
 
 // Peer protocol (connect side)
 /// Time allowed for one identity, follow-request or list exchange (connect, request, response).

@@ -11,7 +11,7 @@ use gpui_kit::{
     Subscription, Window, div,
 };
 use node::api;
-use protocol::Post;
+use protocol::{Id, Post};
 
 const PAGE_SIZE: usize = 50;
 /// Most replies one refresh reads again.
@@ -20,7 +20,7 @@ const REFRESH_MAX: usize = 200;
 /// A post and its direct replies, oldest first. Replies come from storage a page at a
 /// time.
 pub struct ThreadView {
-    id: String,
+    id: Id,
     cache: Entity<Cache>,
     /// The post, then its replies.
     posts: PostList,
@@ -34,7 +34,7 @@ pub struct ThreadView {
 }
 
 impl ThreadView {
-    pub fn new(id: String, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
+    pub fn new(id: Id, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
         let posts = PostList::new(cache.clone(), cx).thread(id.clone());
         let mut this = Self {
             id,
@@ -50,13 +50,13 @@ impl ThreadView {
         this
     }
 
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> &Id {
         &self.id
     }
 
     /// The user published `post`; a reply to this post goes at the end.
     pub fn posted(&mut self, post: &Post, cx: &mut Context<Self>) {
-        if post.reply_to.as_deref() == Some(self.id.as_str()) {
+        if post.reply_to.as_ref() == Some(&self.id) {
             self.refresh(cx);
         }
     }
@@ -409,9 +409,8 @@ mod tests {
         wait_until(cx, |cx| shows(window, &quoted, cx));
         click(window, &quoted, cx);
         wait_until(cx, |cx| thread(cx).is_some_and(|_| shown(cx).len() == 4));
-        let opened = |cx: &mut TestAppContext| {
-            thread(cx).map(|t| t.read_with(cx, |t, _| t.id().to_string()))
-        };
+        let opened =
+            |cx: &mut TestAppContext| thread(cx).map(|t| t.read_with(cx, |t, _| t.id().clone()));
         assert_eq!(opened(cx), Some(post.id.clone()));
         cx.update(go_back);
         cx.run_until_parked();
@@ -427,7 +426,7 @@ mod tests {
         cx.run_until_parked();
 
         // A post not stored here says so.
-        cx.update(|cx| open_thread("missing".into(), cx));
+        cx.update(|cx| open_thread(protocol::test_util::id("missing"), cx));
         wait_until(cx, |cx| {
             thread(cx).is_some_and(|t| t.read_with(cx, |t, _| t.found == Some(false)))
         });

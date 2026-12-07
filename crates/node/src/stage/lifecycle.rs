@@ -14,7 +14,9 @@ use crate::stage::state::{
 use crate::stage::topology::TopologyManager;
 use crate::types::StageEvent;
 use iroh::EndpointId;
-use protocol::{MAX_STAGE_TITLE_CHARS, StageControl, StageRole, StageTicket, now_millis, short_id};
+use protocol::{
+    Id, MAX_STAGE_TITLE_CHARS, Pubkey, StageControl, StageRole, StageTicket, now_millis, short_id,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc, Mutex,
@@ -73,17 +75,13 @@ fn spawn_control_forwarder(cmd_tx: ActorSender, mut ctrl_rx: mpsc::Receiver<Veri
 impl StageActor {
     /// Identity values a stage session needs: master pubkey and a `ControlSigner`
     /// that signs with the master key.
-    async fn session_identity(&self, stage_id: &str) -> (String, Arc<ControlSigner>) {
+    async fn session_identity(&self, stage_id: &Id) -> (Pubkey, Arc<ControlSigner>) {
         let (my_pubkey, master_key) = {
             let id = self.identity.read().await;
             (id.master_pubkey.clone(), id.master_key.clone())
         };
-        let node_id = self.endpoint.id().to_string();
-        let signer = Arc::new(ControlSigner::new(
-            stage_id.to_string(),
-            master_key,
-            node_id,
-        ));
+        let node_id = Pubkey::from(self.endpoint.id());
+        let signer = Arc::new(ControlSigner::new(stage_id.clone(), master_key, node_id));
         (my_pubkey, signer)
     }
 
@@ -106,9 +104,9 @@ impl StageActor {
             )));
         }
 
-        let stage_id = crate::util::generate_id();
+        let stage_id = Id::random();
         let (my_pubkey, signer) = self.session_identity(&stage_id).await;
-        let node_id = self.endpoint.id().to_string();
+        let node_id = Pubkey::from(self.endpoint.id());
 
         let ticket = StageTicket {
             stage_id: stage_id.clone(),
@@ -307,19 +305,17 @@ impl StageActor {
 
         // Checks the ticket fields; the returned key is the host's master key, which signs
         // the host's control messages and audio checkpoints.
-        let host_key = ticket.verify().map_err(AppError::Other)?;
+        ticket.verify().map_err(AppError::Other)?;
+        let host_key = *ticket.host_pubkey.key();
         let stage_id = ticket.stage_id.clone();
         let (my_pubkey, signer) = self.session_identity(&stage_id).await;
-        let my_node_id = self.endpoint.id().to_string();
+        let my_node_id = Pubkey::from(self.endpoint.id());
         if ticket.host_pubkey == my_pubkey || ticket.host_node_id == my_node_id {
             return Err(AppError::Other(
                 "this identity hosts the stage; it cannot join as a participant".into(),
             ));
         }
-        let host_id: EndpointId = ticket
-            .host_node_id
-            .parse()
-            .map_err(|e| AppError::Other(format!("invalid host node id: {e}")))?;
+        let host_id = EndpointId::from(&ticket.host_node_id);
 
         let cancel = CancellationToken::new();
         let setup_guard = cancel.clone().drop_guard();
@@ -442,7 +438,7 @@ impl StageActor {
 
 impl ActiveStage {
     /// Start the listener pipeline at `upstream_node_id`, replacing a running one.
-    pub(super) fn start_listener(&mut self, upstream_node_id: String) {
+    pub(super) fn start_listener(&mut self, upstream_node_id: Pubkey) {
         self.stop_listener();
         let cancel = self.cancel.child_token();
         self.listener_pipeline_cancel = Some(cancel.clone());

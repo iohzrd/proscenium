@@ -1,8 +1,8 @@
 use futures_lite::Stream;
 use protocol::{
-    Interaction, InteractionKind, LinkedDevicesAnnouncement, Post, Profile, ProfileUpdateRequest,
-    RegistrationRequest, ServerUser, TrendingHashtag, Visibility, announcement_replaces,
-    now_millis,
+    Id, Interaction, InteractionKind, LinkedDevicesAnnouncement, Post, Profile,
+    ProfileUpdateRequest, Pubkey, RegistrationRequest, ServerUser, Signature, TrendingHashtag,
+    Visibility, announcement_replaces, now_millis,
 };
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
@@ -48,13 +48,13 @@ pub enum RegistrationChange<'a> {
     UpdateProfile(&'a ProfileUpdateRequest),
     /// A signed profile received over gossip or sync.
     PeerProfile {
-        master_pubkey: &'a str,
+        master_pubkey: &'a Pubkey,
         profile: &'a Profile,
     },
 }
 
 impl<'a> RegistrationChange<'a> {
-    pub fn master_pubkey(&self) -> &'a str {
+    pub fn master_pubkey(&self) -> &'a Pubkey {
         match *self {
             Self::Register(req) | Self::Unregister(req) => &req.master_pubkey,
             Self::UpdateProfile(req) => &req.master_pubkey,
@@ -171,7 +171,7 @@ pub struct SyncCursor {
     /// Earliest timestamp of the posts and interactions requested, `SyncRequest::since`.
     pub since: u64,
     /// Ids of the stored posts with a timestamp at or after `since`, newest first.
-    pub post_ids: Vec<String>,
+    pub post_ids: Vec<Id>,
     pub newest_post_timestamp: u64,
     pub interaction_count: u64,
     pub newest_interaction_timestamp: u64,
@@ -196,9 +196,9 @@ struct RegistrationRow {
     visibility: String,
     last_request_timestamp: i64,
     profile_updated_at: i64,
-    profile_signature: Option<String>,
+    profile_signature: Option<Signature>,
     announcement_version: i64,
-    announcement_signature: Option<String>,
+    announcement_signature: Option<Signature>,
     expired: bool,
 }
 
@@ -365,6 +365,10 @@ impl Storage {
             "006_registration_expiry",
             include_str!("../migrations/006_registration_expiry.sql"),
         ),
+        (
+            "007_protocol_v3",
+            include_str!("../migrations/007_protocol_v3.sql"),
+        ),
     ];
 
     pub async fn open(path: &Path) -> anyhow::Result<Self> {
@@ -443,7 +447,7 @@ impl Storage {
 
     async fn load_registration_row(
         conn: &mut SqliteConnection,
-        pubkey: &str,
+        pubkey: &Pubkey,
     ) -> Result<Option<RegistrationRow>, sqlx::Error> {
         sqlx::query_as::<_, RegistrationRow>(
             "SELECT registered_at, is_active, requested_visibility, profile_visibility, visibility,
@@ -458,7 +462,7 @@ impl Storage {
 
     async fn load_active_row(
         conn: &mut SqliteConnection,
-        pubkey: &str,
+        pubkey: &Pubkey,
     ) -> Result<RegistrationRow, ChangeError> {
         Self::load_registration_row(conn, pubkey)
             .await?
@@ -467,7 +471,10 @@ impl Storage {
     }
 
     /// Delete the posts, interactions and tombstones stored for `pubkey`.
-    async fn delete_content(conn: &mut SqliteConnection, pubkey: &str) -> Result<(), sqlx::Error> {
+    async fn delete_content(
+        conn: &mut SqliteConnection,
+        pubkey: &Pubkey,
+    ) -> Result<(), sqlx::Error> {
         for sql in [
             "DELETE FROM interactions WHERE author = ?1",
             "DELETE FROM posts WHERE author = ?1",
@@ -483,7 +490,7 @@ impl Storage {
     /// columns. The replay and downgrade floors are kept.
     async fn deactivate(
         conn: &mut SqliteConnection,
-        pubkey: &str,
+        pubkey: &Pubkey,
         now: i64,
     ) -> Result<(), sqlx::Error> {
         // The device list is cleared with its version, so the list a device sends after
@@ -522,9 +529,9 @@ impl Storage {
         &self,
         before_ms: i64,
         now: i64,
-    ) -> anyhow::Result<Vec<String>> {
+    ) -> anyhow::Result<Vec<Pubkey>> {
         let mut tx = self.begin_write().await?;
-        let rows: Vec<(String, String)> = sqlx::query_as(
+        let rows: Vec<(Pubkey, String)> = sqlx::query_as(
             "SELECT pubkey, visibility FROM registrations
              WHERE is_active = 1 AND last_active_at < ?1",
         )
@@ -687,7 +694,7 @@ impl Storage {
     /// "". A private profile deactivates the registration.
     async fn apply_profile(
         conn: &mut SqliteConnection,
-        pubkey: &str,
+        pubkey: &Pubkey,
         row: &RegistrationRow,
         profile: &Profile,
         now: i64,
@@ -710,9 +717,9 @@ impl Storage {
         let updated_at = to_i64(profile.updated_at);
         let stored = (
             row.profile_updated_at,
-            row.profile_signature.as_deref().unwrap_or(""),
+            row.profile_signature.clone().unwrap_or_default(),
         );
-        if (updated_at, profile.signature.as_str()) <= stored {
+        if (updated_at, profile.signature.clone()) <= stored {
             return Ok(outcome);
         }
         outcome.profile_stored = true;
@@ -770,18 +777,14 @@ impl Storage {
                 (announcement.version, &announcement.signature),
                 (
                     row.announcement_version as u64,
-                    row.announcement_signature.as_deref().unwrap_or(""),
+                    &row.announcement_signature.clone().unwrap_or_default(),
                 ),
                 now_millis(),
             )
         {
             return Ok(AnnouncementOutcome::NotNewer);
         }
-        let node_ids: Vec<&str> = announcement
-            .devices
-            .iter()
-            .map(|d| d.node_id.as_str())
-            .collect();
+        let node_ids: Vec<&Pubkey> = announcement.devices.iter().map(|d| &d.node_id).collect();
         sqlx::query(
             "UPDATE registrations SET device_node_ids_json = ?2, announcement_version = ?3,
                  announcement_signature = ?4
@@ -809,8 +812,11 @@ impl Storage {
 
     /// The NodeIds known for an active registration: the registering device first, then
     /// the devices of the newest announcement. `None` if no active registration exists.
-    pub async fn get_device_node_ids(&self, pubkey: &str) -> anyhow::Result<Option<Vec<String>>> {
-        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+    pub async fn get_device_node_ids(
+        &self,
+        pubkey: &Pubkey,
+    ) -> anyhow::Result<Option<Vec<Pubkey>>> {
+        let row: Option<(Option<Pubkey>, Option<String>)> = sqlx::query_as(
             "SELECT transport_node_id, device_node_ids_json FROM registrations
              WHERE pubkey = ?1 AND is_active = 1",
         )
@@ -820,9 +826,9 @@ impl Storage {
         let Some((transport_node_id, device_node_ids_json)) = row else {
             return Ok(None);
         };
-        let mut node_ids: Vec<String> = transport_node_id.into_iter().collect();
+        let mut node_ids: Vec<Pubkey> = transport_node_id.into_iter().collect();
         if let Some(json) = device_node_ids_json {
-            for node_id in serde_json::from_str::<Vec<String>>(&json)? {
+            for node_id in serde_json::from_str::<Vec<Pubkey>>(&json)? {
                 if !node_ids.contains(&node_id) {
                     node_ids.push(node_id);
                 }
@@ -835,9 +841,9 @@ impl Storage {
     /// visibility (the condition for a gossip subscription), else `None`.
     pub async fn get_subscription_target(
         &self,
-        pubkey: &str,
-    ) -> anyhow::Result<Option<Option<String>>> {
-        let row: Option<Option<String>> = sqlx::query_scalar(
+        pubkey: &Pubkey,
+    ) -> anyhow::Result<Option<Option<Pubkey>>> {
+        let row: Option<Option<Pubkey>> = sqlx::query_scalar(
             "SELECT transport_node_id FROM registrations
              WHERE pubkey = ?1 AND is_active = 1 AND visibility = 'public'",
         )
@@ -849,7 +855,7 @@ impl Storage {
 
     /// Record that a sync with a device of `pubkey` completed at `now` (ms): sets
     /// `last_synced_at`, and `last_active_at` for `expire_inactive_registrations`.
-    pub async fn record_sync_completed(&self, pubkey: &str, now: i64) -> anyhow::Result<()> {
+    pub async fn record_sync_completed(&self, pubkey: &Pubkey, now: i64) -> anyhow::Result<()> {
         sqlx::query(
             "UPDATE registrations SET last_synced_at = ?2, last_active_at = ?2
              WHERE pubkey = ?1 AND is_active = 1",
@@ -863,7 +869,7 @@ impl Storage {
 
     /// `last_synced_at` of the active registration of `pubkey`; 0 if it has none.
     #[cfg(test)]
-    pub async fn get_last_synced_at(&self, pubkey: &str) -> anyhow::Result<i64> {
+    pub async fn get_last_synced_at(&self, pubkey: &Pubkey) -> anyhow::Result<i64> {
         let value: Option<i64> = sqlx::query_scalar(
             "SELECT last_synced_at FROM registrations WHERE pubkey = ?1 AND is_active = 1",
         )
@@ -873,8 +879,8 @@ impl Storage {
         Ok(value.unwrap_or(0))
     }
 
-    pub async fn get_active_public_pubkeys(&self) -> anyhow::Result<Vec<String>> {
-        let rows = sqlx::query_scalar::<_, String>(
+    pub async fn get_active_public_pubkeys(&self) -> anyhow::Result<Vec<Pubkey>> {
+        let rows = sqlx::query_scalar::<_, Pubkey>(
             "SELECT pubkey FROM registrations WHERE is_active = 1 AND visibility = 'public'",
         )
         .fetch_all(&self.pool)
@@ -895,7 +901,7 @@ impl Storage {
     /// True if `author` has an active registration with public visibility.
     async fn is_active_public(
         conn: &mut SqliteConnection,
-        author: &str,
+        author: &Pubkey,
     ) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT COUNT(*) > 0 FROM registrations
@@ -915,7 +921,7 @@ impl Storage {
     /// counts as `over_limit`, not as `stored`.
     pub async fn insert_posts(
         &self,
-        author: &str,
+        author: &Pubkey,
         posts: &[Post],
         max_posts: u32,
     ) -> anyhow::Result<InsertCount> {
@@ -935,7 +941,7 @@ impl Storage {
                 .await?;
 
         // Posts of this call that are still stored.
-        let mut inserted: HashSet<&str> = HashSet::new();
+        let mut inserted: HashSet<&Id> = HashSet::new();
         for post in posts.iter().filter(|p| p.author == author) {
             let media_json = if post.media.is_empty() {
                 None
@@ -967,7 +973,7 @@ impl Storage {
             }
             stored_total += 1;
             if stored_total > i64::from(max_posts) {
-                let evicted: Option<String> = sqlx::query_scalar(
+                let evicted: Option<Id> = sqlx::query_scalar(
                     "DELETE FROM posts WHERE seq = (
                          SELECT seq FROM posts WHERE author = ?1
                          ORDER BY timestamp ASC, id ASC LIMIT 1
@@ -977,12 +983,12 @@ impl Storage {
                 .fetch_optional(&mut *tx)
                 .await?;
                 stored_total -= 1;
-                if evicted.as_deref() == Some(post.id.as_str()) {
+                if evicted.as_ref() == Some(&post.id) {
                     count.over_limit += 1;
                     continue;
                 }
                 if let Some(evicted) = evicted
-                    && inserted.remove(evicted.as_str())
+                    && inserted.remove(&evicted)
                 {
                     count.stored -= 1;
                     count.over_limit += 1;
@@ -999,7 +1005,7 @@ impl Storage {
     /// transaction. Returns the number of posts deleted.
     ///
     /// Nothing is changed unless `author` has an active public registration.
-    pub async fn apply_tombstones(&self, author: &str, ids: &[&str]) -> anyhow::Result<u64> {
+    pub async fn apply_tombstones(&self, author: &Pubkey, ids: &[Id]) -> anyhow::Result<u64> {
         if ids.is_empty() {
             return Ok(0);
         }
@@ -1072,7 +1078,7 @@ impl Storage {
     }
 
     /// The post `(author, id)`, if its author has an active public registration.
-    pub async fn get_post(&self, author: &str, id: &str) -> anyhow::Result<Option<Post>> {
+    pub async fn get_post(&self, author: &Pubkey, id: &Id) -> anyhow::Result<Option<Post>> {
         let sql = format!(
             "SELECT p.* FROM posts p {PUBLIC_AUTHOR_JOIN} WHERE p.author = ?1 AND p.id = ?2"
         );
@@ -1089,7 +1095,7 @@ impl Storage {
     /// registration.
     pub async fn get_user_posts(
         &self,
-        pubkey: &str,
+        pubkey: &Pubkey,
         limit: i64,
         before: Option<i64>,
     ) -> anyhow::Result<Vec<Post>> {
@@ -1114,7 +1120,7 @@ impl Storage {
         &self,
         limit: i64,
         before: Option<i64>,
-        authors: Option<&[String]>,
+        authors: Option<&[Pubkey]>,
     ) -> anyhow::Result<Vec<Post>> {
         let before = before.unwrap_or(i64::MAX);
         let posts = match authors {
@@ -1210,8 +1216,8 @@ impl Storage {
     pub fn hashtag_posts_since(
         &self,
         since_ms: i64,
-    ) -> impl Stream<Item = Result<(String, String, i64), sqlx::Error>> + Send + '_ {
-        sqlx::query_as::<_, (String, String, i64)>(
+    ) -> impl Stream<Item = Result<(Pubkey, String, i64), sqlx::Error>> + Send + '_ {
+        sqlx::query_as::<_, (Pubkey, String, i64)>(
             "SELECT p.author, p.content, p.timestamp FROM posts p
              JOIN registrations r ON r.pubkey = p.author AND r.is_active = 1 AND r.visibility = 'public'
              WHERE p.timestamp >= ?1 AND instr(p.content, '#') > 0",
@@ -1229,7 +1235,7 @@ impl Storage {
     /// a deletion of it is stored. Returns the number of rows inserted.
     pub async fn insert_interactions(
         &self,
-        author: &str,
+        author: &Pubkey,
         interactions: &[Interaction],
     ) -> anyhow::Result<usize> {
         let mut stored = 0;
@@ -1272,7 +1278,7 @@ impl Storage {
     /// transaction. Returns `true` if a stored interaction was deleted.
     ///
     /// Nothing is changed unless `author` has an active public registration.
-    pub async fn delete_interaction(&self, id: &str, author: &str) -> anyhow::Result<bool> {
+    pub async fn delete_interaction(&self, id: &Id, author: &Pubkey) -> anyhow::Result<bool> {
         let mut tx = self.begin_write().await?;
         if !Self::is_active_public(&mut tx, author).await? {
             return Ok(false);
@@ -1304,9 +1310,9 @@ impl Storage {
     /// them stores them again. Only a signed deletion records a tombstone.
     pub async fn delete_interactions_not_in(
         &self,
-        author: &str,
+        author: &Pubkey,
         since: u64,
-        ids: &[String],
+        ids: &[Id],
     ) -> anyhow::Result<u64> {
         let ids_json = serde_json::to_string(ids)?;
         let mut tx = self.begin_write().await?;
@@ -1328,8 +1334,8 @@ impl Storage {
     /// not stored or its author has no active public registration.
     pub async fn get_post_interactions(
         &self,
-        target_author: &str,
-        target_post_id: &str,
+        target_author: &Pubkey,
+        target_post_id: &Id,
         limit: i64,
     ) -> anyhow::Result<Option<(Vec<Interaction>, i64)>> {
         if self
@@ -1367,13 +1373,13 @@ impl Storage {
     /// Keys are `(author, post_id)`; posts whose counts are all zero are omitted.
     pub async fn get_post_stats_batch(
         &self,
-        posts: &[(&str, &str)],
-    ) -> anyhow::Result<HashMap<(String, String), PostStats>> {
+        posts: &[(&Pubkey, &Id)],
+    ) -> anyhow::Result<HashMap<(Pubkey, Id), PostStats>> {
         let mut stats = HashMap::new();
         if posts.is_empty() {
             return Ok(stats);
         }
-        let rows: Vec<(String, String, i64, i64, i64, i64)> = sqlx::query_as(POST_STATS_SQL)
+        let rows: Vec<(Pubkey, Id, i64, i64, i64, i64)> = sqlx::query_as(POST_STATS_SQL)
             .bind(serde_json::to_string(posts)?)
             .fetch_all(&self.pool)
             .await?;
@@ -1438,7 +1444,7 @@ impl Storage {
         Ok(users)
     }
 
-    pub async fn get_user_info(&self, pubkey: &str) -> anyhow::Result<Option<ServerUser>> {
+    pub async fn get_user_info(&self, pubkey: &Pubkey) -> anyhow::Result<Option<ServerUser>> {
         let sql = format!("{} AND r.pubkey = ?1", Self::USER_INFO_SELECT);
         let user = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(pubkey)
@@ -1452,12 +1458,12 @@ impl Storage {
     /// Users without a display name are omitted.
     pub async fn get_display_names(
         &self,
-        pubkeys: &[&str],
-    ) -> anyhow::Result<HashMap<String, String>> {
+        pubkeys: &[Pubkey],
+    ) -> anyhow::Result<HashMap<Pubkey, String>> {
         if pubkeys.is_empty() {
             return Ok(HashMap::new());
         }
-        let rows: Vec<(String, String)> = sqlx::query_as(
+        let rows: Vec<(Pubkey, String)> = sqlx::query_as(
             "SELECT pubkey, display_name FROM registrations
              WHERE is_active = 1 AND display_name IS NOT NULL AND display_name != ''
                AND pubkey IN (SELECT value FROM json_each(?1))",
@@ -1512,12 +1518,12 @@ impl Storage {
     /// would be removed again by `insert_posts`, so it is not requested.
     pub async fn get_sync_cursor(
         &self,
-        author: &str,
+        author: &Pubkey,
         min_timestamp: u64,
         max_posts: u32,
     ) -> anyhow::Result<SyncCursor> {
         let mut tx = self.pool.begin().await?;
-        let mut posts: Vec<(String, i64)> = sqlx::query_as(
+        let mut posts: Vec<(Id, i64)> = sqlx::query_as(
             "SELECT id, timestamp FROM posts WHERE author = ?1 ORDER BY timestamp DESC, id DESC",
         )
         .bind(author)

@@ -7,7 +7,7 @@ use crate::host::Host;
 use crate::state::SharedIdentity;
 use crate::storage::Storage;
 use iroh::{Endpoint, EndpointId};
-use protocol::{Post, Visibility, is_valid_pubkey, short_id};
+use protocol::{Post, Pubkey, Visibility, short_id};
 use tokio::time::Instant;
 
 /// Stats returned from `sync_one_peer`.
@@ -35,15 +35,12 @@ pub async fn sync_one_peer(
     endpoint: &Endpoint,
     storage: &Storage,
     identity: &SharedIdentity,
-    pubkey: &str,
+    pubkey: &Pubkey,
     host: &Host,
     label: &str,
     mirrors: &[EndpointId],
 ) -> Result<SyncOneResult, AppError> {
-    if !is_valid_pubkey(pubkey) {
-        return Err(AppError::Other("invalid pubkey".into()));
-    }
-    if pubkey == identity.read().await.master_pubkey {
+    if *pubkey == identity.read().await.master_pubkey {
         return Err(AppError::Other("cannot sync the local user".into()));
     }
     if storage.is_hidden(pubkey).await? {
@@ -70,13 +67,7 @@ pub async fn sync_one_peer(
             last_err = "time limit reached".to_string();
             break;
         }
-        let target: EndpointId = match node_id.parse() {
-            Ok(t) => t,
-            Err(e) => {
-                log::warn!("[{label}] bad transport NodeId {}: {e}", short_id(node_id));
-                continue;
-            }
-        };
+        let target = EndpointId::from(node_id);
         tried += 1;
         match sync_from_peer(
             endpoint,
@@ -104,7 +95,7 @@ pub async fn sync_one_peer(
         .await?
         .is_some_and(|p| p.visibility == Visibility::Public);
     if public {
-        let server_node_ids: Vec<String> = storage
+        let server_node_ids: Vec<Pubkey> = storage
             .get_servers()
             .await?
             .into_iter()
@@ -113,7 +104,7 @@ pub async fn sync_one_peer(
         let candidates = mirrors
             .iter()
             .filter(|m| {
-                let id = m.to_string();
+                let id = Pubkey::from(**m);
                 !node_ids.contains(&id) && !server_node_ids.contains(&id)
             })
             .take(MAX_MIRRORS_TRIED);

@@ -42,10 +42,10 @@ fn is_server_url(url: &str) -> bool {
 }
 
 /// Each item once, in the order first listed.
-fn dedupe<T>(list: Vec<T>, key: impl Fn(&T) -> &str) -> Vec<T> {
+fn dedupe<T, K: Clone + Eq + std::hash::Hash>(list: Vec<T>, key: impl Fn(&T) -> &K) -> Vec<T> {
     let mut seen = HashSet::new();
     list.into_iter()
-        .filter(|item| seen.insert(key(item).to_string()))
+        .filter(|item| seen.insert(key(item).clone()))
         .collect()
 }
 

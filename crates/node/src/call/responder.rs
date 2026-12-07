@@ -1,7 +1,7 @@
 use crate::error::AppError;
 use crate::types::CallState;
 use iroh::EndpointId;
-use protocol::{DmPayload, is_valid_id, short_id};
+use protocol::{DmPayload, Id, Pubkey, short_id};
 
 use super::state::{ActiveCall, CONNECT_TIMEOUT, CallPhase, PeerNotice, RING_TIMEOUT};
 
@@ -22,14 +22,7 @@ impl super::CallHandler {
     /// An offer rings only if the peer is no stranger (`Storage::is_stranger`: followed,
     /// approved as follower, or written to in their conversation); any other offer is
     /// ignored without a reply, so generated identities cannot open the call overlay.
-    pub async fn on_call_offer(&self, call_id: &str, peer_pubkey: &str, peer_device: EndpointId) {
-        if !is_valid_id(call_id) {
-            log::warn!(
-                "[call] ignoring offer with an invalid call id from {}",
-                short_id(peer_pubkey)
-            );
-            return;
-        }
+    pub async fn on_call_offer(&self, call_id: &Id, peer_pubkey: &Pubkey, peer_device: EndpointId) {
         let me = self.dm.identity.read().await.master_pubkey.clone();
         match self.storage.is_stranger(&me, peer_pubkey).await {
             Ok(false) => {}
@@ -71,9 +64,9 @@ impl super::CallHandler {
                 // Sent by a separate task: the caller of this function processes all
                 // call signals and must not wait for the delivery.
                 let handler = self.clone();
-                let peer_pubkey = peer_pubkey.to_string();
+                let peer_pubkey = peer_pubkey.clone();
                 let reject = DmPayload::CallReject {
-                    call_id: call_id.to_string(),
+                    call_id: call_id.clone(),
                 };
                 tokio::spawn(async move {
                     let _ = handler
@@ -103,7 +96,7 @@ impl super::CallHandler {
     /// delivered and the caller's audio connection has not arrived, the call returns to
     /// phase `Incoming` with its ring timeout still running, and the error is returned. If
     /// the audio connection arrived (phase `Active`), the call is reported active.
-    pub async fn accept_call(&self, call_id: &str) -> Result<(), AppError> {
+    pub async fn accept_call(&self, call_id: &Id) -> Result<(), AppError> {
         let (peer_pubkey, peer_device) = {
             let mut lock = self.active_call.lock().await;
             match lock.as_mut() {
@@ -125,7 +118,7 @@ impl super::CallHandler {
         );
 
         let answer = DmPayload::CallAnswer {
-            call_id: call_id.to_string(),
+            call_id: call_id.clone(),
         };
         let sent = self.send_signal(&peer_pubkey, peer_device, answer).await;
 

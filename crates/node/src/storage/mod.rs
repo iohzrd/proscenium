@@ -1,4 +1,5 @@
 use crate::error::AppError;
+use protocol::{Id, Pubkey};
 mod device_sync;
 mod follow_requests;
 mod interactions;
@@ -30,7 +31,10 @@ pub use sync::TombstoneOutcome;
 pub const MAX_PAGE_SIZE: usize = 200;
 
 /// Keyset pagination position: `(timestamp, id)` of the last row of the previous page.
-pub type Cursor<'a> = (u64, &'a str);
+/// Without an id the page starts at the next timestamp: the SQL row comparison
+/// `(timestamp, id) < (?, NULL)` holds only for a smaller timestamp, and `>` only for a
+/// greater one.
+pub type Cursor<'a> = (u64, Option<&'a Id>);
 
 /// `limit` capped at `MAX_PAGE_SIZE`, as a value for a SQL `LIMIT` parameter.
 /// SQLite treats a negative `LIMIT` as no limit, so the cap also keeps the value non-negative.
@@ -94,10 +98,16 @@ impl Kept<'_> {
 impl Storage {
     /// Schema migrations in the order they apply, by name. A database that recorded a
     /// migration not listed here was made by an earlier schema history and is refused.
-    const MIGRATIONS: &'static [(&'static str, &'static str)] = &[(
-        "001_schema",
-        include_str!("../../migrations/001_schema.sql"),
-    )];
+    const MIGRATIONS: &'static [(&'static str, &'static str)] = &[
+        (
+            "001_schema",
+            include_str!("../../migrations/001_schema.sql"),
+        ),
+        (
+            "002_notification_ids",
+            include_str!("../../migrations/002_notification_ids.sql"),
+        ),
+    ];
 
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
         // `secure_delete` overwrites the content of deleted rows with zeros.
@@ -150,8 +160,9 @@ impl Storage {
     /// setup form, whose defaults (Public, registration with the discovery server) would
     /// replace the profile on every device, and the device reads its visibility as Public
     /// until a device sync restores the row.
-    pub async fn wipe_data_keep_devices(&self, own_pubkey: &str) -> Result<(), AppError> {
-        let own = [own_pubkey];
+    pub async fn wipe_data_keep_devices(&self, own_pubkey: &Pubkey) -> Result<(), AppError> {
+        let own_hex = own_pubkey.to_string();
+        let own = [own_hex.as_str()];
         let mut kept: Vec<Kept<'_>> = IDENTITY_DEVICE_TABLES
             .iter()
             .map(|table| Kept::Table(table))

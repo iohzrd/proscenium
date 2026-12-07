@@ -1,6 +1,6 @@
 use crate::constants::MAX_REMOTE_LIST_ENTRIES;
 use crate::error::AppError;
-use protocol::{SocialGraphEntry, Visibility, is_valid_pubkey, now_millis};
+use protocol::{Pubkey, SocialGraphEntry, Visibility, now_millis};
 
 use super::Storage;
 
@@ -35,7 +35,7 @@ impl Storage {
     ///
     /// A missing row means `Public`. A stored value that does not parse is an error,
     /// so a caller cannot treat a damaged row as `Public`.
-    pub async fn get_visibility(&self, pubkey: &str) -> Result<Visibility, AppError> {
+    pub async fn get_visibility(&self, pubkey: &Pubkey) -> Result<Visibility, AppError> {
         let result: Option<String> =
             sqlx::query_scalar("SELECT visibility FROM profiles WHERE pubkey=?1")
                 .bind(pubkey)
@@ -51,7 +51,7 @@ impl Storage {
 
     // ---- Follows (rows with follower = the local user) ----
 
-    pub async fn follow(&self, me: &str, entry: &SocialGraphEntry) -> Result<(), AppError> {
+    pub async fn follow(&self, me: &Pubkey, entry: &SocialGraphEntry) -> Result<(), AppError> {
         let now = now_millis() as i64;
         sqlx::query(
             "INSERT INTO social_graph (follower, followee, followed_at, state, last_changed_at)
@@ -68,7 +68,7 @@ impl Storage {
     }
 
     /// Mark the follow of `pubkey` as removed. Returns `true` if an active follow existed.
-    pub async fn unfollow(&self, me: &str, pubkey: &str) -> Result<bool, AppError> {
+    pub async fn unfollow(&self, me: &Pubkey, pubkey: &Pubkey) -> Result<bool, AppError> {
         let now = now_millis() as i64;
         let result = sqlx::query(
             "UPDATE social_graph SET state='removed', last_changed_at=?3
@@ -82,8 +82,8 @@ impl Storage {
         Ok(result.rows_affected() > 0)
     }
 
-    pub async fn get_follows(&self, me: &str) -> Result<Vec<SocialGraphEntry>, AppError> {
-        let rows: Vec<(String, i64)> = sqlx::query_as(
+    pub async fn get_follows(&self, me: &Pubkey) -> Result<Vec<SocialGraphEntry>, AppError> {
+        let rows: Vec<(Pubkey, i64)> = sqlx::query_as(
             "SELECT followee, followed_at FROM social_graph
              WHERE follower=?1 AND state='active' AND followed_at IS NOT NULL
              ORDER BY followed_at DESC, followee ASC",
@@ -103,7 +103,7 @@ impl Storage {
             .collect())
     }
 
-    pub async fn is_following(&self, me: &str, pubkey: &str) -> Result<bool, AppError> {
+    pub async fn is_following(&self, me: &Pubkey, pubkey: &Pubkey) -> Result<bool, AppError> {
         let exists: bool = sqlx::query_scalar(
             "SELECT COUNT(*) > 0 FROM social_graph
              WHERE follower=?1 AND followee=?2 AND state='active' AND followed_at IS NOT NULL",
@@ -122,7 +122,7 @@ impl Storage {
     /// This is presence information for display and for push delivery. It does not grant
     /// access: Listed and Private checks use `is_approved_follower` and `is_mutual`.
     #[cfg(test)]
-    pub async fn is_follower(&self, me: &str, pubkey: &str) -> Result<bool, AppError> {
+    pub async fn is_follower(&self, me: &Pubkey, pubkey: &Pubkey) -> Result<bool, AppError> {
         let exists: bool = sqlx::query_scalar(
             "SELECT COUNT(*) > 0 FROM social_graph
              WHERE follower=?1 AND followee=?2 AND first_seen IS NOT NULL",
@@ -138,8 +138,8 @@ impl Storage {
     /// follower's identity. Returns `true` if no follower row existed before.
     pub async fn upsert_follower(
         &self,
-        me: &str,
-        pubkey: &str,
+        me: &Pubkey,
+        pubkey: &Pubkey,
         now: u64,
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -151,8 +151,8 @@ impl Storage {
     /// Delete the row that records `pubkey` as a follower of `me`.
     pub(super) async fn delete_follower_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        me: &str,
-        pubkey: &str,
+        me: &Pubkey,
+        pubkey: &Pubkey,
     ) -> Result<(), AppError> {
         sqlx::query("DELETE FROM social_graph WHERE follower=?1 AND followee=?2")
             .bind(pubkey)
@@ -165,8 +165,8 @@ impl Storage {
     /// `upsert_follower` inside an open write transaction.
     pub(super) async fn upsert_follower_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        me: &str,
-        pubkey: &str,
+        me: &Pubkey,
+        pubkey: &Pubkey,
         now: u64,
     ) -> Result<bool, AppError> {
         let existing: bool = sqlx::query_scalar(
@@ -191,7 +191,7 @@ impl Storage {
         Ok(!existing)
     }
 
-    pub async fn set_follower_offline(&self, me: &str, pubkey: &str) -> Result<(), AppError> {
+    pub async fn set_follower_offline(&self, me: &Pubkey, pubkey: &Pubkey) -> Result<(), AppError> {
         sqlx::query(
             "UPDATE social_graph SET is_online=0
              WHERE follower=?1 AND followee=?2",
@@ -203,8 +203,8 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn get_followers(&self, me: &str) -> Result<Vec<SocialGraphEntry>, AppError> {
-        let rows: Vec<(String, i64, i64, i32)> = sqlx::query_as(
+    pub async fn get_followers(&self, me: &Pubkey) -> Result<Vec<SocialGraphEntry>, AppError> {
+        let rows: Vec<(Pubkey, i64, i64, i32)> = sqlx::query_as(
             "SELECT follower, first_seen, last_seen, is_online FROM social_graph
              WHERE followee=?1 AND first_seen IS NOT NULL
              ORDER BY last_seen DESC, follower ASC",
@@ -226,7 +226,7 @@ impl Storage {
             .collect())
     }
 
-    pub async fn is_mutual(&self, me: &str, pubkey: &str) -> Result<bool, AppError> {
+    pub async fn is_mutual(&self, me: &Pubkey, pubkey: &Pubkey) -> Result<bool, AppError> {
         Ok(self.is_following(me, pubkey).await? && self.is_approved_follower(pubkey).await?)
     }
 
@@ -236,9 +236,9 @@ impl Storage {
     /// Public: none (content is sent on the gossip topic). Blocked users are excluded.
     pub async fn get_push_recipients(
         &self,
-        me: &str,
+        me: &Pubkey,
         visibility: Visibility,
-    ) -> Result<Vec<String>, AppError> {
+    ) -> Result<Vec<Pubkey>, AppError> {
         let sql = match visibility {
             Visibility::Public => return Ok(Vec::new()),
             Visibility::Listed => {
@@ -259,7 +259,7 @@ impl Storage {
                  ORDER BY fr.pubkey"
             }
         };
-        let recipients: Vec<String> = sqlx::query_scalar(sql)
+        let recipients: Vec<Pubkey> = sqlx::query_scalar(sql)
             .bind(me)
             .fetch_all(&self.pool)
             .await?;
@@ -274,7 +274,7 @@ impl Storage {
     /// `MAX_REMOTE_LIST_ENTRIES` are stored. Nothing is written to `social_graph`.
     pub async fn cache_remote_list(
         &self,
-        remote_pubkey: &str,
+        remote_pubkey: &Pubkey,
         kind: RemoteListKind,
         entries: &[SocialGraphEntry],
         hidden: bool,
@@ -288,11 +288,7 @@ impl Storage {
             .execute(&mut *tx)
             .await?;
 
-        for entry in entries
-            .iter()
-            .filter(|e| is_valid_pubkey(&e.pubkey))
-            .take(MAX_REMOTE_LIST_ENTRIES)
-        {
+        for entry in entries.iter().take(MAX_REMOTE_LIST_ENTRIES) {
             sqlx::query(
                 "INSERT OR IGNORE INTO remote_social_graph
                     (owner, kind, pubkey, followed_at, first_seen, last_seen)
@@ -354,7 +350,7 @@ impl Storage {
     /// The cached list `kind` of `remote_pubkey`, or `None` if it was never fetched.
     pub async fn get_cached_remote_list(
         &self,
-        remote_pubkey: &str,
+        remote_pubkey: &Pubkey,
         kind: RemoteListKind,
     ) -> Result<Option<CachedRemoteSocial>, AppError> {
         let meta_sql = match kind {
@@ -384,7 +380,7 @@ impl Storage {
                  WHERE owner = ?1 AND kind = ?2 ORDER BY last_seen DESC, pubkey ASC"
             }
         };
-        let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(order)
+        let rows: Vec<(Pubkey, i64, i64, i64)> = sqlx::query_as(order)
             .bind(remote_pubkey)
             .bind(kind.as_str())
             .fetch_all(&self.pool)

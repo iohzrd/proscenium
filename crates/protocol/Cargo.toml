@@ -8,7 +8,17 @@ getrandom = { workspace = true }
 hex = { workspace = true }
 iroh = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+postcard = { workspace = true }
 sha2 = { workspace = true }
+sqlx = { workspace = true, optional = true }
 iroh-gossip = { workspace = true }
 zeroize = { workspace = true }
+
+[features]
+# SQLite TEXT encoding of keys, ids, signatures and hashes.
+sqlx = ["dep:sqlx"]
+# Named keys and ids for tests.
+test-util = []
+
+[dev-dependencies]
+serde_json = { workspace = true }

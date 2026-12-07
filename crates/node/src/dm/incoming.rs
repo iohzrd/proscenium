@@ -3,7 +3,7 @@ use crate::host::AppEvent;
 use crate::storage::{ReceivedDm, Storage};
 use iroh::EndpointId;
 use protocol::{
-    DmAck, DmEnvelope, DmPayload, StoredMessage, is_valid_id, now_millis, short_id,
+    DmAck, DmEnvelope, DmPayload, Pubkey, StoredMessage, now_millis, short_id,
     verify_linked_devices_announcement,
 };
 
@@ -14,31 +14,20 @@ use super::{CallSignal, DmHandler, validate_direct_message};
 fn validate_payload(payload: &DmPayload) -> Result<(), String> {
     match payload {
         DmPayload::Message(message) => validate_direct_message(message),
-        DmPayload::Typing => Ok(()),
-        DmPayload::Read { message_id } | DmPayload::Delivered { message_id } => {
-            if is_valid_id(message_id) {
-                Ok(())
-            } else {
-                Err("invalid message id in receipt".to_string())
-            }
-        }
-        DmPayload::CallOffer { call_id, .. }
-        | DmPayload::CallAnswer { call_id }
-        | DmPayload::CallReject { call_id }
-        | DmPayload::CallHangup { call_id } => {
-            if is_valid_id(call_id) {
-                Ok(())
-            } else {
-                Err("invalid call id".to_string())
-            }
-        }
+        DmPayload::Typing
+        | DmPayload::Read { .. }
+        | DmPayload::Delivered { .. }
+        | DmPayload::CallOffer { .. }
+        | DmPayload::CallAnswer { .. }
+        | DmPayload::CallReject { .. }
+        | DmPayload::CallHangup { .. } => Ok(()),
     }
 }
 
 /// Reason to refuse `envelope` received from the device `remote` by `me`, or `None` if
 /// it passes: the recipient is `me`, the sender is another user, and `sender_devices`
 /// verifies and lists `remote`.
-fn envelope_refusal(envelope: &DmEnvelope, remote: &str, me: &str) -> Option<&'static str> {
+fn envelope_refusal(envelope: &DmEnvelope, remote: &Pubkey, me: &Pubkey) -> Option<&'static str> {
     if envelope.recipient != me {
         Some("the envelope is for another user")
     } else if envelope.sender_devices.master_pubkey == me {
@@ -79,10 +68,10 @@ impl DmHandler {
     ) -> Result<DmAck, AppError> {
         let me = self.identity.read().await.master_pubkey.clone();
         let sender = envelope.sender_devices.master_pubkey.clone();
-        if let Some(reason) = envelope_refusal(&envelope, &remote.to_string(), &me) {
+        if let Some(reason) = envelope_refusal(&envelope, &Pubkey::from(remote), &me) {
             log::warn!(
                 "[dm] rejecting envelope from node {}: {reason}",
-                short_id(&remote.to_string())
+                short_id(&Pubkey::from(remote))
             );
             return Ok(DmAck::Rejected);
         }
@@ -197,7 +186,7 @@ impl DmHandler {
         if cache_list
             && let Err(e) = self
                 .storage
-                .cache_peer_announcement(&envelope.sender_devices, Some(&remote.to_string()))
+                .cache_peer_announcement(&envelope.sender_devices, Some(&Pubkey::from(remote)))
                 .await
         {
             log::warn!(
@@ -218,9 +207,8 @@ impl DmHandler {
 mod tests {
     use super::*;
     use iroh::SecretKey;
-    use protocol::{
-        DeviceEntry, DirectMessage, LinkedDevicesAnnouncement, sign_linked_devices_announcement,
-    };
+    use protocol::test_util::*;
+    use protocol::{DeviceEntry, LinkedDevicesAnnouncement, sign_linked_devices_announcement};
 
     struct Party {
         master: SecretKey,
@@ -235,12 +223,12 @@ mod tests {
             }
         }
 
-        fn pubkey(&self) -> String {
-            self.master.public().to_string()
+        fn pubkey(&self) -> Pubkey {
+            Pubkey::from(self.master.public())
         }
 
-        fn node_id(&self) -> String {
-            self.device.public().to_string()
+        fn node_id(&self) -> Pubkey {
+            Pubkey::from(self.device.public())
         }
 
         fn devices(&self) -> LinkedDevicesAnnouncement {
@@ -253,7 +241,7 @@ mod tests {
                 }],
                 removed: vec![],
                 version: 1,
-                signature: String::new(),
+                signature: Signature::default(),
             };
             sign_linked_devices_announcement(&mut announcement, &self.master);
             announcement
@@ -272,8 +260,9 @@ mod tests {
     fn envelope_fields_are_checked() {
         let (alice, bob) = (Party::new(1), Party::new(2));
         let valid = alice.envelope_to(&bob);
-        let check =
-            |envelope: &DmEnvelope, remote: &str| envelope_refusal(envelope, remote, &bob.pubkey());
+        let check = |envelope: &DmEnvelope, remote: &Pubkey| {
+            envelope_refusal(envelope, remote, &bob.pubkey())
+        };
         assert_eq!(check(&valid, &alice.node_id()), None);
 
         // Sent by a device the sender's list does not list.
@@ -295,53 +284,5 @@ mod tests {
         // From the local identity.
         let own = bob.envelope_to(&bob);
         assert!(envelope_refusal(&own, &bob.node_id(), &bob.pubkey()).is_some());
-    }
-
-    const ID: &str = "0123456789abcdef0123456789abcdef";
-
-    #[test]
-    fn payload_ids_are_validated() {
-        assert!(validate_payload(&DmPayload::Typing).is_ok());
-        assert!(
-            validate_payload(&DmPayload::Read {
-                message_id: ID.to_string()
-            })
-            .is_ok()
-        );
-        assert!(
-            validate_payload(&DmPayload::Read {
-                message_id: "x".to_string()
-            })
-            .is_err()
-        );
-        assert!(
-            validate_payload(&DmPayload::Delivered {
-                message_id: ID.to_uppercase()
-            })
-            .is_err()
-        );
-        assert!(
-            validate_payload(&DmPayload::CallOffer {
-                call_id: ID.to_string(),
-                video: false
-            })
-            .is_ok()
-        );
-        assert!(
-            validate_payload(&DmPayload::CallHangup {
-                call_id: String::new()
-            })
-            .is_err()
-        );
-        assert!(
-            validate_payload(&DmPayload::Message(DirectMessage {
-                id: "short".to_string(),
-                content: String::new(),
-                timestamp: 0,
-                media: vec![],
-                reply_to: None,
-            }))
-            .is_err()
-        );
     }
 }

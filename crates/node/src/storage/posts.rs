@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use protocol::{MediaAttachment, Post};
+use protocol::{Id, MediaAttachment, Post, Pubkey, Signature};
 use sqlx::Row;
 
 use super::{Cursor, Storage, page_limit, sql_timestamp};
@@ -64,7 +64,7 @@ impl Storage {
     /// `validate_post` requires the id to be a hash of the post content including the author,
     /// so at most one validated post has a given id. If rows of several authors share an id,
     /// the row with the smallest author key is returned.
-    pub async fn get_post_by_id(&self, id: &str) -> Result<Option<Post>, AppError> {
+    pub async fn get_post_by_id(&self, id: &Id) -> Result<Option<Post>, AppError> {
         let sql = format!("SELECT {POST_COLUMNS} FROM posts WHERE id=?1 ORDER BY author LIMIT 1");
         let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(id)
@@ -78,7 +78,7 @@ impl Storage {
     /// `before` selects the rows after that position in this order.
     pub async fn get_feed(
         &self,
-        viewer: &str,
+        viewer: &Pubkey,
         limit: usize,
         before: Option<Cursor<'_>>,
     ) -> Result<Vec<Post>, AppError> {
@@ -109,7 +109,7 @@ impl Storage {
     /// sync merges bookmark rows by `last_changed_at` and needs the row to carry the removal.
     pub(super) async fn delete_post_dependents(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        id: &str,
+        id: &Id,
     ) -> Result<(), AppError> {
         sqlx::query("DELETE FROM interactions WHERE target_post_id=?1")
             .bind(id)
@@ -138,9 +138,9 @@ impl Storage {
     /// delete issued by one author cannot remove rows that refer to another author's post.
     pub async fn delete_post(
         &self,
-        author: &str,
-        id: &str,
-        signature: &str,
+        author: &Pubkey,
+        id: &Id,
+        signature: &Signature,
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let result = sqlx::query("DELETE FROM posts WHERE author=?1 AND id=?2")
@@ -162,7 +162,7 @@ impl Storage {
     ///
     /// Interactions and bookmarks are kept: this removes the local copies of posts that
     /// still exist on their author's devices.
-    pub async fn delete_posts_by_author(&self, author: &str) -> Result<u64, AppError> {
+    pub async fn delete_posts_by_author(&self, author: &Pubkey) -> Result<u64, AppError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "DELETE FROM notifications WHERE post_id IN (SELECT id FROM posts WHERE author=?1) OR target_post_id IN (SELECT id FROM posts WHERE author=?1)",
@@ -179,7 +179,7 @@ impl Storage {
     }
 
     /// True if `author` has a repost (no text, no media) of `target_post_id`.
-    pub async fn has_repost(&self, author: &str, target_post_id: &str) -> Result<bool, AppError> {
+    pub async fn has_repost(&self, author: &Pubkey, target_post_id: &Id) -> Result<bool, AppError> {
         let sql = format!(
             "SELECT EXISTS(SELECT 1 FROM posts WHERE author=?1 AND quote_of=?2 AND {IS_PURE_REPOST})"
         );
@@ -196,15 +196,15 @@ impl Storage {
     /// `sign`, in one transaction. Quotes are kept. Returns the ids of the deleted posts.
     pub async fn delete_repost_by_target(
         &self,
-        author: &str,
-        target_post_id: &str,
-        sign: impl Fn(&str) -> String,
-    ) -> Result<Vec<String>, AppError> {
+        author: &Pubkey,
+        target_post_id: &Id,
+        sign: impl Fn(&Id) -> Signature,
+    ) -> Result<Vec<Id>, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let sql = format!(
             "DELETE FROM posts WHERE author=?1 AND quote_of=?2 AND {IS_PURE_REPOST} RETURNING id"
         );
-        let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        let ids: Vec<Id> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(author)
             .bind(target_post_id)
             .fetch_all(&mut *tx)
@@ -221,7 +221,7 @@ impl Storage {
     /// `before` selects the rows after that position in this order.
     pub async fn get_posts_by_author(
         &self,
-        author: &str,
+        author: &Pubkey,
         limit: usize,
         before: Option<Cursor<'_>>,
         media_filter: Option<&str>,
@@ -253,7 +253,7 @@ impl Storage {
         Self::rows_to_posts(&rows)
     }
 
-    pub async fn get_post_ids_by_author(&self, author: &str) -> Result<Vec<String>, AppError> {
+    pub async fn get_post_ids_by_author(&self, author: &Pubkey) -> Result<Vec<Id>, AppError> {
         let rows =
             sqlx::query("SELECT id FROM posts WHERE author=?1 ORDER BY timestamp ASC, id ASC")
                 .bind(author)
@@ -262,7 +262,7 @@ impl Storage {
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
-    pub async fn count_posts_by_author(&self, author: &str) -> Result<u64, AppError> {
+    pub async fn count_posts_by_author(&self, author: &Pubkey) -> Result<u64, AppError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE author=?1")
             .bind(author)
             .fetch_one(&self.pool)
@@ -270,7 +270,7 @@ impl Storage {
         Ok(count as u64)
     }
 
-    pub async fn newest_post_timestamp(&self, author: &str) -> Result<u64, AppError> {
+    pub async fn newest_post_timestamp(&self, author: &Pubkey) -> Result<u64, AppError> {
         let ts: Option<i64> =
             sqlx::query_scalar("SELECT MAX(timestamp) FROM posts WHERE author=?1")
                 .bind(author)
@@ -279,7 +279,7 @@ impl Storage {
         Ok(ts.unwrap_or(0) as u64)
     }
 
-    pub async fn count_posts_after(&self, author: &str, after_ts: u64) -> Result<u64, AppError> {
+    pub async fn count_posts_after(&self, author: &Pubkey, after_ts: u64) -> Result<u64, AppError> {
         let count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE author=?1 AND timestamp > ?2")
                 .bind(author)
@@ -293,7 +293,7 @@ impl Storage {
     /// `(timestamp, id)` ascending. `after` selects the rows after that position.
     pub async fn get_replies(
         &self,
-        parent_post_id: &str,
+        parent_post_id: &Id,
         limit: usize,
         after: Option<Cursor<'_>>,
     ) -> Result<Vec<Post>, AppError> {

@@ -18,7 +18,7 @@ use gpui_kit::{
     TestSupportExt, Window, div, img, prelude::*,
 };
 use node::api;
-use protocol::{MediaAttachment, Post, short_id};
+use protocol::{BlobHash, Id, MediaAttachment, Post, Pubkey, short_id};
 
 /// Characters of a replied-to post shown above the reply.
 const REPLY_PREVIEW_CHARS: usize = 100;
@@ -26,7 +26,7 @@ const REPLY_PREVIEW_CHARS: usize = 100;
 /// Characters of a quoted post shown under the quote.
 const QUOTE_PREVIEW_CHARS: usize = 200;
 
-pub fn avatar(cache: &Cache, pubkey: &str) -> Avatar {
+pub fn avatar(cache: &Cache, pubkey: &Pubkey) -> Avatar {
     let avatar = Avatar::new().name(cache.display_name(pubkey));
     match cache.avatar(pubkey) {
         Some(image) => avatar.src(image),
@@ -35,8 +35,8 @@ pub fn avatar(cache: &Cache, pubkey: &str) -> Avatar {
 }
 
 /// The avatar and name of `pubkey`, which open their profile when clicked.
-pub fn author(id: impl Into<ElementId>, pubkey: &str, cache: &Cache) -> impl IntoElement {
-    let target = pubkey.to_string();
+pub fn author(id: impl Into<ElementId>, pubkey: &Pubkey, cache: &Cache) -> impl IntoElement {
+    let target = pubkey.clone();
     h_flex()
         .id(id)
         .test_support()
@@ -63,7 +63,7 @@ pub fn body(id: impl Into<ElementId>, text: &str, cache: &Cache) -> TextView {
         .selectable(true)
         .on_link_click(|url, _, _, cx| {
             if let Some(pubkey) = mention_link_pubkey(url) {
-                open_profile(pubkey.to_string(), cx);
+                open_profile(pubkey, cx);
             } else if url.starts_with("https://") || url.starts_with("http://") {
                 cx.open_url(url);
             }
@@ -103,7 +103,7 @@ pub fn post_card(
     let theme = cx.theme();
     let data = cache.read(cx);
     let repost = is_repost(post);
-    let quoted = post.quote_of.as_deref().and_then(|id| data.post(id));
+    let quoted = post.quote_of.as_ref().and_then(|id| data.post(id));
     let shown = match quoted {
         Some(quoted) if repost => quoted,
         _ => post,
@@ -160,7 +160,7 @@ pub fn post_card(
         } else {
             let original = post
                 .quote_of_author
-                .as_deref()
+                .as_ref()
                 .map_or_else(|| SharedString::from("a post"), |a| data.display_name(a));
             format!("Reposted {original}")
         };
@@ -172,12 +172,7 @@ pub fn post_card(
         );
     }
     card = card.child(header);
-    if repost
-        && post
-            .quote_of
-            .as_deref()
-            .is_some_and(|id| data.is_missing(id))
-    {
+    if repost && post.quote_of.as_ref().is_some_and(|id| data.is_missing(id)) {
         card = card.child(
             div()
                 .text_sm()
@@ -185,7 +180,7 @@ pub fn post_card(
                 .child("Reposted post unavailable"),
         );
     }
-    if let Some(parent) = shown.reply_to.as_deref().filter(|_| reply_context) {
+    if let Some(parent) = shown.reply_to.as_ref().filter(|_| reply_context) {
         card = card.child(reply_context_line(&post.id, parent, data, cx));
     }
     if !shown.content.is_empty() {
@@ -214,7 +209,7 @@ pub fn post_card(
         card = card.child(quoted_post(&post.id, quoted, data, cx));
     } else if let Some(id) = post
         .quote_of
-        .as_deref()
+        .as_ref()
         .filter(|id| !repost && data.is_missing(id))
     {
         card = card.child(
@@ -230,7 +225,7 @@ pub fn post_card(
                 .cursor_pointer()
                 .child("Quoted post unavailable")
                 .on_click({
-                    let id = id.to_string();
+                    let id = id.clone();
                     move |_, _, cx| open_thread(id.clone(), cx)
                 }),
         );
@@ -239,7 +234,7 @@ pub fn post_card(
 }
 
 /// Delete the user's post `id` once the user confirms. A failure is shown under the post.
-fn delete(id: String, cache: Entity<Cache>, window: &mut Window, cx: &mut App) {
+fn delete(id: Id, cache: Entity<Cache>, window: &mut Window, cx: &mut App) {
     let answer = window.prompt(
         PromptLevel::Warning,
         "Delete this post?",
@@ -268,7 +263,7 @@ fn delete(id: String, cache: Entity<Cache>, window: &mut Window, cx: &mut App) {
 
 /// The post that the list entry `card` replies to, `parent`: its author and the start of
 /// its text once loaded. Clicking it opens the parent's thread.
-fn reply_context_line(card: &str, parent: &str, cache: &Cache, cx: &App) -> impl IntoElement {
+fn reply_context_line(card: &Id, parent: &Id, cache: &Cache, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let line = match cache.post(parent) {
         Some(parent) if parent.content.is_empty() => {
@@ -281,7 +276,7 @@ fn reply_context_line(card: &str, parent: &str, cache: &Cache, cx: &App) -> impl
         ),
         None => "In reply to a post".to_string(),
     };
-    let parent = parent.to_string();
+    let parent = parent.clone();
     div()
         .id(SharedString::from(format!("context-{card}")))
         .test_support()
@@ -300,7 +295,7 @@ fn reply_context_line(card: &str, parent: &str, cache: &Cache, cx: &App) -> impl
 }
 
 /// The post quoted by the list entry `card`: its author and the start of its text.
-fn quoted_post(card: &str, post: &Post, cache: &Cache, cx: &App) -> impl IntoElement {
+fn quoted_post(card: &Id, post: &Post, cache: &Cache, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let id = post.id.clone();
     v_flex()
@@ -361,7 +356,7 @@ fn post_actions(
     let data = cache.read(cx);
     let engagement = data.engagement(&post.id)?;
     let counts = &engagement.counts;
-    let card = entry.id.as_str();
+    let card = &entry.id;
     let action = |action: PostAction, label: &str, count: u32, active: bool| {
         let name = match action {
             PostAction::Like => "like",
@@ -640,7 +635,7 @@ pub fn attachment_view(
 }
 
 /// Downloads the picture `ticket` again from its provider, without the local copy.
-fn redownload_button(hash: &str, ticket: &str, cache: Entity<Cache>) -> Button {
+fn redownload_button(hash: &BlobHash, ticket: &str, cache: Entity<Cache>) -> Button {
     let ticket = ticket.to_string();
     Button::new(SharedString::from(format!("redownload-{hash}")))
         .label("Re-download")
@@ -724,6 +719,7 @@ mod tests {
         WindowBounds, WindowOptions, point, px, size,
     };
     use protocol::MediaAttachment;
+    use protocol::test_util::*;
 
     struct Body {
         cache: Entity<Cache>,
@@ -814,7 +810,7 @@ mod tests {
     fn attachment_size_in(
         attachment: MediaAttachment,
         scope: &'static str,
-        id: Option<&'static str>,
+        id: Option<&str>,
         width: Pixels,
         cx: &mut TestAppContext,
     ) -> Size<Pixels> {
@@ -845,7 +841,10 @@ mod tests {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             match id {
-                Some(id) => window.within(scope).find(id).bounds().size,
+                Some(id) => {
+                    let id = SharedString::from(id.to_string());
+                    window.within(scope).find(id).bounds().size
+                }
                 None => window.find(scope).bounds().size,
             }
         })
@@ -854,7 +853,7 @@ mod tests {
 
     fn attachment(mime_type: &str, filename: &str) -> MediaAttachment {
         MediaAttachment {
-            hash: "h".into(),
+            hash: BlobHash::default(),
             ticket: "t".into(),
             mime_type: mime_type.into(),
             filename: filename.into(),
@@ -931,10 +930,22 @@ mod tests {
         cx.update(gpui_kit::init);
         let image = || attachment("image/png", "landscape.png");
         assert_eq!(
-            attachment_size_in(image(), "row", Some("image-h"), px(700.), cx),
+            attachment_size_in(
+                image(),
+                "row",
+                Some(&format!("image-{}", BlobHash::default())),
+                px(700.),
+                cx
+            ),
             size(px(480.), px(320.))
         );
-        let narrow = attachment_size_in(image(), "row", Some("image-h"), px(200.), cx);
+        let narrow = attachment_size_in(
+            image(),
+            "row",
+            Some(&format!("image-{}", BlobHash::default())),
+            px(200.),
+            cx,
+        );
         assert_eq!(narrow.width, px(200.));
         assert!(
             (narrow.height.as_f32() - 200. / 1.5).abs() < 1.,
@@ -946,7 +957,13 @@ mod tests {
     fn a_chat_bubble_is_as_tall_as_its_narrowed_image(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let image = || attachment("image/png", "landscape.png");
-        let image_size = attachment_size_in(image(), "bubble", Some("image-h"), px(300.), cx);
+        let image_size = attachment_size_in(
+            image(),
+            "bubble",
+            Some(&format!("image-{}", BlobHash::default())),
+            px(300.),
+            cx,
+        );
         let bubble = attachment_size_in(image(), "bubble", None, px(300.), cx);
         assert!(
             bubble.height < image_size.height + px(40.),
@@ -958,7 +975,13 @@ mod tests {
     fn a_file_box_stays_within_a_narrow_column(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let video = attachment("video/mp4", &format!("{}.mp4", "long-name-".repeat(8)));
-        let size = attachment_size_in(video, "row", Some("attachment-h"), px(150.), cx);
+        let size = attachment_size_in(
+            video,
+            "row",
+            Some(&format!("attachment-{}", BlobHash::default())),
+            px(150.),
+            cx,
+        );
         assert!(size.width <= px(150.), "{size:?}");
     }
 
@@ -973,7 +996,7 @@ mod tests {
     #[gpui_kit::test]
     fn body_markdown_renders_the_text_literally(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let pk = "ab".repeat(32);
+        let pk = pk("bea");
         let mention = format!("hi @{pk}, see https://example.com/a_b.");
         let cases = [
             ("# not a heading", "# not a heading"),
@@ -1035,7 +1058,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_narrow_header_truncates_the_key_before_the_name(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let author = "ab".repeat(32);
+        let author = pk("author");
         let (window, view) = cx.update(|cx| {
             let cache = cx.new(|cx| {
                 let mut cache = Cache::new(cx);
@@ -1046,13 +1069,13 @@ mod tests {
                     avatar_ticket: None,
                     visibility: Default::default(),
                     updated_at: 0,
-                    signature: String::new(),
+                    signature: Signature::default(),
                 };
                 cache.insert_profile(author.clone(), profile, cx);
                 cache
             });
             let post = Post {
-                id: "p".into(),
+                id: id("p"),
                 author: author.clone(),
                 content: "Post".into(),
                 timestamp: protocol::now_millis() - 13 * 60_000,
@@ -1061,7 +1084,7 @@ mod tests {
                 reply_to_author: None,
                 quote_of: None,
                 quote_of_author: None,
-                signature: String::new(),
+                signature: Signature::default(),
             };
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -1083,7 +1106,14 @@ mod tests {
             cx.run_until_parked();
             cx.update_window(window, |_, window, cx| {
                 window.render_frame(cx);
-                ["card", "author-p", "short-id-p", "time-p"].map(|id| window.find(id).bounds())
+                let p = id("p");
+                [
+                    "card".to_string(),
+                    format!("author-{p}"),
+                    format!("short-id-{p}"),
+                    format!("time-{p}"),
+                ]
+                .map(|id| window.find(SharedString::from(id)).bounds())
             })
             .expect("test window")
         };

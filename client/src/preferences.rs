@@ -25,6 +25,7 @@ use gpui_kit::{
 use node::api;
 use node::error::CmdResult;
 use node::types::ServerEntry;
+use protocol::Pubkey;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -229,7 +230,7 @@ fn list_devices() -> (Vec<Device>, Vec<Device>) {
 }
 
 pub struct PreferencesView {
-    node_id: Option<String>,
+    node_id: Option<Pubkey>,
     servers: Vec<ServerEntry>,
     privacy: HashMap<Privacy, bool>,
     privacy_loaded: bool,
@@ -705,8 +706,9 @@ impl PreferencesView {
                     })
             };
         let pubkey = Node::global(cx).pubkey().to_string();
+        let node_id = self.node_id.as_ref().map(ToString::to_string);
         Self::section("Identity", cx)
-            .child(row("node-id", "Node ID", self.node_id.clone(), cx))
+            .child(row("node-id", "Node ID", node_id, cx))
             .child(row("pubkey", "Public Key", Some(pubkey), cx))
             .child(div().text_xs().text_color(muted).child(
                 "Node ID is your transport address (share to connect). Public Key is your \
@@ -1219,7 +1221,7 @@ mod tests {
         );
         click(window, "copy-pubkey", cx);
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied, Some(node.pubkey()));
+        assert_eq!(copied, Some(node.pubkey().to_string()));
         assert!(shows(window, "audio-input", cx));
 
         assert!(view.read_with(cx, |view, _| view.privacy_value(Privacy::ShareFollows)));

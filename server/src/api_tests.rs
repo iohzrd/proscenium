@@ -107,7 +107,7 @@ async fn registration_lifecycle_over_http() {
     let request = user.registration(URL, now, Visibility::Public, None);
     let reply = app.send_json(Method::POST, REGISTER, &request).await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
-    assert_eq!(reply.json()["pubkey"], pk.as_str());
+    assert_eq!(reply.json()["pubkey"], pk.to_string());
     assert!(app.manager.has_subscription(pk).await);
 
     // The same body again is a replay.

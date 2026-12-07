@@ -6,7 +6,9 @@ use crate::error::AppError;
 use crate::host::AppEvent;
 use crate::storage::Storage;
 use iroh::EndpointId;
-use protocol::{DirectMessage, DmAck, DmEnvelope, DmPayload, StoredMessage, now_millis, short_id};
+use protocol::{
+    DirectMessage, DmAck, DmEnvelope, DmPayload, Id, Pubkey, StoredMessage, now_millis, short_id,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -125,7 +127,7 @@ impl DmHandler {
             }
         };
 
-        let mut failed_peers: HashSet<String> = HashSet::new();
+        let mut failed_peers: HashSet<Pubkey> = HashSet::new();
         for (message_id, peer_pubkey, attempts) in entries {
             if failed_peers.contains(&peer_pubkey) {
                 continue;
@@ -156,13 +158,15 @@ impl DmHandler {
             reply_to: message.reply_to.clone(),
         };
         super::validate_direct_message(&direct_message)?;
-        let payload_json = serde_json::to_string(&DmPayload::Message(direct_message))?;
-        if payload_json.len() > MAX_DM_PAYLOAD_LEN {
+        let payload = DmPayload::Message(direct_message);
+        let encoded_len = protocol::to_wire(&payload)?.len();
+        if encoded_len > MAX_DM_PAYLOAD_LEN {
             return Err(AppError::Other(format!(
-                "message too large: {} bytes serialized (max {MAX_DM_PAYLOAD_LEN})",
-                payload_json.len()
+                "message too large: {encoded_len} bytes encoded (max {MAX_DM_PAYLOAD_LEN})"
             )));
         }
+        // The outbox stores the payload as JSON text.
+        let payload_json = serde_json::to_string(&payload)?;
 
         // The flush loop must not select the entry while the first attempt is running.
         let first_flush_at = now_millis()
@@ -186,7 +190,11 @@ impl DmHandler {
 
     /// Send a typing signal or read receipt to every device of `peer_pubkey` without
     /// storing or queueing it. Returns an error unless a device answered `DmAck::Ok`.
-    pub async fn send_signal(&self, peer_pubkey: &str, payload: DmPayload) -> Result<(), AppError> {
+    pub async fn send_signal(
+        &self,
+        peer_pubkey: &Pubkey,
+        payload: DmPayload,
+    ) -> Result<(), AppError> {
         self.send_unqueued(peer_pubkey, Target::AllDevices, &payload)
             .await
     }
@@ -196,7 +204,7 @@ impl DmHandler {
     /// answered `DmAck::Ok`.
     pub async fn send_call_signal(
         &self,
-        peer_pubkey: &str,
+        peer_pubkey: &Pubkey,
         device: Option<EndpointId>,
         payload: DmPayload,
     ) -> Result<(), AppError> {
@@ -206,7 +214,7 @@ impl DmHandler {
 
     async fn send_unqueued(
         &self,
-        peer_pubkey: &str,
+        peer_pubkey: &Pubkey,
         target: Target,
         payload: &DmPayload,
     ) -> Result<(), AppError> {
@@ -223,8 +231,8 @@ impl DmHandler {
     /// `attempts` is the entry's number of failed attempts so far.
     async fn deliver_queued(
         &self,
-        message_id: &str,
-        peer_pubkey: &str,
+        message_id: &Id,
+        peer_pubkey: &Pubkey,
         attempts: u32,
     ) -> QueuedOutcome {
         // Read the payload at send time: the entry may have been delivered or deleted
@@ -309,7 +317,7 @@ impl DmHandler {
 
     /// Mark a message the local user sent to `peer_pubkey` as delivered, remove its
     /// outbox entry and emit `AppEvent::DmDelivered`.
-    async fn mark_delivered(&self, peer_pubkey: &str, message_id: &str) {
+    async fn mark_delivered(&self, peer_pubkey: &Pubkey, message_id: &Id) {
         let my_pubkey = self.identity.read().await.master_pubkey.clone();
         let conv_id = Storage::conversation_id(&my_pubkey, peer_pubkey);
         match self
@@ -319,7 +327,7 @@ impl DmHandler {
         {
             Ok(true) => {
                 self.host.emit(AppEvent::DmDelivered {
-                    message_id: message_id.to_string(),
+                    message_id: message_id.clone(),
                 });
             }
             // The message was deleted while it was being sent; its outbox entry went
@@ -334,7 +342,7 @@ impl DmHandler {
 
     /// Clear the retry delay of the entries queued for `peer_pubkey` and wake the flush
     /// loop if any entry changed. Called when the peer answered or sent an envelope.
-    pub(super) async fn retry_peer_outbox_now(&self, peer_pubkey: &str) {
+    pub(super) async fn retry_peer_outbox_now(&self, peer_pubkey: &Pubkey) {
         match self
             .storage
             .make_peer_outbox_due(peer_pubkey, now_millis())
@@ -359,13 +367,13 @@ impl DmHandler {
     /// a queued payload is sent again later.
     async fn deliver(
         &self,
-        peer_master_pubkey: &str,
+        peer_master_pubkey: &Pubkey,
         target: Target,
         payload: &DmPayload,
     ) -> Result<Delivery, AppError> {
         tokio::time::timeout(DM_SEND_TIMEOUT, async {
             let envelope = DmEnvelope {
-                recipient: peer_master_pubkey.to_string(),
+                recipient: peer_master_pubkey.clone(),
                 sender_devices: crate::announcement::build_own_announcement(
                     &self.storage,
                     &self.identity,
@@ -373,7 +381,7 @@ impl DmHandler {
                 .await?,
                 payload: payload.clone(),
             };
-            let frame: Arc<[u8]> = serde_json::to_vec(&envelope)?.into();
+            let frame: Arc<[u8]> = protocol::to_wire(&envelope)?.into();
             let devices = match target {
                 Target::Device(device) => vec![device],
                 Target::AllDevices | Target::FirstDevice => {
@@ -433,11 +441,11 @@ impl DmHandler {
     /// Send one envelope `frame` to `device` and return its answer.
     async fn send_frame(&self, device: EndpointId, frame: &[u8]) -> Result<DmAck, AppError> {
         let answer = self.exchange(device, frame, ACK_TIMEOUT).await;
-        let ack = answer.and_then(|answer| Ok(serde_json::from_slice::<DmAck>(&answer)?));
+        let ack = answer.and_then(|answer| Ok(protocol::from_wire::<DmAck>(&answer)?));
         if let Err(e) = &ack {
             log::debug!(
                 "[dm] no acknowledgement from node {}: {e}",
-                short_id(&device.to_string())
+                short_id(&device)
             );
         }
         ack

@@ -1,6 +1,6 @@
 use crate::content::{Token, tokenize};
 use maud::{DOCTYPE, Markup, PreEscaped, html};
-use protocol::truncate_chars;
+use protocol::Pubkey;
 
 pub fn page(title: &str, server_name: &str, content: Markup) -> Markup {
     html! {
@@ -58,20 +58,10 @@ pub fn format_time(timestamp_ms: u64) -> String {
     }
 }
 
-/// First 6 and last 6 characters of `pubkey` joined by `...`; the whole string if it
-/// has at most 12 characters.
-pub fn short_pubkey(pubkey: &str) -> String {
-    if pubkey.chars().count() <= 12 {
-        return pubkey.to_string();
-    }
-    let head = truncate_chars(pubkey, 6);
-    let tail_start = pubkey
-        .char_indices()
-        .rev()
-        .nth(5)
-        .map_or(0, |(index, _)| index);
-    let tail = pubkey.get(tail_start..).unwrap_or("");
-    format!("{head}...{tail}")
+/// First 6 and last 6 hex digits of `pubkey` joined by `...`.
+pub fn short_pubkey(pubkey: &Pubkey) -> String {
+    let hex = pubkey.to_string();
+    format!("{}...{}", &hex[..6], &hex[hex.len() - 6..])
 }
 
 /// Render post text: each URL and hashtag token becomes a link, all other text is
@@ -399,14 +389,12 @@ mod tests {
     }
 
     #[test]
-    fn short_pubkey_cuts_on_char_boundaries() {
-        assert_eq!(short_pubkey("abcdefghijkl"), "abcdefghijkl");
-        assert_eq!(short_pubkey("abcdefghijklmnop"), "abcdef...klmnop");
-        // 5 ASCII characters, one 4-byte character, 8 ASCII characters.
+    fn short_pubkey_keeps_six_hex_digits_at_each_end() {
+        let key = Pubkey::from(iroh::SecretKey::from_bytes(&[1u8; 32]).public());
+        let hex = key.to_string();
         assert_eq!(
-            short_pubkey("aaaaa\u{10348}bbbbbbbb"),
-            "aaaaa\u{10348}...bbbbbb"
+            short_pubkey(&key),
+            format!("{}...{}", &hex[..6], &hex[58..])
         );
-        assert_eq!(short_pubkey(""), "");
     }
 }

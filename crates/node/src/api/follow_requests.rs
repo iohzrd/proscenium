@@ -1,6 +1,6 @@
 use crate::error::CmdResult;
 use crate::state::AppState;
-use protocol::{FollowRequestEntry, now_millis, short_id};
+use protocol::{FollowRequestEntry, Pubkey, now_millis, short_id};
 use std::sync::Arc;
 
 pub async fn get_follow_requests(state: &Arc<AppState>) -> CmdResult<Vec<FollowRequestEntry>> {
@@ -9,7 +9,7 @@ pub async fn get_follow_requests(state: &Arc<AppState>) -> CmdResult<Vec<FollowR
 
 /// Approve the pending follow request of `pubkey` and record `pubkey` as a follower.
 /// Returns `false` if no pending, unexpired request exists.
-pub async fn approve_follow_request(state: &Arc<AppState>, pubkey: String) -> CmdResult<bool> {
+pub async fn approve_follow_request(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<bool> {
     log::info!("[follow-req] approving request from {}", short_id(&pubkey));
     let my_id = state.identity.read().await.master_pubkey.clone();
     state
@@ -18,7 +18,7 @@ pub async fn approve_follow_request(state: &Arc<AppState>, pubkey: String) -> Cm
         .await
 }
 
-pub async fn deny_follow_request(state: &Arc<AppState>, pubkey: String) -> CmdResult<bool> {
+pub async fn deny_follow_request(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<bool> {
     log::info!("[follow-req] denying request from {}", short_id(&pubkey));
     state
         .storage

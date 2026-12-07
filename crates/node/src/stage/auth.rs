@@ -1,6 +1,7 @@
 use crate::audio::{TAG_CHECKPOINT, TAG_NORMAL};
 use crate::error::AppError;
 use iroh::{PublicKey, SecretKey, Signature};
+use protocol::Id;
 use sha2::{Digest, Sha256};
 
 /// Sign the chain hash every N frames (200 ms at 50 fps Opus). A listener plays a frame
@@ -38,17 +39,16 @@ fn extend_chain(chain_hash: &[u8; 32], seq: u32, timestamp: u32, opus: &[u8]) ->
 }
 
 /// Bytes the host signs at a checkpoint: domain tag, stage id, checkpoint sequence
-/// number, host time and chain hash. The stage id is a fixed-length hex string, so the
-/// NUL separators make the encoding unambiguous.
+/// number, host time and chain hash. Every field has a fixed length, so the encoding
+/// is unambiguous.
 fn checkpoint_signing_bytes(
-    stage_id: &str,
+    stage_id: &Id,
     sequence: u64,
     time_ms: u64,
     chain_hash: &[u8; 32],
 ) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(
-        CHECKPOINT_DOMAIN_TAG.len() + stage_id.len() + 2 + 16 + chain_hash.len(),
-    );
+    let mut buf =
+        Vec::with_capacity(CHECKPOINT_DOMAIN_TAG.len() + Id::LEN + 2 + 16 + chain_hash.len());
     buf.extend_from_slice(CHECKPOINT_DOMAIN_TAG);
     buf.push(0);
     buf.extend_from_slice(stage_id.as_bytes());
@@ -72,11 +72,11 @@ pub struct HostAuthState {
     sequence: u64,
     /// The host's master key.
     master_key: SecretKey,
-    stage_id: String,
+    stage_id: Id,
 }
 
 impl HostAuthState {
-    pub fn new(master_key: SecretKey, stage_id: String) -> Self {
+    pub fn new(master_key: SecretKey, stage_id: Id) -> Self {
         Self {
             chain_hash: [0u8; 32],
             sequence: 0,
@@ -185,7 +185,7 @@ pub enum AuthResult {
 /// and gaps by `MAX_RESYNCS`.
 pub struct ListenerAuthState {
     host_pubkey: PublicKey,
-    stage_id: String,
+    stage_id: Id,
     /// Chain hash after the last received frame; `None` while there is no verified chain.
     chain_hash: Option<[u8; 32]>,
     /// Frames received since the last verified checkpoint or since the stream started.
@@ -205,7 +205,7 @@ pub struct ListenerAuthState {
 impl ListenerAuthState {
     /// `checkpoint_floor` is the highest checkpoint sequence number already verified for
     /// this stage (0 if none); a checkpoint at or below it is rejected as a replay.
-    pub fn new(host_pubkey: PublicKey, stage_id: String, checkpoint_floor: u64) -> Self {
+    pub fn new(host_pubkey: PublicKey, stage_id: Id, checkpoint_floor: u64) -> Self {
         Self {
             host_pubkey,
             stage_id,
@@ -349,8 +349,9 @@ pub fn decode_checkpoint_payload(payload: &[u8]) -> Result<(Checkpoint, &[u8]), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::test_util::*;
 
-    const STAGE_ID: &str = "000102030405060708090a0b0c0d0e0f";
+    const STAGE_ID: Id = Id::from_bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     /// Host time of the first frame.
     const START_MS: u64 = 1_700_000_000_000;
     const INTERVAL: usize = CHECKPOINT_INTERVAL as usize;
@@ -372,12 +373,9 @@ mod tests {
     }
 
     impl Host {
-        fn new(key_seed: u8, stage_id: &str) -> Self {
+        fn new(key_seed: u8, stage_id: &Id) -> Self {
             Self {
-                auth: HostAuthState::new(
-                    SecretKey::from_bytes(&[key_seed; 32]),
-                    stage_id.to_string(),
-                ),
+                auth: HostAuthState::new(SecretKey::from_bytes(&[key_seed; 32]), stage_id.clone()),
                 seq: 0,
                 time_ms: START_MS,
             }
@@ -409,7 +407,7 @@ mod tests {
     }
 
     fn listener(floor: u64) -> ListenerAuthState {
-        ListenerAuthState::new(Host::public(1), STAGE_ID.to_string(), floor)
+        ListenerAuthState::new(Host::public(1), STAGE_ID, floor)
     }
 
     /// Feed `frame` as received `delay_ms` after the host produced it.
@@ -441,7 +439,7 @@ mod tests {
 
     #[test]
     fn frames_are_released_only_by_a_checkpoint_that_extends_the_verified_chain() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let frames = host.frames(3 * INTERVAL);
         let checkpoints: Vec<usize> = frames
             .iter()
@@ -467,7 +465,7 @@ mod tests {
 
     #[test]
     fn late_joiner_adopts_the_first_checkpoint_it_receives() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let frames = host.frames(5 * INTERVAL);
         let mut auth = listener(0);
         let joined = 2 * INTERVAL + 3;
@@ -480,7 +478,7 @@ mod tests {
 
     #[test]
     fn modified_payload_is_never_released_and_fails_the_stream() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let mut frames = host.frames(4 * INTERVAL);
         frames[INTERVAL + 5].payload[0] ^= 0xff;
         let mut auth = listener(0);
@@ -498,7 +496,7 @@ mod tests {
 
     #[test]
     fn modified_timestamp_header_fails_at_next_checkpoint() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let mut frames = host.frames(2 * INTERVAL);
         frames[INTERVAL + 2].timestamp ^= 1;
         let mut auth = listener(0);
@@ -511,7 +509,7 @@ mod tests {
 
     #[test]
     fn stream_without_checkpoints_is_rejected_after_the_frame_limit() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let mut frames = host.frames(100);
         // A relay that never forwards a checkpoint frame as such.
         for frame in &mut frames {
@@ -532,7 +530,7 @@ mod tests {
 
     #[test]
     fn checkpoints_stripped_after_verification_are_rejected_after_the_frame_limit() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let mut frames = host.frames(100);
         for frame in frames.iter_mut().skip(INTERVAL) {
             if frame.tag == TAG_CHECKPOINT {
@@ -552,7 +550,7 @@ mod tests {
 
     #[test]
     fn checkpoint_signed_by_another_key_or_for_another_stage_is_rejected() {
-        let mut other_key = Host::new(2, STAGE_ID);
+        let mut other_key = Host::new(2, &STAGE_ID);
         let mut auth = listener(0);
         let results = feed_all(&mut auth, &other_key.frames(INTERVAL));
         assert_eq!(
@@ -560,7 +558,7 @@ mod tests {
             AuthResult::Failed(AuthFailure::InvalidSignature)
         );
 
-        let mut other_stage = Host::new(1, "ff0102030405060708090a0b0c0d0e0f");
+        let mut other_stage = Host::new(1, &id("other stage"));
         let mut auth = listener(0);
         let results = feed_all(&mut auth, &other_stage.frames(INTERVAL));
         assert_eq!(
@@ -571,7 +569,7 @@ mod tests {
 
     #[test]
     fn recorded_stream_below_the_verified_sequence_is_rejected() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let recorded = host.frames(2 * INTERVAL);
 
         // The listener verified up to sequence 20 on another connection.
@@ -592,7 +590,7 @@ mod tests {
 
     #[test]
     fn recording_older_than_the_skew_limit_is_rejected_by_a_new_listener() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let frames = host.frames(INTERVAL);
         let mut auth = listener(0);
         let late = MAX_CHECKPOINT_SKEW_MS + 1;
@@ -614,7 +612,7 @@ mod tests {
 
     #[test]
     fn checkpoint_with_an_earlier_host_time_is_rejected() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let mut frames = host.frames(INTERVAL);
         host.time_ms -= 1_000;
         frames.extend(host.frames(INTERVAL));
@@ -629,7 +627,7 @@ mod tests {
 
     #[test]
     fn gap_discards_until_the_checkpoint_after_the_adopted_one() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let mut frames = host.frames(6 * INTERVAL);
         // The sender skipped frames 25 and 26 for a slow subscriber.
         frames.drain(25..27);
@@ -645,7 +643,7 @@ mod tests {
 
     #[test]
     fn repeated_gaps_exhaust_the_budget() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let mut frames = host.frames(300);
         // Four gaps within less than RESYNC_REFILL_FRAMES frames.
         for start in [230, 170, 110, 60] {
@@ -667,7 +665,7 @@ mod tests {
 
     #[test]
     fn gap_budget_is_restored_over_time() {
-        let mut host = Host::new(1, STAGE_ID);
+        let mut host = Host::new(1, &STAGE_ID);
         let mut auth = listener(0);
         // One gap every RESYNC_REFILL_FRAMES frames never exhausts the budget.
         for _ in 0..(2 * MAX_RESYNCS + 2) {

@@ -1,7 +1,7 @@
 use crate::error::CmdResult;
 use crate::state::{AppState, SyncCommand};
 use crate::types::{SyncPostsResult, SyncStatus};
-use protocol::{now_millis, short_id};
+use protocol::{Pubkey, now_millis, short_id};
 use std::sync::Arc;
 
 /// Sync the content of `pubkey` now. Returns the newest newly stored posts (at most
@@ -13,7 +13,7 @@ use std::sync::Arc;
 /// users: the content of the user synced longest ago is deleted. The user is recorded
 /// before the sync and trimmed after it, also after a failed sync, so content of an
 /// interrupted sync is trimmed at the next start.
-pub async fn sync_posts(state: &Arc<AppState>, pubkey: String) -> CmdResult<SyncPostsResult> {
+pub async fn sync_posts(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<SyncPostsResult> {
     let me = state.identity.read().await.master_pubkey.clone();
     let viewed = pubkey != me && !state.storage.is_following(&me, &pubkey).await?;
     if viewed {
@@ -63,7 +63,7 @@ pub async fn sync_posts(state: &Arc<AppState>, pubkey: String) -> CmdResult<Sync
     })
 }
 
-pub async fn get_sync_status(state: &Arc<AppState>, pubkey: String) -> CmdResult<SyncStatus> {
+pub async fn get_sync_status(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<SyncStatus> {
     let local_count = state.storage.count_posts_by_author(&pubkey).await?;
     Ok(SyncStatus { local_count })
 }

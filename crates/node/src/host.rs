@@ -6,7 +6,7 @@
 use crate::state::AppState;
 use crate::types::{CallEvent, StageEvent};
 use futures_lite::future::Boxed;
-use protocol::{Interaction, Post, StoredMessage};
+use protocol::{Id, Interaction, Post, Pubkey, StoredMessage};
 use std::sync::{Arc, OnceLock, Weak};
 
 /// A change the frontend may show.
@@ -19,47 +19,47 @@ pub enum AppEvent {
     /// A post mentions the local user.
     MentionedInPost(Post),
     /// The stored profile of the master pubkey changed.
-    ProfileUpdated(String),
+    ProfileUpdated(Pubkey),
     /// An interaction was stored.
     InteractionReceived(Interaction),
     /// An interaction was deleted.
-    InteractionDeleted { id: String, author: String },
+    InteractionDeleted { id: Id, author: Pubkey },
     /// The online state of the follower with this master pubkey changed.
-    FollowerChanged(String),
+    FollowerChanged(Pubkey),
     /// A new follower with this master pubkey.
-    NewFollower(String),
+    NewFollower(Pubkey),
     /// A follow request from this master pubkey was stored.
-    FollowRequestReceived(String),
+    FollowRequestReceived(Pubkey),
     /// A direct message was stored.
     DmReceived {
-        from: String,
+        from: Pubkey,
         message: StoredMessage,
         stranger: bool,
         notify: bool,
     },
     /// A message the local user sent was delivered.
-    DmDelivered { message_id: String },
+    DmDelivered { message_id: Id },
     /// The peer read the messages up to this one.
-    DmRead { message_id: String },
+    DmRead { message_id: Id },
     /// A device sync imported messages of the conversation with `peer`.
     DmSynced {
-        peer: String,
+        peer: Pubkey,
         messages: Vec<StoredMessage>,
     },
     /// The peer is typing.
-    TypingIndicator { peer: String },
+    TypingIndicator { peer: Pubkey },
     /// The state of a call changed.
     CallState(CallEvent),
     /// A followed user started a stage. The host signed the announcement.
     StageAnnounced {
-        stage_id: String,
+        stage_id: Id,
         title: String,
         ticket: String,
-        host_pubkey: String,
+        host_pubkey: Pubkey,
         started_at: u64,
     },
     /// The stage with this id ended. The host signed the end.
-    StageEndedRemote(String),
+    StageEndedRemote(Id),
     /// A change in the stage the local user is in.
     Stage(StageEvent),
     /// The device list of the local user changed.

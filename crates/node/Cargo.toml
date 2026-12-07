@@ -23,7 +23,7 @@ iroh-mdns-address-lookup = "0.6"
 log = { workspace = true }
 mime_guess = "2"
 opus = "0.4"
-protocol = { path = "../protocol" }
+protocol = { path = "../protocol", features = ["sqlx"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 ringbuf = "0.6"
 serde = { workspace = true }
@@ -38,6 +38,7 @@ urlencoding = "2"
 zeroize = { workspace = true }
 
 [dev-dependencies]
+protocol = { path = "../protocol", features = ["sqlx", "test-util"] }
 # The major version of iroh-blobs' store database, which a test edits.
 redb = "4.6"
 rustls = { workspace = true }

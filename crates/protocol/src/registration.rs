@@ -1,13 +1,12 @@
-use crate::signing::{
-    canonical_bytes, signature_to_hex, verify_profile_signature, verify_signed_by,
-};
+use crate::ids::{Pubkey, Signature};
+use crate::signing::{canonical_bytes, sign_bytes, verify_profile_signature, verify_signed_by};
 use crate::types::{Profile, Visibility};
-use crate::validation::{is_valid_pubkey, validate_profile};
+use crate::validation::validate_profile;
 use iroh::SecretKey;
 use serde::{Deserialize, Serialize};
 
-const REGISTRATION_TAG: &str = "proscenium/server-registration/2";
-const PROFILE_UPDATE_TAG: &str = "proscenium/server-profile-update/2";
+const REGISTRATION_TAG: &str = "proscenium/server-registration/3";
+const PROFILE_UPDATE_TAG: &str = "proscenium/server-profile-update/3";
 
 /// `RegistrationRequest::action` value for `DELETE /api/v1/register`.
 pub const REGISTRATION_ACTION_UNREGISTER: &str = "unregister";
@@ -15,9 +14,9 @@ pub const REGISTRATION_ACTION_UNREGISTER: &str = "unregister";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegistrationPayload {
     /// The user's identity (master public key).
-    pub master_pubkey: String,
+    pub master_pubkey: Pubkey,
     /// The transport NodeId of the registering device.
-    pub transport_node_id: String,
+    pub transport_node_id: Pubkey,
     pub server_url: String,
     pub timestamp: u64,
     pub visibility: Visibility,
@@ -27,20 +26,20 @@ pub struct RegistrationPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegistrationRequest {
     /// The user's identity (master public key).
-    pub master_pubkey: String,
+    pub master_pubkey: Pubkey,
     /// The transport NodeId of the registering device.
-    pub transport_node_id: String,
+    pub transport_node_id: Pubkey,
     pub server_url: String,
     pub timestamp: u64,
     pub visibility: Visibility,
     pub action: Option<String>,
     /// Signature by the master key of `master_pubkey`.
-    pub signature: String,
+    pub signature: Signature,
 }
 
 fn registration_signing_bytes(
-    master_pubkey: &str,
-    transport_node_id: &str,
+    master_pubkey: &Pubkey,
+    transport_node_id: &Pubkey,
     server_url: &str,
     timestamp: u64,
     visibility: &Visibility,
@@ -58,7 +57,7 @@ fn registration_signing_bytes(
 }
 
 /// Sign a registration payload with the master key of `payload.master_pubkey`.
-pub fn sign_registration(payload: &RegistrationPayload, master_key: &SecretKey) -> String {
+pub fn sign_registration(payload: &RegistrationPayload, master_key: &SecretKey) -> Signature {
     let bytes = registration_signing_bytes(
         &payload.master_pubkey,
         &payload.transport_node_id,
@@ -67,21 +66,16 @@ pub fn sign_registration(payload: &RegistrationPayload, master_key: &SecretKey) 
         &payload.visibility,
         &payload.action,
     );
-    let sig = master_key.sign(&bytes);
-    signature_to_hex(&sig)
+    sign_bytes(master_key, &bytes)
 }
 
 /// Verify a registration request.
 ///
-/// Fails unless `transport_node_id` is a canonical public key and the request signature
-/// was made by the key `master_pubkey`.
+/// Fails unless the request signature was made by the key `master_pubkey`.
 ///
 /// Does not check `timestamp` or `server_url`; the server compares those with its clock
 /// and configured URL.
 pub fn verify_registration_signature(request: &RegistrationRequest) -> Result<(), String> {
-    if !is_valid_pubkey(&request.transport_node_id) {
-        return Err("invalid transport NodeId".to_string());
-    }
     verify_signed_by(
         &request.master_pubkey,
         &registration_signing_bytes(
@@ -101,21 +95,21 @@ pub fn verify_registration_signature(request: &RegistrationRequest) -> Result<()
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileUpdateRequest {
     /// The user's identity (master public key).
-    pub master_pubkey: String,
+    pub master_pubkey: Pubkey,
     pub server_url: String,
     pub timestamp: u64,
     /// The profile, signed by the master key of `master_pubkey`.
     pub profile: Profile,
     /// Signature by the master key over
     /// `(master_pubkey, server_url, timestamp, profile.signature)`.
-    pub signature: String,
+    pub signature: Signature,
 }
 
 fn profile_update_signing_bytes(
-    master_pubkey: &str,
+    master_pubkey: &Pubkey,
     server_url: &str,
     timestamp: u64,
-    profile_signature: &str,
+    profile_signature: &Signature,
 ) -> Vec<u8> {
     canonical_bytes(&(
         PROFILE_UPDATE_TAG,
@@ -129,16 +123,15 @@ fn profile_update_signing_bytes(
 /// Sign a profile update for `server_url` with the master key of `master_pubkey`.
 /// `profile` must already be signed with `sign_profile`.
 pub fn sign_profile_update(
-    master_pubkey: &str,
+    master_pubkey: &Pubkey,
     server_url: &str,
     timestamp: u64,
     profile: &Profile,
     master_key: &SecretKey,
-) -> String {
+) -> Signature {
     let bytes =
         profile_update_signing_bytes(master_pubkey, server_url, timestamp, &profile.signature);
-    let sig = master_key.sign(&bytes);
-    signature_to_hex(&sig)
+    sign_bytes(master_key, &bytes)
 }
 
 /// Verify a profile update request.
@@ -170,10 +163,10 @@ mod tests {
     use crate::signing::sign_profile;
     use crate::validation::now_millis;
 
-    fn request(master_pubkey: &str, signer: &SecretKey) -> RegistrationRequest {
+    fn request(master_pubkey: &Pubkey, signer: &SecretKey) -> RegistrationRequest {
         let payload = RegistrationPayload {
-            master_pubkey: master_pubkey.to_string(),
-            transport_node_id: SecretKey::from_bytes(&[9u8; 32]).public().to_string(),
+            master_pubkey: master_pubkey.clone(),
+            transport_node_id: SecretKey::from_bytes(&[9u8; 32]).public().into(),
             server_url: "https://example.test".to_string(),
             timestamp: now_millis(),
             visibility: Visibility::Public,
@@ -194,7 +187,7 @@ mod tests {
     #[test]
     fn valid_registration_verifies() {
         let master = SecretKey::from_bytes(&[1u8; 32]);
-        let req = request(&master.public().to_string(), &master);
+        let req = request(&master.public().into(), &master);
         assert!(verify_registration_signature(&req).is_ok());
     }
 
@@ -203,30 +196,22 @@ mod tests {
         // The attacker signs with its own key and names the victim as master.
         let victim = SecretKey::from_bytes(&[1u8; 32]);
         let attacker = SecretKey::from_bytes(&[2u8; 32]);
-        let req = request(&victim.public().to_string(), &attacker);
+        let req = request(&victim.public().into(), &attacker);
         assert!(verify_registration_signature(&req).is_err());
     }
 
     #[test]
     fn registration_signature_covers_the_fields() {
         let master = SecretKey::from_bytes(&[1u8; 32]);
-        let mut req = request(&master.public().to_string(), &master);
+        let mut req = request(&master.public().into(), &master);
         req.visibility = Visibility::Listed;
-        assert!(verify_registration_signature(&req).is_err());
-    }
-
-    #[test]
-    fn registration_rejects_non_key_node_id() {
-        let master = SecretKey::from_bytes(&[1u8; 32]);
-        let mut req = request(&master.public().to_string(), &master);
-        req.transport_node_id = "aaaaaaa\u{20ac}".to_string();
         assert!(verify_registration_signature(&req).is_err());
     }
 
     #[test]
     fn profile_update_covers_profile_fields() {
         let master = SecretKey::from_bytes(&[1u8; 32]);
-        let master_pubkey = master.public().to_string();
+        let master_pubkey = Pubkey::from(master.public());
         let mut profile = Profile {
             display_name: "name".to_string(),
             bio: "bio".to_string(),
@@ -234,7 +219,7 @@ mod tests {
             avatar_ticket: None,
             visibility: Visibility::Public,
             updated_at: 5,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         sign_profile(&mut profile, &master_pubkey, &master);
         let timestamp = now_millis();

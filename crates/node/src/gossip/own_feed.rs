@@ -4,7 +4,7 @@ use crate::storage::Storage;
 use futures_lite::StreamExt;
 use iroh::{Endpoint, EndpointId};
 use iroh_gossip::{Event, GossipReceiver};
-use protocol::{VerifiedIdentity, Visibility, now_millis, short_id, user_feed_topic};
+use protocol::{Pubkey, VerifiedIdentity, Visibility, now_millis, short_id, user_feed_topic};
 use tokio::task::JoinSet;
 
 type Resolution = (EndpointId, Result<VerifiedIdentity, AppError>);
@@ -19,7 +19,7 @@ async fn run_own_feed_listener(
     storage: std::sync::Arc<Storage>,
     endpoint: Endpoint,
     host: Host,
-    my_id: String,
+    my_id: Pubkey,
 ) {
     log::info!("[gossip-own] listener started for own feed neighbors");
     let mut resolutions: JoinSet<Resolution> = JoinSet::new();
@@ -37,7 +37,7 @@ async fn run_own_feed_listener(
                     });
                 }
                 Ok(Some(Event::NeighborDown(endpoint_id))) => {
-                    let transport_id = endpoint_id.to_string();
+                    let transport_id = Pubkey::from(endpoint_id);
                     // An unresolved neighbor has no follower row.
                     if let Some(pubkey) =
                         storage.get_master_pubkey_for_transport(&transport_id).await
@@ -81,7 +81,7 @@ async fn run_own_feed_listener(
 async fn record_follower(
     storage: &Storage,
     host: &Host,
-    my_id: &str,
+    my_id: &Pubkey,
     endpoint_id: EndpointId,
     result: Result<VerifiedIdentity, AppError>,
 ) {

@@ -4,8 +4,8 @@ use crate::ingestion::{IngestionManager, is_public};
 use crate::storage::{ChangeError, RegistrationChange};
 use iroh::endpoint::Connection;
 use protocol::{
-    Interaction, MAX_FRAME_SIZE, MAX_SYNC_IDS, MAX_SYNC_TOMBSTONES, PEER_ALPN, PeerRequest, Post,
-    PostTombstone, SyncFrame, SyncMode, SyncRequest, SyncSummary, is_valid_id, now_millis,
+    Id, Interaction, MAX_FRAME_SIZE, MAX_SYNC_IDS, MAX_SYNC_TOMBSTONES, PEER_ALPN, PeerRequest,
+    Post, PostTombstone, Pubkey, SyncFrame, SyncMode, SyncRequest, SyncSummary, now_millis,
     post_ids_digest, read_frame, sends_only_newer_interactions, short_id, validate_profile,
     verify_delete_post_signature, verify_interaction_signature, verify_linked_devices_announcement,
     verify_post_signature, verify_profile_signature,
@@ -122,17 +122,17 @@ pub struct SyncStats {
 
 /// Entry in `IngestionManager::syncing`; removed when dropped.
 struct SyncSlot<'a> {
-    syncing: &'a Mutex<HashSet<String>>,
-    pubkey: &'a str,
+    syncing: &'a Mutex<HashSet<Pubkey>>,
+    pubkey: &'a Pubkey,
 }
 
 impl<'a> SyncSlot<'a> {
     /// `None` if a sync of `pubkey` is already queued or running.
-    fn acquire(syncing: &'a Mutex<HashSet<String>>, pubkey: &'a str) -> Option<Self> {
+    fn acquire(syncing: &'a Mutex<HashSet<Pubkey>>, pubkey: &'a Pubkey) -> Option<Self> {
         let inserted = syncing
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(pubkey.to_string());
+            .insert(pubkey.clone());
         inserted.then_some(Self { syncing, pubkey })
     }
 }
@@ -148,7 +148,7 @@ impl Drop for SyncSlot<'_> {
 
 impl IngestionManager {
     /// The recorded `SyncHealth` of `pubkey`; the default if none is recorded.
-    fn sync_health(&self, pubkey: &str) -> SyncHealth {
+    fn sync_health(&self, pubkey: &Pubkey) -> SyncHealth {
         self.sync_health
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -157,11 +157,11 @@ impl IngestionManager {
             .unwrap_or_default()
     }
 
-    fn record_sync_outcome(&self, pubkey: &str, outcome: SyncOutcome) {
+    fn record_sync_outcome(&self, pubkey: &Pubkey, outcome: SyncOutcome) {
         self.sync_health
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .entry(pubkey.to_string())
+            .entry(pubkey.clone())
             .or_default()
             .record(outcome, Instant::now(), SYNC_RETRY_BASE);
     }
@@ -170,7 +170,7 @@ impl IngestionManager {
     /// syncing if a sync of `pubkey` is already queued or running, or if its last sync
     /// failed and the retry delay of `SyncHealth::record` has not passed. Waits for a
     /// permit of `sync_permits`, then records the outcome.
-    pub(crate) async fn sync_user(self: &Arc<Self>, pubkey: &str) {
+    pub(crate) async fn sync_user(self: &Arc<Self>, pubkey: &Pubkey) {
         let Some(_slot) = SyncSlot::acquire(&self.syncing, pubkey) else {
             return;
         };
@@ -234,7 +234,7 @@ impl IngestionManager {
 
     /// Connect to the first reachable stored NodeId of `pubkey`, at most
     /// `MAX_DIAL_ATTEMPTS` of them, each with `CONNECT_TIMEOUT`.
-    async fn connect_to_user(&self, pubkey: &str) -> anyhow::Result<Connection> {
+    async fn connect_to_user(&self, pubkey: &Pubkey) -> anyhow::Result<Connection> {
         let mut last_error = anyhow::anyhow!("no NodeId stored");
         for node_id in self
             .stored_node_ids(pubkey)
@@ -261,7 +261,7 @@ impl IngestionManager {
 
     async fn sync_from_peer(
         self: &Arc<Self>,
-        pubkey: &str,
+        pubkey: &Pubkey,
         stats: &mut SyncStats,
     ) -> anyhow::Result<()> {
         let conn = self.connect_to_user(pubkey).await?;
@@ -274,7 +274,7 @@ impl IngestionManager {
     async fn sync_over_connection(
         self: &Arc<Self>,
         conn: &Connection,
-        pubkey: &str,
+        pubkey: &Pubkey,
         stats: &mut SyncStats,
     ) -> anyhow::Result<()> {
         let cursor = self
@@ -283,7 +283,7 @@ impl IngestionManager {
             .await?;
         let mut sorted_ids = cursor.post_ids.clone();
         let request = PeerRequest::Sync(SyncRequest {
-            author: pubkey.to_string(),
+            author: pubkey.clone(),
             post_count: cursor.post_ids.len() as u64,
             interaction_count: cursor.interaction_count,
             newest_timestamp: cursor.newest_post_timestamp,
@@ -293,7 +293,7 @@ impl IngestionManager {
             since: cursor.since,
             announcement: None,
         });
-        let request_bytes = serde_json::to_vec(&request)?;
+        let request_bytes = protocol::to_wire(&request)?;
 
         // First stream: request out, summary in.
         let summary: SyncSummary = timeout(SUMMARY_TIMEOUT, async {
@@ -301,7 +301,7 @@ impl IngestionManager {
             send.write_all(&request_bytes).await?;
             send.finish()?;
             let bytes = recv.read_to_end(MAX_SUMMARY_BYTES).await?;
-            anyhow::Ok(serde_json::from_slice::<SyncSummary>(&bytes)?)
+            anyhow::Ok(protocol::from_wire::<SyncSummary>(&bytes)?)
         })
         .await
         .map_err(|_| anyhow::anyhow!("no summary within {}s", SUMMARY_TIMEOUT.as_secs()))??;
@@ -363,9 +363,9 @@ impl IngestionManager {
         // Second stream: the id list for `NeedIdDiff` (the newest `MAX_SYNC_IDS` ids),
         // nothing for `TimestampCatchUp`. The responder's `accept_bi` returns only after
         // data or the finish of the stream was sent.
-        let known_ids: Vec<&String> = cursor.post_ids.iter().take(MAX_SYNC_IDS).collect();
+        let known_ids: Vec<&Id> = cursor.post_ids.iter().take(MAX_SYNC_IDS).collect();
         let id_list = match summary.mode {
-            SyncMode::NeedIdDiff => Some(serde_json::to_vec(&known_ids)?),
+            SyncMode::NeedIdDiff => Some(protocol::to_wire(&known_ids)?),
             _ => None,
         };
         let mut recv = timeout(ID_LIST_TIMEOUT, async {
@@ -388,7 +388,7 @@ impl IngestionManager {
                 cursor.interaction_count,
                 summary.interactions_after_count,
             );
-        let mut received_interaction_ids: Vec<String> = Vec::new();
+        let mut received_interaction_ids: Vec<Id> = Vec::new();
 
         let (mut frames, mut empty_frames) = (0usize, 0usize);
         loop {
@@ -398,7 +398,7 @@ impl IngestionManager {
             let Some(frame) = frame else {
                 break;
             };
-            let frame = serde_json::from_slice::<SyncFrame>(&frame)?;
+            let frame = protocol::from_wire::<SyncFrame>(&frame)?;
             frames += 1;
             let items = match &frame {
                 SyncFrame::Tombstones(items) => items.len(),
@@ -448,7 +448,7 @@ impl IngestionManager {
     /// tombstones. Fails once more than `MAX_SYNC_TOMBSTONES` were received in the sync.
     async fn store_synced_tombstones(
         &self,
-        pubkey: &str,
+        pubkey: &Pubkey,
         tombstones: Vec<PostTombstone>,
         stats: &mut SyncStats,
     ) -> anyhow::Result<()> {
@@ -459,12 +459,11 @@ impl IngestionManager {
         let received = tombstones.len();
         let verified = retain_valid(tombstones, |t| {
             t.author == pubkey
-                && is_valid_id(&t.id)
                 && verify_delete_post_signature(&t.id, &t.author, &t.signature).is_ok()
         })
         .await;
         stats.rejected += received - verified.len();
-        let ids: Vec<&str> = verified.iter().map(|t| t.id.as_str()).collect();
+        let ids: Vec<Id> = verified.into_iter().map(|t| t.id).collect();
         stats.deleted_posts += self.storage.apply_tombstones(pubkey, &ids).await?;
         Ok(())
     }
@@ -473,7 +472,7 @@ impl IngestionManager {
     /// `max_posts_per_user` posts were received in the sync.
     async fn store_synced_posts(
         &self,
-        pubkey: &str,
+        pubkey: &Pubkey,
         posts: Vec<Post>,
         stats: &mut SyncStats,
     ) -> anyhow::Result<()> {
@@ -500,7 +499,7 @@ impl IngestionManager {
     /// Verify the interactions of one frame and insert them.
     async fn store_synced_interactions(
         &self,
-        pubkey: &str,
+        pubkey: &Pubkey,
         interactions: Vec<Interaction>,
         stats: &mut SyncStats,
     ) -> anyhow::Result<()> {

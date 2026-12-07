@@ -1,7 +1,7 @@
 use crate::content::extract_hashtags;
 use crate::storage::Storage;
 use futures_lite::StreamExt;
-use protocol::TrendingHashtag;
+use protocol::{Pubkey, TrendingHashtag};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +19,7 @@ struct TagStats {
     post_count: i64,
     latest_post_at: i64,
     /// Timestamp of the newest post with the tag, per author.
-    newest_by_author: HashMap<String, i64>,
+    newest_by_author: HashMap<Pubkey, i64>,
 }
 
 /// Accumulates hashtag use over the posts of one window.
@@ -30,7 +30,7 @@ pub struct TrendingStats {
 
 impl TrendingStats {
     /// Count one post. Each distinct hashtag of the post is counted once.
-    pub fn add_post(&mut self, author: &str, content: &str, timestamp: i64) {
+    pub fn add_post(&mut self, author: &Pubkey, content: &str, timestamp: i64) {
         for tag in extract_hashtags(content) {
             if !self.tags.contains_key(&tag) && self.tags.len() >= MAX_TRACKED_TAGS {
                 continue;
@@ -40,7 +40,7 @@ impl TrendingStats {
             stats.latest_post_at = stats.latest_post_at.max(timestamp);
             let newest = stats
                 .newest_by_author
-                .entry(author.to_string())
+                .entry(author.clone())
                 .or_insert(timestamp);
             *newest = (*newest).max(timestamp);
         }
@@ -125,13 +125,15 @@ pub fn start_trending_task(storage: Arc<Storage>, interval_minutes: u64, window_
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::test_util::*;
 
     const NOW: i64 = 1_800_000_000_000;
 
+    /// Rank posts given as `(author name, content, timestamp)`.
     fn rank(posts: &[(&str, &str, i64)]) -> Vec<TrendingHashtag> {
         let mut stats = TrendingStats::default();
         for (author, content, timestamp) in posts {
-            stats.add_post(author, content, *timestamp);
+            stats.add_post(&pk(author), content, *timestamp);
         }
         stats.into_ranked(NOW)
     }
@@ -190,13 +192,13 @@ mod tests {
 
         let many: String = (0..200).map(|i| format!("#t{i} ")).collect();
         let mut stats = TrendingStats::default();
-        stats.add_post("a", &many, NOW);
+        stats.add_post(&pk("a"), &many, NOW);
         // At most MAX_HASHTAGS_PER_POST tags of one post are counted.
         assert_eq!(stats.tags.len(), crate::content::MAX_HASHTAGS_PER_POST);
 
         let mut stats = TrendingStats::default();
         for i in 0..(MAX_TRENDING_TAGS + 20) {
-            stats.add_post("a", &format!("#tag{i}"), NOW);
+            stats.add_post(&pk("a"), &format!("#tag{i}"), NOW);
         }
         assert_eq!(stats.into_ranked(NOW).len(), MAX_TRENDING_TAGS);
     }

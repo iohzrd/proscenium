@@ -1,7 +1,7 @@
 //! Values the node's `api` returns and its `host::AppEvent`s carry. Formats that travel
 //! between nodes or to a discovery server are in `protocol`.
 
-use protocol::{Post, StageRole};
+use protocol::{Id, Post, Pubkey, StageRole};
 
 /// The state of a call, as `CallEvent` reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,15 +21,15 @@ pub enum CallState {
 /// A change of the state of a call.
 #[derive(Debug, Clone)]
 pub struct CallEvent {
-    pub call_id: String,
-    pub peer_pubkey: String,
+    pub call_id: Id,
+    pub peer_pubkey: Pubkey,
     pub state: CallState,
 }
 
 /// A direct message conversation, as the conversation list shows it.
 #[derive(Debug, Clone)]
 pub struct ConversationMeta {
-    pub peer_pubkey: String,
+    pub peer_pubkey: Pubkey,
     pub last_message_at: u64,
     pub last_message_preview: String,
     pub unread_count: u32,
@@ -48,11 +48,11 @@ pub struct PostCounts {
 /// A stored notification.
 #[derive(Debug, Clone)]
 pub struct Notification {
-    pub id: String,
+    pub id: Id,
     pub kind: String,
-    pub actor: String,
-    pub target_post_id: Option<String>,
-    pub post_id: Option<String>,
+    pub actor: Pubkey,
+    pub target_post_id: Option<Id>,
+    pub post_id: Option<Id>,
     pub timestamp: u64,
     pub read: bool,
 }
@@ -63,7 +63,7 @@ pub struct ServerEntry {
     pub url: String,
     pub name: String,
     pub description: String,
-    pub node_id: String,
+    pub node_id: Pubkey,
     pub registered_at: Option<i64>,
     pub visibility: String,
     pub added_at: i64,
@@ -86,7 +86,7 @@ pub struct SyncStatus {
 /// The result of `api::get_node_status`.
 #[derive(Debug, Clone)]
 pub struct NodeStatus {
-    pub node_id: String,
+    pub node_id: Pubkey,
     pub has_relay: bool,
     pub relay_url: Option<String>,
     pub follow_count: usize,
@@ -97,7 +97,7 @@ pub struct NodeStatus {
 #[derive(Debug, Clone)]
 pub struct StageParticipant {
     /// Master pubkey.
-    pub pubkey: String,
+    pub pubkey: Pubkey,
     pub role: StageRole,
     pub hand_raised: bool,
     pub self_muted: bool,
@@ -109,10 +109,10 @@ pub struct StageParticipant {
 /// `host_pubkey` and `my_pubkey` are master pubkeys.
 #[derive(Debug, Clone)]
 pub struct StageState {
-    pub stage_id: String,
+    pub stage_id: Id,
     pub title: String,
-    pub host_pubkey: String,
-    pub my_pubkey: String,
+    pub host_pubkey: Pubkey,
+    pub my_pubkey: Pubkey,
     pub my_role: StageRole,
     pub participants: Vec<StageParticipant>,
     pub started_at: u64,
@@ -130,27 +130,27 @@ pub enum StageEvent {
     /// Full state snapshot (on join or after a role change).
     StateSnapshot(StageState),
     /// A participant joined.
-    ParticipantJoined { pubkey: String, role: StageRole },
+    ParticipantJoined { pubkey: Pubkey, role: StageRole },
     /// A participant left.
-    ParticipantLeft { pubkey: String },
+    ParticipantLeft { pubkey: Pubkey },
     /// A participant's role changed.
-    RoleChanged { pubkey: String, role: StageRole },
+    RoleChanged { pubkey: Pubkey, role: StageRole },
     /// A participant's mute state changed.
     MuteChanged {
-        pubkey: String,
+        pubkey: Pubkey,
         self_muted: bool,
         host_muted: bool,
     },
     /// Hand raised.
-    HandRaised { pubkey: String },
+    HandRaised { pubkey: Pubkey },
     /// Hand lowered.
-    HandLowered { pubkey: String },
+    HandLowered { pubkey: Pubkey },
     /// An incoming text reaction.
-    Reaction { pubkey: String, emoji: String },
+    Reaction { pubkey: Pubkey, emoji: String },
     /// An incoming chat message.
-    Chat { pubkey: String, text: String },
+    Chat { pubkey: Pubkey, text: String },
     /// The room ended.
-    Ended { stage_id: String },
+    Ended { stage_id: Id },
     /// We were kicked or banned from the room.
     Kicked,
     /// Stream authentication failed (relay may be tampering with audio).

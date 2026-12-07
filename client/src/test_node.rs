@@ -7,6 +7,7 @@ use iroh::{EndpointAddr, TransportAddr};
 use node::AppState;
 use node::api::{self, FollowOutcome};
 use node::error::CmdResult;
+use protocol::Pubkey;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -65,8 +66,8 @@ impl TestNode {
         }
     }
 
-    pub fn pubkey(&self) -> String {
-        self.node.pubkey().to_string()
+    pub fn pubkey(&self) -> Pubkey {
+        self.node.pubkey().clone()
     }
 
     /// The node's events and requests to the UI, for an `AppView`. Panics when taken twice.
@@ -91,8 +92,8 @@ impl TestNode {
     }
 
     /// The node ID of the node's device.
-    pub fn node_id(&self) -> String {
-        loopback_addr(self).id.to_string()
+    pub fn node_id(&self) -> Pubkey {
+        Pubkey::from(loopback_addr(self).id)
     }
 
     /// Tell each of the two nodes the other's loopback address, so that they reach each
@@ -118,7 +119,7 @@ impl TestNode {
     pub fn befriend(&self, other: &TestNode) {
         self.introduce(other);
         for (from, to) in [(self, other), (other, self)] {
-            let (node_id, pubkey) = (loopback_addr(to).id.to_string(), to.pubkey());
+            let (node_id, pubkey) = (to.node_id(), to.pubkey());
             let outcome = from.run(move |state| async move {
                 api::follow_user(&state, node_id, Some(pubkey)).await
             });

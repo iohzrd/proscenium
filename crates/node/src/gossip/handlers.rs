@@ -6,8 +6,8 @@ use crate::ingest::{
 use crate::storage::Storage;
 use bytes::Bytes;
 use protocol::{
-    GossipMessage, Interaction, LinkedDevicesAnnouncement, Post, PostTombstone, Profile,
-    StageTicket, is_valid_id, now_millis, short_id, verify_delete_interaction_signature,
+    GossipMessage, Id, Interaction, LinkedDevicesAnnouncement, Post, PostTombstone, Profile,
+    Pubkey, Signature, StageTicket, now_millis, short_id, verify_delete_interaction_signature,
     verify_linked_devices_announcement, verify_stage_announcement, verify_stage_ended,
 };
 
@@ -17,8 +17,8 @@ impl super::GossipService {
     /// Every message type must carry `pk` as its author and must be signed by the key `pk`.
     pub(super) async fn handle_follow_message(
         storage: &Storage,
-        pk: &str,
-        my_id: &str,
+        pk: &Pubkey,
+        my_id: &Pubkey,
         host: &Host,
         content: &Bytes,
     ) {
@@ -27,7 +27,7 @@ impl super::GossipService {
             content.len(),
             short_id(pk)
         );
-        match serde_json::from_slice(content) {
+        match protocol::from_wire(content) {
             Ok(GossipMessage::NewPost(post)) => {
                 Self::handle_new_post(storage, pk, my_id, host, post).await;
             }
@@ -104,14 +104,14 @@ impl super::GossipService {
 
     #[allow(clippy::too_many_arguments)]
     fn handle_stage_announcement(
-        pk: &str,
+        pk: &Pubkey,
         host: &Host,
-        stage_id: &str,
+        stage_id: &Id,
         title: &str,
         ticket: &StageTicket,
-        host_pubkey: &str,
+        host_pubkey: &Pubkey,
         started_at: u64,
-        signature: &str,
+        signature: &Signature,
     ) {
         // Only the topic owner can announce a stage on this topic.
         if host_pubkey != pk {
@@ -128,17 +128,17 @@ impl super::GossipService {
         }
         log::info!("[gossip-rx] stage announcement: {}", short_id(stage_id));
         host.emit(AppEvent::StageAnnounced {
-            stage_id: stage_id.to_string(),
+            stage_id: stage_id.clone(),
             title: title.to_string(),
             ticket: ticket.to_string(),
-            host_pubkey: host_pubkey.to_string(),
+            host_pubkey: host_pubkey.clone(),
             started_at,
         });
     }
 
     /// True if content of `pk` must not be stored: `pk` is muted or blocked, or the
     /// moderation lookup failed.
-    async fn is_hidden_or_unknown(storage: &Storage, pk: &str) -> bool {
+    async fn is_hidden_or_unknown(storage: &Storage, pk: &Pubkey) -> bool {
         match storage.is_hidden(pk).await {
             Ok(hidden) => hidden,
             Err(e) => {
@@ -148,7 +148,13 @@ impl super::GossipService {
         }
     }
 
-    async fn handle_new_post(storage: &Storage, pk: &str, my_id: &str, host: &Host, post: Post) {
+    async fn handle_new_post(
+        storage: &Storage,
+        pk: &Pubkey,
+        my_id: &Pubkey,
+        host: &Host,
+        post: Post,
+    ) {
         if post.author != pk || Self::is_hidden_or_unknown(storage, pk).await {
             return;
         }
@@ -159,11 +165,11 @@ impl super::GossipService {
 
     async fn handle_delete_post(
         storage: &Storage,
-        pk: &str,
+        pk: &Pubkey,
         host: &Host,
-        id: String,
-        author: String,
-        signature: String,
+        id: Id,
+        author: Pubkey,
+        signature: Signature,
     ) {
         if author != pk {
             return;
@@ -193,11 +199,11 @@ impl super::GossipService {
         }
     }
 
-    async fn handle_profile_update(storage: &Storage, pk: &str, host: &Host, profile: Profile) {
+    async fn handle_profile_update(storage: &Storage, pk: &Pubkey, host: &Host, profile: Profile) {
         match verify_and_store_profile(storage, pk, &profile).await {
             Ok(true) => {
                 log::info!("[gossip-rx] stored profile of {}", short_id(pk));
-                host.emit(AppEvent::ProfileUpdated(pk.to_string()));
+                host.emit(AppEvent::ProfileUpdated(pk.clone()));
             }
             Ok(false) => {}
             Err(e) => log::warn!("[gossip-rx] rejected profile from {}: {e}", short_id(pk)),
@@ -206,8 +212,8 @@ impl super::GossipService {
 
     async fn handle_new_interaction(
         storage: &Storage,
-        pk: &str,
-        my_id: &str,
+        pk: &Pubkey,
+        my_id: &Pubkey,
         host: &Host,
         interaction: Interaction,
     ) {
@@ -223,13 +229,13 @@ impl super::GossipService {
 
     async fn handle_delete_interaction(
         storage: &Storage,
-        pk: &str,
+        pk: &Pubkey,
         host: &Host,
-        id: &str,
-        author: &str,
-        signature: &str,
+        id: &Id,
+        author: &Pubkey,
+        signature: &Signature,
     ) {
-        if author != pk || !is_valid_id(id) {
+        if author != pk {
             return;
         }
         if let Err(reason) = verify_delete_interaction_signature(id, author, signature) {
@@ -250,8 +256,8 @@ impl super::GossipService {
                     short_id(pk)
                 );
                 host.emit(AppEvent::InteractionDeleted {
-                    id: id.to_string(),
-                    author: author.to_string(),
+                    id: id.clone(),
+                    author: author.clone(),
                 });
             }
             Ok(false) => {}
@@ -261,7 +267,7 @@ impl super::GossipService {
 
     async fn handle_linked_devices(
         storage: &Storage,
-        pk: &str,
+        pk: &Pubkey,
         announcement: LinkedDevicesAnnouncement,
     ) {
         if announcement.master_pubkey != pk {

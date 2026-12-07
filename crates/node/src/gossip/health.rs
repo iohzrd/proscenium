@@ -1,7 +1,7 @@
 use crate::constants::{
     GOSSIP_RECONNECT_BASE_DELAY, GOSSIP_RECONNECT_MAX_DELAY, HEALTH_TICK_INTERVAL, WAKE_THRESHOLD,
 };
-use protocol::short_id;
+use protocol::{Pubkey, short_id};
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc;
@@ -33,10 +33,10 @@ impl super::GossipService {
     /// follows is discarded.
     pub(super) async fn reconnect_loop(
         &self,
-        mut rx: mpsc::UnboundedReceiver<String>,
+        mut rx: mpsc::UnboundedReceiver<Pubkey>,
         token: CancellationToken,
     ) {
-        let mut pending: HashMap<String, PendingReconnect> = HashMap::new();
+        let mut pending: HashMap<Pubkey, PendingReconnect> = HashMap::new();
         loop {
             let next_due = pending.values().map(|p| p.due).min();
             tokio::select! {
@@ -61,9 +61,9 @@ impl super::GossipService {
     }
 
     /// Attempt every pending subscription whose time has come.
-    async fn reconnect_due(&self, pending: &mut HashMap<String, PendingReconnect>) {
+    async fn reconnect_due(&self, pending: &mut HashMap<Pubkey, PendingReconnect>) {
         let now = Instant::now();
-        let due: Vec<String> = pending
+        let due: Vec<Pubkey> = pending
             .iter()
             .filter(|(_, p)| p.due <= now)
             .map(|(pubkey, _)| pubkey.clone())

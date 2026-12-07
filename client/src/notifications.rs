@@ -9,7 +9,7 @@
 use crate::bridge::Node;
 use gpui_kit::{App, SystemNotification};
 use node::api;
-use protocol::{Post, StoredMessage, short_id, truncate_chars};
+use protocol::{Post, Pubkey, StoredMessage, short_id, truncate_chars};
 
 /// Most characters of a message or post that a notification shows.
 const BODY_CHARS: usize = 100;
@@ -33,7 +33,7 @@ pub fn init(cx: &mut App) {
 
 /// Notify of `message` from `from`. The text of a stranger's message is not shown
 /// outside the app.
-pub fn message(from: String, message: &StoredMessage, stranger: bool, cx: &mut App) {
+pub fn message(from: Pubkey, message: &StoredMessage, stranger: bool, cx: &mut App) {
     let body = if stranger {
         "New message request".to_string()
     } else {
@@ -66,14 +66,14 @@ fn excerpt(text: &str, fallback: &str) -> String {
 
 /// Show a notification titled after the display name of `pubkey`, once it is read.
 fn show(
-    pubkey: String,
+    pubkey: Pubkey,
     title: impl FnOnce(String) -> String + 'static,
     tag: String,
     body: String,
     cx: &mut App,
 ) {
     let node = Node::global(cx);
-    let own = node.pubkey().to_string();
+    let own = node.pubkey().clone();
     let short = short_id(&pubkey).to_string();
     // "You", the stored profile's name, or the short id.
     let name = node.call(move |state| async move {
@@ -109,6 +109,7 @@ mod tests {
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::{AnyWindowHandle, AppContext, TestAppContext, VisualTestContext};
     use node::host::AppEvent;
+    use protocol::test_util::*;
 
     /// The notifications shown so far, as (tag, title, body).
     fn shown(cx: &TestAppContext) -> Vec<(String, String, String)> {
@@ -129,20 +130,20 @@ mod tests {
     }
 
     /// Whether `node` stores the message `content` from `peer` as read.
-    fn read(node: &TestNode, peer: &str, content: &str) -> bool {
-        let peer = peer.to_string();
+    fn read(node: &TestNode, peer: &Pubkey, content: &str) -> bool {
+        let peer = peer.clone();
         let messages = node.run(move |state| async move {
             api::get_dm_messages(&state, peer, None, None, None).await
         });
         messages.iter().any(|m| m.content == content && m.read)
     }
 
-    fn message(from: &str, content: &str) -> StoredMessage {
+    fn message(from: &Pubkey, content: &str) -> StoredMessage {
         StoredMessage {
-            id: format!("id-{content}"),
+            id: Id::random(),
             conversation_id: "conversation".into(),
-            from_pubkey: from.into(),
-            to_pubkey: "me".into(),
+            from_pubkey: from.clone(),
+            to_pubkey: pk("me"),
             content: content.into(),
             timestamp: 1,
             media: Vec::new(),
@@ -152,19 +153,19 @@ mod tests {
         }
     }
 
-    fn received(from: &str, content: &str, stranger: bool, notify: bool) -> AppEvent {
+    fn received(from: &Pubkey, content: &str, stranger: bool, notify: bool) -> AppEvent {
         AppEvent::DmReceived {
-            from: from.into(),
+            from: from.clone(),
             message: message(from, content),
             stranger,
             notify,
         }
     }
 
-    fn mentioned(author: &str, id: &str, content: &str) -> AppEvent {
+    fn mentioned(author: &Pubkey, id: &Id, content: &str) -> AppEvent {
         AppEvent::MentionedInPost(Post {
-            id: id.into(),
-            author: author.into(),
+            id: id.clone(),
+            author: author.clone(),
             content: content.into(),
             timestamp: 1,
             media: Vec::new(),
@@ -172,7 +173,7 @@ mod tests {
             reply_to_author: None,
             quote_of: None,
             quote_of_author: None,
-            signature: String::new(),
+            signature: Signature::default(),
         })
     }
 
@@ -221,7 +222,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let mut node = TestNode::start(cx);
         let window = active_app(cx, &mut node);
-        let stranger = "c".repeat(64);
+        let stranger = pk("stranger");
         let short = short_id(&stranger).to_string();
         let tag = format!("message-{stranger}");
 
@@ -247,27 +248,28 @@ mod tests {
         assert_eq!(shown(cx)[2].2, "é".repeat(BODY_CHARS));
 
         // A mention, off the Activity page.
-        node.emit(mentioned(&stranger, "p1", "Hello @Tess"));
+        node.emit(mentioned(&stranger, &id("p1"), "Hello @Tess"));
         wait_until(cx, |cx| shown(cx).len() == 4);
         assert_eq!(
             shown(cx)[3],
             (
-                "mention-p1".into(),
+                format!("mention-{}", id("p1")),
                 format!("{short} mentioned you"),
                 "Hello @Tess".into()
             )
         );
-        node.emit(mentioned(&stranger, "p2", ""));
+        node.emit(mentioned(&stranger, &id("p2"), ""));
         wait_until(cx, |cx| shown(cx).len() == 5);
         assert_eq!(shown(cx)[4].2, "Mentioned you in a post");
 
         // On the Activity page in the active window a mention shows none. The message
         // after it shows that the mention was handled.
         click(window, "nav-activity", cx);
-        node.emit(mentioned(&stranger, "p3", "Seen"));
+        node.emit(mentioned(&stranger, &id("p3"), "Seen"));
         node.emit(received(&stranger, "After", false, true));
         wait_until(cx, |cx| shown(cx).len() == 6);
         assert_eq!(shown(cx)[5].2, "After");
-        assert!(!shown(cx).iter().any(|(tag, ..)| tag == "mention-p3"));
+        let seen = format!("mention-{}", id("p3"));
+        assert!(!shown(cx).iter().any(|(tag, ..)| *tag == seen));
     }
 }

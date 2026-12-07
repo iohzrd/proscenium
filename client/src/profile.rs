@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use node::api::{self, FollowOutcome};
 use node::error::{AppError, CmdResult};
-use protocol::{Post, Profile, Visibility, short_id};
+use protocol::{Id, Post, Profile, Pubkey, Signature, Visibility, short_id};
 use std::time::Duration;
 
 const PAGE_SIZE: usize = 30;
@@ -29,7 +29,7 @@ const IDENTITY_MIN_WIDTH: Rems = rems(18.);
 /// A user's profile: who they are, following them, and their posts, newest first. Posts
 /// come from storage; once it runs out, the user's device is asked for theirs, once.
 pub struct ProfileView {
-    pubkey: String,
+    pubkey: Pubkey,
     own: bool,
     cache: Entity<Cache>,
     posts: PostList,
@@ -53,10 +53,10 @@ pub struct ProfileView {
     /// Posts of this user that their device reported, once asked.
     remote_total: Option<u64>,
     /// The user's transport node IDs.
-    node_ids: Vec<String>,
+    node_ids: Vec<Pubkey>,
     /// A node ID of the user's device from the link that opened the profile, to follow
     /// them through when the node knows none.
-    transport_hint: Option<String>,
+    transport_hint: Option<Pubkey>,
     /// The ID copied last, to show "Copied" beside it for a while.
     copied: Option<String>,
     _copied_reset: Option<Task<()>>,
@@ -133,7 +133,7 @@ impl SocialKind {
 
 /// One of a user's social lists. A user may hide theirs.
 struct SocialList {
-    pubkeys: Vec<String>,
+    pubkeys: Vec<Pubkey>,
     hidden: bool,
 }
 
@@ -144,7 +144,7 @@ struct Moderation {
 }
 
 impl ProfileView {
-    pub fn new(pubkey: String, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
+    pub fn new(pubkey: Pubkey, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
         let own = pubkey == Node::global(cx).pubkey();
         cache.update(cx, |cache, cx| cache.reload_profile(pubkey.clone(), cx));
         let posts = PostList::new(cache.clone(), cx).without_authors();
@@ -297,7 +297,7 @@ impl ProfileView {
                 avatar_ticket: None,
                 visibility: Visibility::default(),
                 updated_at: 0,
-                signature: String::new(),
+                signature: Signature::default(),
             });
         let (pubkey, cache) = (self.pubkey.clone(), self.cache.clone());
         let editor = cx.new(|cx| ProfileEditor::new(pubkey, stored, cache, window, cx));
@@ -383,13 +383,13 @@ impl ProfileView {
         cx.notify();
     }
 
-    pub fn pubkey(&self) -> &str {
+    pub fn pubkey(&self) -> &Pubkey {
         &self.pubkey
     }
 
     /// Follow the user through `node_id` when the node knows no device of theirs: the
     /// `transport` parameter of a profile link.
-    pub fn set_transport_hint(&mut self, node_id: String) {
+    pub fn set_transport_hint(&mut self, node_id: Pubkey) {
         self.transport_hint = Some(node_id);
     }
 
@@ -657,7 +657,7 @@ impl ProfileView {
     }
 
     /// The user reposted `target`, or undid their repost of it.
-    pub fn reposts_changed(&mut self, target: &str, reposted: bool, cx: &mut Context<Self>) {
+    pub fn reposts_changed(&mut self, target: &Id, reposted: bool, cx: &mut Context<Self>) {
         if !self.own {
             return;
         }
@@ -942,7 +942,7 @@ impl Render for ProfileView {
         let mut ids = vec![(
             "pubkey".to_string(),
             "Public key".to_string(),
-            self.pubkey.clone(),
+            self.pubkey.to_string(),
         )];
         for (ix, id) in self.node_ids.iter().enumerate() {
             let label = if self.node_ids.len() > 1 {
@@ -950,7 +950,7 @@ impl Render for ProfileView {
             } else {
                 "Node ID".to_string()
             };
-            ids.push((format!("node-{ix}"), label, id.clone()));
+            ids.push((format!("node-{ix}"), label, id.to_string()));
         }
         let qr_target = (self.pubkey.clone(), self.node_ids.first().cloned());
         let ids = v_flex()
@@ -967,7 +967,7 @@ impl Render for ProfileView {
                         .text_color(theme.link)
                         .child("QR")
                         .on_click(move |_, window, cx| {
-                            crate::qr::open_profile_qr(&pubkey, node_id.as_deref(), window, cx)
+                            crate::qr::open_profile_qr(&pubkey, node_id.as_ref(), window, cx)
                         })
                 });
                 h_flex()
@@ -1071,13 +1071,14 @@ mod tests {
         AnyWindowHandle, AppContext, Bounds, Point, TestAppContext, WindowBounds, WindowOptions,
         px, size,
     };
+    use protocol::test_util::*;
 
-    fn open(pubkey: String, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ProfileView>) {
+    fn open(pubkey: Pubkey, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ProfileView>) {
         open_sized(pubkey, size(px(600.), px(800.)), cx)
     }
 
     fn open_sized(
-        pubkey: String,
+        pubkey: Pubkey,
         window_size: gpui_kit::Size<gpui_kit::Pixels>,
         cx: &mut TestAppContext,
     ) -> (AnyWindowHandle, Entity<ProfileView>) {
@@ -1160,8 +1161,8 @@ mod tests {
     fn an_unknown_users_profile_asks_their_device_once_and_cannot_follow(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let _node = TestNode::start(cx);
-        let other = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
-        let (_, view) = open(other.into(), cx);
+        let other = pk("other");
+        let (_, view) = open(other.clone(), cx);
         wait_until(cx, |cx| {
             view.read_with(cx, |view, _| {
                 settled(view) && view.exhausted && view.following.is_some()
@@ -1190,8 +1191,8 @@ mod tests {
     fn a_narrow_header_keeps_the_name_beside_the_avatar(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let _node = TestNode::start(cx);
-        let other = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
-        let (window, view) = open_sized(other.into(), size(px(360.), px(800.)), cx);
+        let other = pk("other");
+        let (window, view) = open_sized(other.clone(), size(px(360.), px(800.)), cx);
         wait_until(cx, |cx| view.read_with(cx, |view, _| settled(view)));
         let bounds = |id: &'static str, cx: &mut TestAppContext| {
             cx.update_window(window, |_, window, cx| {
@@ -1208,7 +1209,7 @@ mod tests {
             assert!(button.right() <= px(360.), "{id}: {button:?}");
         }
         // A wide window keeps them on one line.
-        let (window, view) = open_sized(other.into(), size(px(900.), px(800.)), cx);
+        let (window, view) = open_sized(other.clone(), size(px(900.), px(800.)), cx);
         wait_until(cx, |cx| view.read_with(cx, |view, _| settled(view)));
         let (name, follow) = cx
             .update_window(window, |_, window, cx| {
@@ -1387,7 +1388,7 @@ mod tests {
         cx.update_window(window, |_, window, cx| window.click("copy-pubkey", cx))
             .expect("profile window");
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied, Some(node.pubkey()));
+        assert_eq!(copied, Some(node.pubkey().to_string()));
         wait_until(cx, |cx| {
             view.read_with(cx, |view, _| !view.node_ids.is_empty())
         });
@@ -1395,7 +1396,7 @@ mod tests {
             .expect("profile window");
         let node_id = view.read_with(cx, |view, _| view.node_ids[0].clone());
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied.as_ref(), Some(&node_id));
+        assert_eq!(copied, Some(node_id.to_string()));
 
         // QR shows the profile link with the first device, and copies it.
         let link = crate::qr::profile_link(&node.pubkey(), Some(&node_id));

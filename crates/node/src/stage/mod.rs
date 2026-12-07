@@ -1,3 +1,4 @@
+use protocol::{Pubkey, short_id};
 pub mod auth;
 mod command;
 pub mod control;
@@ -26,7 +27,6 @@ use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh_gossip::Gossip;
-use protocol::short_id;
 use state::{ActiveStage, Moderation};
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
@@ -286,7 +286,7 @@ impl StageActor {
     }
 
     /// Run a moderation command of the local user.
-    async fn moderate(&mut self, action: Moderation, pubkey: String) -> Result<(), AppError> {
+    async fn moderate(&mut self, action: Moderation, pubkey: Pubkey) -> Result<(), AppError> {
         let stage = self.active.as_mut().ok_or_else(not_in_stage)?;
         stage.moderate(action, pubkey).await
     }

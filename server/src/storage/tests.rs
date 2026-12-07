@@ -2,7 +2,7 @@ use super::*;
 use crate::content::fts_query;
 use crate::test_util::{TestUser, node_id};
 use futures_lite::StreamExt;
-use protocol::REGISTRATION_ACTION_UNREGISTER;
+use protocol::{Pubkey, REGISTRATION_ACTION_UNREGISTER};
 
 const URL: &str = "https://server.test";
 const OPEN: RegistrationPolicy = RegistrationPolicy {
@@ -73,7 +73,7 @@ fn rejection<T: std::fmt::Debug>(result: Result<T, ChangeError>) -> Rejection {
     }
 }
 
-async fn count(storage: &Storage, sql: &'static str, author: &str) -> i64 {
+async fn count(storage: &Storage, sql: &'static str, author: &Pubkey) -> i64 {
     sqlx::query_scalar(sql)
         .bind(author)
         .fetch_one(&storage.pool)
@@ -81,7 +81,7 @@ async fn count(storage: &Storage, sql: &'static str, author: &str) -> i64 {
         .unwrap()
 }
 
-async fn post_count(storage: &Storage, author: &str) -> i64 {
+async fn post_count(storage: &Storage, author: &Pubkey) -> i64 {
     count(
         storage,
         "SELECT COUNT(*) FROM posts WHERE author = ?1",
@@ -284,7 +284,7 @@ async fn unregister_requires_active_registration_and_clears_identifying_columns(
         .await
         .unwrap();
     storage
-        .apply_tombstones(pk, &[&deleted_post.id])
+        .apply_tombstones(pk, std::slice::from_ref(&deleted_post.id))
         .await
         .unwrap();
     storage
@@ -950,7 +950,10 @@ async fn tombstone_deletes_post_and_blocks_reinsertion() {
         .unwrap();
 
     assert_eq!(
-        storage.apply_tombstones(pk, &[&deleted.id]).await.unwrap(),
+        storage
+            .apply_tombstones(pk, std::slice::from_ref(&deleted.id))
+            .await
+            .unwrap(),
         1
     );
     assert!(storage.get_post(pk, &deleted.id).await.unwrap().is_none());
@@ -965,7 +968,10 @@ async fn tombstone_deletes_post_and_blocks_reinsertion() {
 
     // Applying the same tombstone again changes nothing.
     assert_eq!(
-        storage.apply_tombstones(pk, &[&deleted.id]).await.unwrap(),
+        storage
+            .apply_tombstones(pk, std::slice::from_ref(&deleted.id))
+            .await
+            .unwrap(),
         0
     );
     let cursor = storage.get_sync_cursor(pk, 0, u32::MAX).await.unwrap();
@@ -975,7 +981,10 @@ async fn tombstone_deletes_post_and_blocks_reinsertion() {
     // A tombstone for a post that was never stored blocks a later insert of it.
     let unseen = user.post("unseen", 102);
     assert_eq!(
-        storage.apply_tombstones(pk, &[&unseen.id]).await.unwrap(),
+        storage
+            .apply_tombstones(pk, std::slice::from_ref(&unseen.id))
+            .await
+            .unwrap(),
         0
     );
     assert_eq!(
@@ -991,7 +1000,7 @@ async fn tombstone_deletes_post_and_blocks_reinsertion() {
     let other = TestUser::new(2);
     assert_eq!(
         storage
-            .apply_tombstones(&other.master_pubkey, &[&kept.id])
+            .apply_tombstones(&other.master_pubkey, std::slice::from_ref(&kept.id))
             .await
             .unwrap(),
         0
@@ -1082,7 +1091,12 @@ async fn prune_deletes_old_posts_and_interactions() {
 /// Change `visibility` or `is_active` without the content deletion that
 /// `apply_registration_change` performs, so the filters of the read queries are the
 /// only thing between the stored rows and the caller.
-async fn force_registration_state(storage: &Storage, pubkey: &str, visibility: &str, active: bool) {
+async fn force_registration_state(
+    storage: &Storage,
+    pubkey: &Pubkey,
+    visibility: &str,
+    active: bool,
+) {
     sqlx::query("UPDATE registrations SET visibility = ?2, is_active = ?3 WHERE pubkey = ?1")
         .bind(pubkey)
         .bind(visibility)
@@ -1202,7 +1216,7 @@ async fn interactions_of_non_public_authors_are_not_returned() {
     force_registration_state(&storage, &liker.master_pubkey, "public", true).await;
     unregister(&storage, &liker, 2_000).await.unwrap();
     let stats = storage
-        .get_post_stats_batch(&[(pk.as_str(), post.id.as_str())])
+        .get_post_stats_batch(&[(pk, &post.id)])
         .await
         .unwrap();
     assert!(stats.is_empty());
@@ -1306,10 +1320,7 @@ async fn post_stats_count_distinct_likers_replies_quotes_and_reposts() {
         .unwrap();
 
     let stats = storage
-        .get_post_stats_batch(&[
-            (apk.as_str(), target.id.as_str()),
-            (apk.as_str(), untouched.id.as_str()),
-        ])
+        .get_post_stats_batch(&[(apk, &target.id), (apk, &untouched.id)])
         .await
         .unwrap();
     assert_eq!(stats.len(), 1);
@@ -1408,8 +1419,8 @@ async fn users_are_listed_and_searched_among_active_registrations() {
     assert_eq!(info.post_count, 2);
     assert_eq!(info.latest_post_at, Some(200));
     assert_eq!(
-        info.transport_node_id.as_deref(),
-        Some(alice.transport_node_id.as_str())
+        info.transport_node_id.as_ref(),
+        Some(&alice.transport_node_id)
     );
     let info = users
         .iter()
@@ -1423,10 +1434,7 @@ async fn users_are_listed_and_searched_among_active_registrations() {
 
     let found = storage.search_users("alice", 50).await.unwrap();
     assert_eq!(found.len(), 1);
-    assert_eq!(
-        found.first().map(|u| u.pubkey.as_str()),
-        Some(alice.master_pubkey.as_str())
-    );
+    assert_eq!(found.first().map(|u| &u.pubkey), Some(&alice.master_pubkey));
     // `%` and `_` match themselves.
     assert_eq!(storage.search_users("100%", 50).await.unwrap().len(), 1);
     assert!(storage.search_users("%", 50).await.unwrap().len() == 1);
@@ -1434,9 +1442,9 @@ async fn users_are_listed_and_searched_among_active_registrations() {
 
     let names = storage
         .get_display_names(&[
-            alice.master_pubkey.as_str(),
-            bob.master_pubkey.as_str(),
-            gone.master_pubkey.as_str(),
+            alice.master_pubkey.clone(),
+            bob.master_pubkey.clone(),
+            gone.master_pubkey.clone(),
         ])
         .await
         .unwrap();
@@ -1549,8 +1557,8 @@ async fn hashtag_posts_stream_filters_by_time_and_hash_sign() {
     assert_eq!(rows.len(), 1);
     let (author, content, timestamp) = rows.into_iter().next().unwrap().unwrap();
     assert_eq!(
-        (author.as_str(), content.as_str(), timestamp),
-        (pk.as_str(), "#new tag", 300)
+        (&author, content.as_str(), timestamp),
+        (pk, "#new tag", 300)
     );
 }
 

@@ -16,8 +16,8 @@ use iroh::{
     protocol::AcceptError,
 };
 use protocol::{
-    MAX_PUSH_INTERACTIONS, MAX_PUSH_POSTS, PEER_ALPN, PeerRequest, PushAck, PushMessage,
-    Visibility, is_valid_pubkey, short_id, verify_linked_devices_announcement,
+    MAX_PUSH_INTERACTIONS, MAX_PUSH_POSTS, PEER_ALPN, PeerRequest, Pubkey, PushAck, PushMessage,
+    Visibility, short_id, verify_linked_devices_announcement,
 };
 
 /// Largest `PushAck` a sender accepts: the ids of `MAX_PUSH_POSTS` posts and
@@ -48,11 +48,11 @@ pub async fn push_to_peer(
         .await
         .map_err(|_| AppError::Other("push stream open timeout".into()))??;
 
-    let req_bytes = serde_json::to_vec(&PeerRequest::Push(Box::new(msg.clone())))?;
+    let req_bytes = protocol::to_wire(&PeerRequest::Push(Box::new(msg.clone())))?;
     write_all_timeout(&mut send, &req_bytes, PUSH_ACK_TIMEOUT).await?;
 
     let ack_bytes = read_to_end_timeout(&mut recv, MAX_PUSH_ACK_BYTES, PUSH_ACK_TIMEOUT).await?;
-    let ack: PushAck = serde_json::from_slice(&ack_bytes)?;
+    let ack: PushAck = protocol::from_wire(&ack_bytes)?;
 
     conn.close(0u32.into(), b"done");
     Ok(ack)
@@ -66,14 +66,14 @@ pub async fn push_to_peer(
 /// author's stored device list, and the author signed it.
 pub async fn handle_push(
     storage: &Storage,
-    my_pubkey: &str,
-    remote_str: &str,
+    my_pubkey: &Pubkey,
+    remote_node_id: &Pubkey,
     host: &Host,
     mut send: SendStream,
     msg: PushMessage,
     conn: &Connection,
 ) -> Result<(), AcceptError> {
-    if !is_valid_pubkey(&msg.author) || msg.author == my_pubkey {
+    if msg.author == *my_pubkey {
         return Err(reject("invalid push author"));
     }
     if msg.posts.len() > MAX_PUSH_POSTS
@@ -82,14 +82,14 @@ pub async fn handle_push(
     {
         log::warn!(
             "[push-rx] oversized push from {}: {} posts, {} interactions, {} tombstones",
-            short_id(remote_str),
+            short_id(remote_node_id),
             msg.posts.len(),
             msg.interactions.len(),
             msg.tombstones.len(),
         );
         return Err(reject("too many items"));
     }
-    let author = msg.author.as_str();
+    let author = &msg.author;
 
     // Content is accepted only from a user the local user follows.
     let visibility = storage
@@ -105,7 +105,7 @@ pub async fn handle_push(
         log::warn!(
             "[push-rx] rejecting push for {} from {} (not authorized)",
             short_id(author),
-            short_id(remote_str)
+            short_id(remote_node_id)
         );
         return Err(reject("unauthorized"));
     }
@@ -119,7 +119,7 @@ pub async fn handle_push(
         match verify_linked_devices_announcement(announcement) {
             Ok(()) => {
                 if let Err(e) = storage
-                    .cache_peer_announcement(announcement, Some(remote_str))
+                    .cache_peer_announcement(announcement, Some(remote_node_id))
                     .await
                 {
                     log::warn!(
@@ -140,13 +140,13 @@ pub async fn handle_push(
 
     // The sending NodeId must be one of the author's devices.
     let sender = storage
-        .try_get_master_pubkey_for_transport(remote_str)
+        .try_get_master_pubkey_for_transport(remote_node_id)
         .await
         .map_err(AcceptError::from_err)?;
-    if sender.as_deref() != Some(author) {
+    if sender.as_ref() != Some(author) {
         log::warn!(
             "[push-rx] NodeId {} is not a device of {}",
-            short_id(remote_str),
+            short_id(remote_node_id),
             short_id(author)
         );
         return Err(reject("author mismatch"));
@@ -169,7 +169,7 @@ pub async fn handle_push(
         if let Some(profile) = &msg.profile {
             match verify_and_store_profile(storage, author, profile).await {
                 Ok(true) => {
-                    host.emit(AppEvent::ProfileUpdated(author.to_string()));
+                    host.emit(AppEvent::ProfileUpdated(author.clone()));
                 }
                 Ok(false) => {}
                 Err(e) => log::warn!("[push-rx] rejected profile from {}: {e}", short_id(author)),
@@ -225,7 +225,7 @@ pub async fn handle_push(
         short_id(author)
     );
 
-    let ack_bytes = serde_json::to_vec(&ack).map_err(AcceptError::from_err)?;
+    let ack_bytes = protocol::to_wire(&ack).map_err(AcceptError::from_err)?;
     write_all_timeout(&mut send, &ack_bytes, PEER_RESPONSE_WRITE_TIMEOUT)
         .await
         .map_err(AcceptError::from_err)?;

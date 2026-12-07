@@ -10,8 +10,8 @@ use iroh::{Endpoint, EndpointId};
 use iroh_gossip::Gossip;
 use iroh_gossip::{Event, GossipReceiver, GossipSender};
 use protocol::{
-    GossipMessage, Interaction, Post, Visibility, is_valid_id, now_millis, short_id,
-    truncate_chars, user_feed_topic, validate_interaction, validate_post, validate_profile,
+    GossipMessage, Interaction, Post, Pubkey, Visibility, now_millis, short_id, truncate_chars,
+    user_feed_topic, validate_interaction, validate_post, validate_profile,
     verify_delete_interaction_signature, verify_delete_post_signature,
     verify_interaction_signature, verify_linked_devices_announcement, verify_post_signature,
     verify_profile_signature,
@@ -55,7 +55,7 @@ type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
 struct Subscription {
     handle: JoinHandle<()>,
     /// `registrations.transport_node_id` when the task was started.
-    transport_node_id: Option<String>,
+    transport_node_id: Option<Pubkey>,
 }
 
 pub struct IngestionManager {
@@ -65,13 +65,13 @@ pub struct IngestionManager {
     pub(crate) limits: IngestLimits,
     policy: RegistrationPolicy,
     /// One gossip task per master pubkey with an active public registration.
-    subscriptions: Mutex<HashMap<String, Subscription>>,
+    subscriptions: Mutex<HashMap<Pubkey, Subscription>>,
     /// Permits of running syncs: `sync.max_concurrent_syncs`.
     pub(crate) sync_permits: Semaphore,
     /// Master pubkeys with a sync queued or running.
-    pub(crate) syncing: std::sync::Mutex<HashSet<String>>,
+    pub(crate) syncing: std::sync::Mutex<HashSet<Pubkey>>,
     /// Outcomes of recent syncs per master pubkey with an active public registration.
-    pub(crate) sync_health: std::sync::Mutex<HashMap<String, SyncHealth>>,
+    pub(crate) sync_health: std::sync::Mutex<HashMap<Pubkey, SyncHealth>>,
 }
 
 impl IngestionManager {
@@ -101,8 +101,8 @@ impl IngestionManager {
         })
     }
 
-    pub fn node_id(&self) -> String {
-        self.endpoint.id().to_string()
+    pub fn node_id(&self) -> Pubkey {
+        Pubkey::from(self.endpoint.id())
     }
 
     /// Apply a registration, unregistration or profile change from any source.
@@ -130,7 +130,7 @@ impl IngestionManager {
     /// the stored transport NodeId differs from the one it was started with. The map
     /// lock is held from the storage read to the map update, so two calls for one user
     /// cannot both start a task.
-    async fn reconcile_subscription(self: &Arc<Self>, pubkey: &str, sync_on_start: bool) {
+    async fn reconcile_subscription(self: &Arc<Self>, pubkey: &Pubkey, sync_on_start: bool) {
         let mut subscriptions = self.subscriptions.lock().await;
         let target = match self.storage.get_subscription_target(pubkey).await {
             Ok(target) => target,
@@ -160,9 +160,9 @@ impl IngestionManager {
         if let Some(previous) = subscriptions.remove(pubkey) {
             previous.handle.abort();
         }
-        let handle = tokio::spawn(self.clone().run_subscription(pubkey.to_string()));
+        let handle = tokio::spawn(self.clone().run_subscription(pubkey.clone()));
         subscriptions.insert(
-            pubkey.to_string(),
+            pubkey.clone(),
             Subscription {
                 handle,
                 transport_node_id,
@@ -177,7 +177,7 @@ impl IngestionManager {
 
     /// NodeIds to dial for `pubkey`, read from storage: the registering device, then the
     /// devices of the newest announcement. The server's own NodeId is left out.
-    pub(crate) async fn stored_node_ids(&self, pubkey: &str) -> Vec<EndpointId> {
+    pub(crate) async fn stored_node_ids(&self, pubkey: &Pubkey) -> Vec<EndpointId> {
         let node_ids = match self.storage.get_device_node_ids(pubkey).await {
             Ok(node_ids) => node_ids.unwrap_or_default(),
             Err(e) => {
@@ -191,7 +191,7 @@ impl IngestionManager {
         let own_id = self.endpoint.id();
         node_ids
             .iter()
-            .filter_map(|id| id.parse::<EndpointId>().ok())
+            .map(EndpointId::from)
             .filter(|id| *id != own_id)
             .collect()
     }
@@ -200,7 +200,7 @@ impl IngestionManager {
     /// Subscribes again when the event stream ends. The delay before the next attempt
     /// doubles up to `RESUBSCRIBE_MAX_DELAY` and returns to `RESUBSCRIBE_MIN_DELAY`
     /// after a subscription that lasted at least `RESUBSCRIBE_MAX_DELAY`.
-    fn run_subscription(self: Arc<Self>, pubkey: String) -> Task {
+    fn run_subscription(self: Arc<Self>, pubkey: Pubkey) -> Task {
         Box::pin(async move {
             let topic = user_feed_topic(&pubkey);
             let mut delay = RESUBSCRIBE_MIN_DELAY;
@@ -241,7 +241,7 @@ impl IngestionManager {
     /// at that time, first after `REJOIN_MIN_DELAY` and then with a doubling delay.
     async fn process_topic_events(
         self: &Arc<Self>,
-        pubkey: &str,
+        pubkey: &Pubkey,
         sender: &GossipSender,
         receiver: &mut GossipReceiver,
     ) {
@@ -317,7 +317,7 @@ impl IngestionManager {
     }
 
     /// Request a sync unless this task requested one within `EVENT_SYNC_MIN_INTERVAL`.
-    fn request_event_sync(self: &Arc<Self>, pubkey: &str, last_request: &mut Option<Instant>) {
+    fn request_event_sync(self: &Arc<Self>, pubkey: &Pubkey, last_request: &mut Option<Instant>) {
         if last_request.is_some_and(|at| at.elapsed() < EVENT_SYNC_MIN_INTERVAL) {
             return;
         }
@@ -326,11 +326,11 @@ impl IngestionManager {
     }
 
     /// Start a task that syncs `pubkey` once a sync permit is free.
-    pub(crate) fn request_sync(self: &Arc<Self>, pubkey: &str) {
-        tokio::spawn(self.clone().sync_task(pubkey.to_string()));
+    pub(crate) fn request_sync(self: &Arc<Self>, pubkey: &Pubkey) {
+        tokio::spawn(self.clone().sync_task(pubkey.clone()));
     }
 
-    fn sync_task(self: Arc<Self>, pubkey: String) -> Task {
+    fn sync_task(self: Arc<Self>, pubkey: Pubkey) -> Task {
         Box::pin(async move { self.sync_user(&pubkey).await })
     }
 
@@ -343,7 +343,7 @@ impl IngestionManager {
 
     /// Check that a post names `author`, passes `validate_post` and is inside the
     /// retention period. Does not verify the signature.
-    pub(crate) fn check_post_fields(&self, post: &Post, author: &str) -> Result<(), String> {
+    pub(crate) fn check_post_fields(&self, post: &Post, author: &Pubkey) -> Result<(), String> {
         if post.author != author {
             return Err("post author differs from the expected author".to_string());
         }
@@ -359,7 +359,7 @@ impl IngestionManager {
     pub(crate) fn check_interaction_fields(
         &self,
         interaction: &Interaction,
-        author: &str,
+        author: &Pubkey,
     ) -> Result<(), String> {
         if interaction.author != author {
             return Err("interaction author differs from the expected author".to_string());
@@ -376,11 +376,11 @@ impl IngestionManager {
     /// by the key `topic_owner`. Returns the reason if the message was rejected.
     async fn handle_gossip_message(
         self: &Arc<Self>,
-        topic_owner: &str,
+        topic_owner: &Pubkey,
         data: &[u8],
     ) -> Result<(), String> {
         let message: GossipMessage =
-            serde_json::from_slice(data).map_err(|e| format!("unparseable message: {e}"))?;
+            protocol::from_wire(data).map_err(|e| format!("unparseable message: {e}"))?;
         let storage_error = |e: anyhow::Error| {
             tracing::error!(
                 "[ingestion] storage error for {}: {e}",
@@ -421,11 +421,12 @@ impl IngestionManager {
                 if author != topic_owner {
                     return Err("delete-post author is not the topic owner".to_string());
                 }
-                if !is_valid_id(&id) {
-                    return Err("invalid post id in delete-post".to_string());
-                }
                 verify_delete_post_signature(&id, &author, &signature)?;
-                match self.storage.apply_tombstones(topic_owner, &[&id]).await {
+                match self
+                    .storage
+                    .apply_tombstones(topic_owner, std::slice::from_ref(&id))
+                    .await
+                {
                     Ok(0) => {}
                     Ok(_) => tracing::info!(
                         "[ingestion] deleted post {id} from {}",
@@ -473,9 +474,6 @@ impl IngestionManager {
             } => {
                 if author != topic_owner {
                     return Err("delete-interaction author is not the topic owner".to_string());
-                }
-                if !is_valid_id(&id) {
-                    return Err("invalid interaction id in delete-interaction".to_string());
                 }
                 verify_delete_interaction_signature(&id, &author, &signature)?;
                 if let Err(e) = self.storage.delete_interaction(&id, &author).await {
@@ -543,18 +541,18 @@ impl IngestionManager {
 
                 // A task whose user is no longer public remains only if an earlier
                 // storage read in `reconcile_subscription` failed.
-                let public: HashSet<&str> = pubkeys.iter().map(String::as_str).collect();
+                let public: HashSet<&Pubkey> = pubkeys.iter().collect();
                 manager
                     .sync_health
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .retain(|pubkey, _| public.contains(pubkey.as_str()));
-                let not_public: Vec<String> = manager
+                    .retain(|pubkey, _| public.contains(pubkey));
+                let not_public: Vec<Pubkey> = manager
                     .subscriptions
                     .lock()
                     .await
                     .keys()
-                    .filter(|pubkey| !public.contains(pubkey.as_str()))
+                    .filter(|pubkey| !public.contains(pubkey))
                     .cloned()
                     .collect();
                 for pubkey in &not_public {
@@ -577,7 +575,7 @@ impl IngestionManager {
 
     /// True if a gossip task that has not finished is registered for `pubkey`.
     #[cfg(test)]
-    pub(crate) async fn has_subscription(&self, pubkey: &str) -> bool {
+    pub(crate) async fn has_subscription(&self, pubkey: &Pubkey) -> bool {
         self.subscriptions
             .lock()
             .await

@@ -18,7 +18,7 @@ use jiff::tz::TimeZone;
 use node::api::{self, FollowOutcome};
 use node::error::CmdResult;
 use node::types::ServerEntry;
-use protocol::{Post, ServerUser, TrendingHashtag, is_valid_pubkey, short_id};
+use protocol::{Post, Pubkey, ServerUser, TrendingHashtag, short_id};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
@@ -47,10 +47,10 @@ enum List {
 }
 
 /// Each item once, in the order first listed.
-fn dedupe<T>(list: Vec<T>, key: impl Fn(&T) -> &str) -> Vec<T> {
+fn dedupe<T, K: Clone + Eq + std::hash::Hash>(list: Vec<T>, key: impl Fn(&T) -> &K) -> Vec<T> {
     let mut seen = HashSet::new();
     list.into_iter()
-        .filter(|item| seen.insert(key(item).to_string()))
+        .filter(|item| seen.insert(key(item).clone()))
         .collect()
 }
 
@@ -68,9 +68,9 @@ pub struct DiscoverView {
     posts: Vec<Post>,
     trending: Vec<TrendingHashtag>,
     loading_trending: bool,
-    followed: HashSet<String>,
+    followed: HashSet<Pubkey>,
     /// The user whose follow is being changed.
-    toggling: Option<String>,
+    toggling: Option<Pubkey>,
     /// Counts server changes, so that answers from the previous server are dropped.
     generation: u64,
     /// The latest request of each result list, so that a slow earlier search does not
@@ -348,7 +348,7 @@ impl DiscoverView {
 
     /// Follow `pubkey` through the device the server lists, or unfollow them once the
     /// user confirms.
-    fn toggle_follow(&mut self, pubkey: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_follow(&mut self, pubkey: Pubkey, window: &mut Window, cx: &mut Context<Self>) {
         if self.toggling.is_some() {
             return;
         }
@@ -361,8 +361,7 @@ impl DiscoverView {
             .users
             .iter()
             .find(|u| u.pubkey == pubkey)
-            .and_then(|u| u.transport_node_id.clone())
-            .filter(|id| is_valid_pubkey(id));
+            .and_then(|u| u.transport_node_id.clone());
         let Some(node_id) = node_id else {
             self.error = Some("The server lists no Node ID for this user".into());
             cx.notify();
@@ -400,7 +399,7 @@ impl DiscoverView {
         cx.notify();
     }
 
-    fn unfollow(&mut self, pubkey: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn unfollow(&mut self, pubkey: Pubkey, window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Unfollow this user?",
@@ -439,7 +438,7 @@ impl DiscoverView {
         .detach();
     }
 
-    fn user_row(&self, user: &ServerUser, own: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn user_row(&self, user: &ServerUser, own: &Pubkey, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let pubkey = &user.pubkey;
         let short = short_id(pubkey).to_string();
@@ -451,7 +450,7 @@ impl DiscoverView {
         let target = pubkey.clone();
         let follow = (pubkey != own).then(|| {
             let followed = self.followed.contains(pubkey);
-            let toggling = self.toggling.as_deref() == Some(pubkey);
+            let toggling = self.toggling.as_ref() == Some(pubkey);
             let target = pubkey.clone();
             let button = Button::new(SharedString::from(format!("discover-follow-{pubkey}")))
                 .label(if toggling {
@@ -602,7 +601,7 @@ impl DiscoverView {
         match self.tab {
             DiscoverTab::Users if self.users.is_empty() => vec![empty("No users found.")],
             DiscoverTab::Users => {
-                let own = Node::global(cx).pubkey().to_string();
+                let own = Node::global(cx).pubkey().clone();
                 self.users
                     .iter()
                     .map(|user| self.user_row(user, &own, cx))
@@ -802,6 +801,7 @@ mod tests {
     use crate::test_server::{TestServer, discovery, user};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
+    use protocol::test_util::*;
 
     fn act(
         window: AnyWindowHandle,
@@ -832,7 +832,7 @@ mod tests {
             .await
         });
         let (tess, b) = (node.pubkey(), bea.pubkey());
-        let nameless = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
+        let nameless = &pk("nameless");
         let first = discovery(
             "First",
             vec![

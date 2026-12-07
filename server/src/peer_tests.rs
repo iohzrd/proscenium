@@ -13,9 +13,10 @@ use iroh::{Endpoint, EndpointAddr, SecretKey, TransportAddr};
 use iroh_gossip::Gossip;
 use iroh_gossip::GossipTopic;
 use protocol::{
-    GossipMessage, Interaction, LinkedDevicesAnnouncement, MediaAttachment, PEER_ALPN, PeerRequest,
-    Post, PostTombstone, Profile, SyncFrame, SyncMode, SyncSummary, Visibility, now_millis,
-    post_ids_digest, sign_delete_post, sign_post, user_feed_topic,
+    BlobHash, GossipMessage, Id, Interaction, LinkedDevicesAnnouncement, MediaAttachment,
+    PEER_ALPN, PeerRequest, Post, PostTombstone, Profile, Pubkey, Signature, SyncFrame, SyncMode,
+    SyncSummary, Visibility, now_millis, post_ids_digest, sign_delete_post, sign_post,
+    user_feed_topic,
 };
 use std::collections::HashSet;
 use std::future::Future;
@@ -51,19 +52,19 @@ impl std::fmt::Debug for FakePeer {
 }
 
 async fn write_frame(send: &mut SendStream, frame: &SyncFrame) -> anyhow::Result<()> {
-    protocol::write_frame(send, &serde_json::to_vec(frame)?).await?;
+    protocol::write_frame(send, &protocol::to_wire(frame)?).await?;
     Ok(())
 }
 
-fn digest_of<'a>(posts: impl Iterator<Item = &'a Post>) -> String {
-    let mut ids: Vec<String> = posts.map(|p| p.id.clone()).collect();
+fn digest_of<'a>(posts: impl Iterator<Item = &'a Post>) -> [u8; 32] {
+    let mut ids: Vec<Id> = posts.map(|p| p.id.clone()).collect();
     post_ids_digest(&mut ids)
 }
 
 impl FakePeer {
     async fn respond(&self, conn: &Connection) -> anyhow::Result<()> {
         let (mut send, mut recv) = conn.accept_bi().await?;
-        let request: PeerRequest = serde_json::from_slice(&recv.read_to_end(1 << 20).await?)?;
+        let request: PeerRequest = protocol::from_wire(&recv.read_to_end(1 << 20).await?)?;
         let PeerRequest::Sync(req) = request else {
             anyhow::bail!("unexpected request");
         };
@@ -115,7 +116,7 @@ impl FakePeer {
             announcement,
             server_tombstone_count: tombstone_count,
         };
-        send.write_all(&serde_json::to_vec(&summary)?).await?;
+        send.write_all(&protocol::to_wire(&summary)?).await?;
         send.finish()?;
         self.content.lock().unwrap().modes.push(mode);
 
@@ -123,7 +124,7 @@ impl FakePeer {
             let (mut send, mut recv) = conn.accept_bi().await?;
             let id_bytes = recv.read_to_end(8 << 20).await?;
             let to_send: Vec<Post> = if mode == SyncMode::NeedIdDiff {
-                let known: HashSet<String> = serde_json::from_slice::<Vec<String>>(&id_bytes)?
+                let known: HashSet<Id> = protocol::from_wire::<Vec<Id>>(&id_bytes)?
                     .into_iter()
                     .collect();
                 posts
@@ -208,7 +209,7 @@ impl Harness {
     async fn new() -> Self {
         let user = TestUser::new(1);
         let peer_endpoint = loopback_endpoint(SecretKey::from_bytes(&[101u8; 32])).await;
-        assert_eq!(peer_endpoint.id().to_string(), user.transport_node_id);
+        assert_eq!(Pubkey::from(peer_endpoint.id()), user.transport_node_id);
         let server_endpoint = loopback_endpoint(SecretKey::from_bytes(&[200u8; 32])).await;
 
         // Each endpoint resolves the other's NodeId to its loopback socket address.
@@ -252,7 +253,7 @@ impl Harness {
         }
     }
 
-    fn pubkey(&self) -> &str {
+    fn pubkey(&self) -> &Pubkey {
         &self.user.master_pubkey
     }
 
@@ -267,7 +268,7 @@ impl Harness {
     }
 
     /// Ids of the posts stored for the user, sorted.
-    async fn stored_post_ids(&self) -> Vec<String> {
+    async fn stored_post_ids(&self) -> Vec<Id> {
         let mut ids = self
             .storage
             .get_sync_cursor(self.pubkey(), 0, u32::MAX)
@@ -280,7 +281,7 @@ impl Harness {
 
     /// Run syncs until the stored post ids equal the ids of `expected`.
     async fn sync_until_posts(&self, what: &str, expected: &[&Post]) {
-        let mut expected: Vec<String> = expected.iter().map(|p| p.id.clone()).collect();
+        let mut expected: Vec<Id> = expected.iter().map(|p| p.id.clone()).collect();
         expected.sort();
         wait_for(what, || async {
             self.manager.sync_user(self.pubkey()).await;
@@ -296,8 +297,8 @@ impl Harness {
     }
 }
 
-fn sorted_ids(posts: &[&Post]) -> Vec<String> {
-    let mut ids: Vec<String> = posts.iter().map(|p| p.id.clone()).collect();
+fn sorted_ids(posts: &[&Post]) -> Vec<Id> {
+    let mut ids: Vec<Id> = posts.iter().map(|p| p.id.clone()).collect();
     ids.sort();
     ids
 }
@@ -306,7 +307,7 @@ fn sorted_ids(posts: &[&Post]) -> Vec<String> {
 async fn sync_follows_the_protocol_against_a_peer() {
     let harness = Harness::new().await;
     let user = &harness.user;
-    let pk = harness.pubkey().to_string();
+    let pk = harness.pubkey().clone();
     let now = now_millis();
     let peer_node_id = user.transport_node_id.clone();
 
@@ -481,7 +482,7 @@ async fn sync_follows_the_protocol_against_a_peer() {
 }
 
 async fn broadcast(topic: &mut GossipTopic, message: &GossipMessage) {
-    let bytes = serde_json::to_vec(message).unwrap();
+    let bytes = protocol::to_wire(message).unwrap();
     topic.broadcast(bytes.into()).await.unwrap();
 }
 
@@ -489,7 +490,7 @@ async fn broadcast(topic: &mut GossipTopic, message: &GossipMessage) {
 async fn gossip_messages_are_verified_and_applied() {
     let harness = Harness::new().await;
     let user = &harness.user;
-    let pk = harness.pubkey().to_string();
+    let pk = harness.pubkey().clone();
     let now = now_millis();
 
     // The peer subscribes to its own feed topic without bootstrap peers, as a client
@@ -539,13 +540,13 @@ async fn gossip_messages_are_verified_and_applied() {
 
     // A post near the maximum size is larger than the default gossip frame limit.
     let mut large = Post {
-        id: String::new(),
+        id: Id::default(),
         author: pk.clone(),
         content: "x".repeat(10_000),
         timestamp: now - 3_000,
         media: (0..10)
             .map(|i| MediaAttachment {
-                hash: format!("{i:064x}"),
+                hash: BlobHash::from([i; 32]),
                 ticket: "t".repeat(2_048),
                 mime_type: "image/png".to_string(),
                 filename: format!("file-{i}.png"),
@@ -556,11 +557,11 @@ async fn gossip_messages_are_verified_and_applied() {
         reply_to_author: None,
         quote_of: None,
         quote_of_author: None,
-        signature: String::new(),
+        signature: Signature::default(),
     };
     sign_post(&mut large, &user.key);
     assert!(
-        serde_json::to_vec(&GossipMessage::NewPost(large.clone()))
+        protocol::to_wire(&GossipMessage::NewPost(large.clone()))
             .unwrap()
             .len()
             > 30_000

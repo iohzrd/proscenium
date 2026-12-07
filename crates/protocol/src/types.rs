@@ -1,3 +1,4 @@
+use crate::ids::{BlobHash, Id, Pubkey, Signature};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -35,20 +36,18 @@ impl std::str::FromStr for Visibility {
 pub struct Profile {
     pub display_name: String,
     pub bio: String,
-    pub avatar_hash: Option<String>,
+    pub avatar_hash: Option<BlobHash>,
     pub avatar_ticket: Option<String>,
     pub visibility: Visibility,
     /// When the owner last changed this profile (Unix ms). Covered by the signature.
     /// A stored profile is replaced only by one with a greater or equal value.
-    #[serde(default)]
     pub updated_at: u64,
-    #[serde(default)]
-    pub signature: String,
+    pub signature: Signature,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaAttachment {
-    pub hash: String,
+    pub hash: BlobHash,
     pub ticket: String,
     pub mime_type: String,
     pub filename: String,
@@ -57,30 +56,27 @@ pub struct MediaAttachment {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Post {
-    pub id: String,
-    pub author: String,
+    pub id: Id,
+    pub author: Pubkey,
     pub content: String,
     pub timestamp: u64,
-    #[serde(default)]
     pub media: Vec<MediaAttachment>,
-    #[serde(default)]
-    pub reply_to: Option<String>,
-    #[serde(default)]
-    pub reply_to_author: Option<String>,
-    pub quote_of: Option<String>,
-    pub quote_of_author: Option<String>,
-    pub signature: String,
+    pub reply_to: Option<Id>,
+    pub reply_to_author: Option<Pubkey>,
+    pub quote_of: Option<Id>,
+    pub quote_of_author: Option<Pubkey>,
+    pub signature: Signature,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Interaction {
-    pub id: String,
-    pub author: String,
+    pub id: Id,
+    pub author: Pubkey,
     pub kind: InteractionKind,
-    pub target_post_id: String,
-    pub target_author: String,
+    pub target_post_id: Id,
+    pub target_author: Pubkey,
     pub timestamp: u64,
-    pub signature: String,
+    pub signature: Signature,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -92,7 +88,7 @@ pub enum InteractionKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceEntry {
     /// The device's iroh transport NodeId.
-    pub node_id: String,
+    pub node_id: Pubkey,
     /// Human-readable device name.
     pub device_name: String,
     /// When this device was added (Unix timestamp ms).
@@ -103,7 +99,7 @@ pub struct DeviceEntry {
 /// depending on query direction. All fields are present; unused ones default to 0/false.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SocialGraphEntry {
-    pub pubkey: String,
+    pub pubkey: Pubkey,
     pub followed_at: u64,
     pub first_seen: u64,
     pub last_seen: u64,
@@ -114,7 +110,7 @@ pub struct SocialGraphEntry {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LinkQrPayload {
     /// Existing device's iroh NodeId (for QUIC connection).
-    pub node_id: String,
+    pub node_id: Pubkey,
     /// One-time secret for the Noise PSK (32 bytes, URL-safe base64 without padding).
     pub secret: String,
     /// Existing device's relay URL for connection (if available).
@@ -170,7 +166,7 @@ impl std::fmt::Debug for LinkBundleData {
 /// Follow entry with LWW state for device sync.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FollowEntry {
-    pub pubkey: String,
+    pub pubkey: Pubkey,
     pub followed_at: u64,
     /// `"active"` or `"removed"`.
     pub state: String,
@@ -180,7 +176,7 @@ pub struct FollowEntry {
 /// Moderation entry (mute or block) with LWW state for device sync.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModerationEntry {
-    pub pubkey: String,
+    pub pubkey: Pubkey,
     /// `"mute"` or `"block"`.
     pub kind: String,
     pub created_at: u64,
@@ -192,7 +188,7 @@ pub struct ModerationEntry {
 /// Bookmark entry with LWW state for device sync.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookmarkEntry {
-    pub post_id: String,
+    pub post_id: Id,
     pub created_at: u64,
     /// `"active"` or `"removed"`.
     pub state: String,
@@ -201,7 +197,7 @@ pub struct BookmarkEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FollowRequestEntry {
-    pub pubkey: String,
+    pub pubkey: Pubkey,
     pub timestamp: u64,
     pub status: String,
     pub created_at: u64,
@@ -215,12 +211,12 @@ pub struct FollowRequestEntry {
 pub struct DeviceSyncVector {
     /// Hex SHA-256 over the sender's follow, moderation and bookmark rows
     /// (key, state, `last_changed_at`). Equal digests mean equal rows.
-    pub lww_digest: String,
+    pub lww_digest: [u8; 32],
     /// Ids of the sender's newest direct messages, at most `MAX_DEVICE_SYNC_DM_IDS`.
-    pub dm_ids: Vec<String>,
+    pub dm_ids: Vec<Id>,
     /// Ids of the sender's newest deletions of own interactions, at most
     /// `MAX_SYNC_TOMBSTONES`.
-    pub interaction_tombstone_ids: Vec<String>,
+    pub interaction_tombstone_ids: Vec<Id>,
 }
 
 /// Number of direct message ids a `DeviceSyncVector` lists.

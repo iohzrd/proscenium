@@ -1,3 +1,4 @@
+use protocol::{Id, Pubkey, short_id};
 mod initiator;
 mod responder;
 mod session;
@@ -11,7 +12,6 @@ use crate::types::{CallEvent, CallState};
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
-use protocol::short_id;
 use state::{ActiveCall, CONNECT_TIMEOUT, CallPhase};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -36,10 +36,10 @@ impl CallHandler {
         }
     }
 
-    pub(crate) fn emit_call_event(&self, call_id: &str, peer_pubkey: &str, state: CallState) {
+    pub(crate) fn emit_call_event(&self, call_id: &Id, peer_pubkey: &Pubkey, state: CallState) {
         self.host.emit(AppEvent::CallState(CallEvent {
-            call_id: call_id.to_string(),
-            peer_pubkey: peer_pubkey.to_string(),
+            call_id: call_id.clone(),
+            peer_pubkey: peer_pubkey.clone(),
             state,
         }));
     }
@@ -65,10 +65,10 @@ impl ProtocolHandler for CallHandler {
     ///
     /// Microphone capture starts after these checks.
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
-        let remote_str = conn.remote_id().to_string();
+        let remote_node_id = Pubkey::from(conn.remote_id());
         log::info!(
             "[call] incoming audio connection from {}",
-            short_id(&remote_str)
+            short_id(&remote_node_id)
         );
 
         // The call's device is the NodeId that delivered the offer, authenticated by QUIC
@@ -87,7 +87,7 @@ impl ProtocolHandler for CallHandler {
                 _ => {
                     log::warn!(
                         "[call] rejecting unexpected audio connection from {}",
-                        short_id(&remote_str)
+                        short_id(&remote_node_id)
                     );
                     conn.close(1u32.into(), b"no accepted call");
                     return Err(reject("no accepted call with this peer"));

@@ -1,14 +1,16 @@
 use crate::error::CmdResult;
 use crate::state::AppState;
 use crate::types::NodeStatus;
-use protocol::{Profile, Visibility, now_millis, sign_profile, validate_profile};
+use protocol::{
+    BlobHash, Profile, Pubkey, Signature, Visibility, now_millis, sign_profile, validate_profile,
+};
 use std::sync::Arc;
 
-pub async fn get_node_id(state: &Arc<AppState>) -> CmdResult<String> {
+pub async fn get_node_id(state: &Arc<AppState>) -> CmdResult<Pubkey> {
     Ok(state.identity.read().await.transport_node_id.clone())
 }
 
-pub async fn get_pubkey(state: &Arc<AppState>) -> CmdResult<String> {
+pub async fn get_pubkey(state: &Arc<AppState>) -> CmdResult<Pubkey> {
     Ok(state.identity.read().await.master_pubkey.clone())
 }
 
@@ -21,7 +23,7 @@ pub async fn save_my_profile(
     state: &Arc<AppState>,
     display_name: String,
     bio: String,
-    avatar_hash: Option<String>,
+    avatar_hash: Option<BlobHash>,
     avatar_ticket: Option<String>,
     visibility: String,
 ) -> CmdResult<()> {
@@ -44,7 +46,7 @@ pub async fn save_my_profile(
         avatar_ticket,
         visibility: new_visibility,
         updated_at: now_millis().max(stored_updated_at.saturating_add(1)),
-        signature: String::new(),
+        signature: Signature::default(),
     };
     validate_profile(&profile)?;
     sign_profile(&mut profile, &node_id, &master_key);
@@ -91,9 +93,8 @@ pub async fn save_my_profile(
 
 pub async fn get_remote_profile(
     state: &Arc<AppState>,
-    pubkey: String,
+    pubkey: Pubkey,
 ) -> CmdResult<Option<Profile>> {
-    super::require_pubkey(&pubkey)?;
     state.storage.get_profile(&pubkey).await
 }
 

@@ -13,10 +13,10 @@
 //! QR code cannot choose a NodeId with the same code.
 //!
 //! One bi-stream, opened by the new device:
-//! - new device: JSON `PeerRequest::LinkRequest { secret, node_id, device_name }`, then
+//! - new device: `PeerRequest::LinkRequest { secret, node_id, device_name }`, then
 //!   finish.
 //! - existing device: compares the secret in constant time and removes the session, asks
-//!   for confirmation, then writes the `LinkBundleData` JSON and finishes, or closes the
+//!   for confirmation, then writes the encoded `LinkBundleData` and finishes, or closes the
 //!   connection with `LINK_CLOSE_DECLINED`.
 //!
 //! The new device validates the bundle and closes the connection with `LINK_CLOSE_DONE`.
@@ -36,8 +36,8 @@ use iroh::{
     protocol::AcceptError,
 };
 use protocol::{
-    LinkBundleData, LinkQrPayload, MAX_LINKED_DEVICES, PEER_ALPN, PeerRequest, now_millis,
-    parse_pubkey, short_id,
+    LinkBundleData, LinkQrPayload, MAX_LINKED_DEVICES, PEER_ALPN, PeerRequest, Pubkey, now_millis,
+    short_id,
 };
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -75,7 +75,7 @@ const LINK_CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
 /// Domain tag of the `link_code` hash.
 const LINK_CODE_TAG: &[u8] = b"proscenium/link-code/1";
 
-/// Largest accepted `LinkBundleData` JSON.
+/// Largest accepted encoded `LinkBundleData`.
 const MAX_BUNDLE_LEN: usize = 16 * 1024 * 1024;
 
 /// QUIC close code sent by the new device after it validated the bundle.
@@ -152,10 +152,7 @@ struct LinkTarget {
 /// Decode and check a `LinkQrPayload`: the NodeId parses, the secret is 32 bytes, and
 /// `expires_at` is later than `now`. A relay URL that does not parse is ignored.
 fn parse_link_payload(payload: &LinkQrPayload, now: u64) -> Result<LinkTarget, AppError> {
-    let node_id: EndpointId = payload
-        .node_id
-        .parse()
-        .map_err(|_| AppError::Other("link code holds an invalid NodeId".into()))?;
+    let node_id = EndpointId::from(&payload.node_id);
     let secret = decode_secret(&payload.secret)?;
     if now >= payload.expires_at {
         return Err("link code expired".into());
@@ -183,7 +180,7 @@ fn parse_link_payload(payload: &LinkQrPayload, now: u64) -> Result<LinkTarget, A
 /// lists the responder. `bundle.master_secret_key` is cleared.
 fn validate_link_bundle(
     bundle: &mut LinkBundleData,
-    responder_node_id: &str,
+    responder_node_id: &Pubkey,
     transport_secret_key: [u8; 32],
 ) -> Result<IdentityKeys, AppError> {
     let decoded =
@@ -198,9 +195,7 @@ fn validate_link_bundle(
             .map_err(|_| AppError::Other("link bundle master key is not 32 bytes".into()))?,
         transport_secret_key,
     };
-    let master_pubkey = SecretKey::from_bytes(&keys.master_secret_key)
-        .public()
-        .to_string();
+    let master_pubkey = Pubkey::from(SecretKey::from_bytes(&keys.master_secret_key).public());
     verify_lists_device(&bundle.announcement, &master_pubkey, responder_node_id)
         .map_err(|e| AppError::Other(format!("link bundle device list rejected: {e}")))?;
     Ok(keys)
@@ -247,12 +242,12 @@ fn was_declined(conn: &Connection) -> bool {
     )
 }
 
-/// Existing-device side: write `bundle_json` and finish the stream.
-async fn send_link_bundle(send: &mut SendStream, bundle_json: &[u8]) -> Result<(), AppError> {
+/// Existing-device side: write `bundle_bytes` and finish the stream.
+async fn send_link_bundle(send: &mut SendStream, bundle_bytes: &[u8]) -> Result<(), AppError> {
     link_step(
         "write bundle",
         LINK_BUNDLE_TIMEOUT,
-        send.write_all(bundle_json),
+        send.write_all(bundle_bytes),
     )
     .await??;
     send.finish()?;
@@ -326,7 +321,7 @@ impl PeerHandler {
         &self,
         send: SendStream,
         secret: String,
-        node_id: &str,
+        node_id: &Pubkey,
         device_name: &str,
         conn: &Connection,
     ) -> Result<(), AcceptError> {
@@ -365,19 +360,17 @@ impl PeerHandler {
         &self,
         send: SendStream,
         secret: &str,
-        new_node_id: &str,
+        new_node_id: &Pubkey,
         device_name: &str,
         conn: &Connection,
     ) -> Result<LinkServed, AppError> {
         check_link_secret(&self.pending_link, secret).await?;
 
-        let new_node = parse_pubkey(new_node_id).map_err(AppError::Other)?;
-        let new_node_id = new_node.to_string();
         let local_node = self.identity.read().await.transport_key.public();
-        if new_node == local_node {
+        if *new_node_id.key() == local_node {
             return Err("link request names the local NodeId".into());
         }
-        if self.storage.is_removed_device(&new_node_id).await? {
+        if self.storage.is_removed_device(new_node_id).await? {
             return Err("link request names a removed NodeId".into());
         }
         let devices = self.storage.get_linked_devices().await?;
@@ -395,8 +388,8 @@ impl PeerHandler {
             .confirm_and_send(
                 send,
                 conn,
-                &link_code(&local_node, &new_node),
-                &new_node_id,
+                &link_code(&local_node, new_node_id.key()),
+                new_node_id,
                 device_name,
             )
             .await;
@@ -422,7 +415,7 @@ impl PeerHandler {
         mut send: SendStream,
         conn: &Connection,
         code: &str,
-        new_node_id: &str,
+        new_node_id: &Pubkey,
         device_name: &str,
     ) -> Result<LinkServed, AppError> {
         if !self.confirm_link(conn, code, device_name).await? {
@@ -452,12 +445,12 @@ impl PeerHandler {
             follow_requests: lww.follow_requests,
             peer_announcements,
         };
-        let bundle_json = serde_json::to_vec(&bundle);
+        let bundle_bytes = protocol::to_wire(&bundle);
         bundle.master_secret_key.zeroize();
-        let mut bundle_json = bundle_json?;
-        let sent = send_link_bundle(&mut send, &bundle_json).await;
-        let bundle_len = bundle_json.len();
-        bundle_json.zeroize();
+        let mut bundle_bytes = bundle_bytes?;
+        let sent = send_link_bundle(&mut send, &bundle_bytes).await;
+        let bundle_len = bundle_bytes.len();
+        bundle_bytes.zeroize();
         sent?;
         log::info!("[link] sent link bundle ({bundle_len} bytes)");
 
@@ -511,7 +504,7 @@ impl PeerHandler {
         payload: &LinkQrPayload,
     ) -> Result<(IdentityKeys, LinkBundleData), AppError> {
         let mut target = parse_link_payload(payload, now_millis())?;
-        let responder_node_id = target.node_id.to_string();
+        let responder_node_id = Pubkey::from(target.node_id);
         if self.storage.is_other_device(&responder_node_id).await? {
             target.secret.zeroize();
             return Err("this device already belongs to the identity of that device".into());
@@ -567,9 +560,9 @@ async fn exchange_link(
         link_step("open stream", LINK_STEP_TIMEOUT, conn.open_bi()).await??;
     let new_node = SecretKey::from_bytes(&transport_secret_key).public();
     let mut encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(secret);
-    let request = serde_json::to_vec(&PeerRequest::LinkRequest {
+    let request = protocol::to_wire(&PeerRequest::LinkRequest {
         secret: encoded.clone(),
-        node_id: new_node.to_string(),
+        node_id: Pubkey::from(new_node),
         device_name: local_device_name(),
     });
     encoded.zeroize();
@@ -586,17 +579,17 @@ async fn exchange_link(
         recv.read_to_end(MAX_BUNDLE_LEN),
     )
     .await?;
-    let mut bundle_json = match read {
-        Ok(bundle_json) => bundle_json,
+    let mut bundle_bytes = match read {
+        Ok(bundle_bytes) => bundle_bytes,
         Err(_) if was_declined(conn) => {
             return Err("The other device declined the link.".into());
         }
         Err(e) => return Err(e.into()),
     };
-    let parsed: Result<LinkBundleData, _> = serde_json::from_slice(&bundle_json);
-    bundle_json.zeroize();
+    let parsed: Result<LinkBundleData, _> = protocol::from_wire(&bundle_bytes);
+    bundle_bytes.zeroize();
     let mut bundle = parsed?;
-    let keys = validate_link_bundle(&mut bundle, &responder.to_string(), transport_secret_key)?;
+    let keys = validate_link_bundle(&mut bundle, &Pubkey::from(responder), transport_secret_key)?;
     log::info!("[link] received link bundle");
     Ok((keys, bundle))
 }
@@ -605,17 +598,18 @@ async fn exchange_link(
 mod tests {
     use super::*;
     use crate::state::test_support::loopback_endpoint;
+    use protocol::test_util::*;
     use protocol::{DeviceEntry, LinkedDevicesAnnouncement, sign_linked_devices_announcement};
 
-    fn node_id(key: &[u8; 32]) -> String {
-        SecretKey::from_bytes(key).public().to_string()
+    fn node_id(key: &[u8; 32]) -> Pubkey {
+        Pubkey::from(SecretKey::from_bytes(key).public())
     }
 
     /// The device list `node_ids` of the identity `signer`, signed by `signer`.
-    fn announcement(signer: &[u8; 32], node_ids: &[String]) -> LinkedDevicesAnnouncement {
+    fn announcement(signer: &[u8; 32], node_ids: &[Pubkey]) -> LinkedDevicesAnnouncement {
         let key = SecretKey::from_bytes(signer);
         let mut announcement = LinkedDevicesAnnouncement {
-            master_pubkey: key.public().to_string(),
+            master_pubkey: Pubkey::from(key.public()),
             devices: node_ids
                 .iter()
                 .map(|node_id| DeviceEntry {
@@ -626,14 +620,14 @@ mod tests {
                 .collect(),
             removed: vec![],
             version: 1,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         sign_linked_devices_announcement(&mut announcement, &key);
         announcement
     }
 
     /// A bundle with the master key `master` and the device list `node_ids` signed by it.
-    fn bundle(master: &[u8; 32], node_ids: &[String]) -> LinkBundleData {
+    fn bundle(master: &[u8; 32], node_ids: &[Pubkey]) -> LinkBundleData {
         LinkBundleData {
             master_secret_key: base64::engine::general_purpose::STANDARD.encode(master),
             announcement: announcement(master, node_ids),
@@ -657,7 +651,7 @@ mod tests {
     async fn serve_one_link(
         endpoint: Endpoint,
         secret: [u8; 32],
-        bundle_json: Vec<u8>,
+        bundle_bytes: Vec<u8>,
         confirm: bool,
     ) -> Result<String, AppError> {
         let pending: PendingLinkState = Arc::new(tokio::sync::Mutex::new(Some(PendingLink::new(
@@ -670,7 +664,7 @@ mod tests {
         let request = recv.read_to_end(10_000).await?;
         let PeerRequest::LinkRequest {
             secret, node_id, ..
-        } = serde_json::from_slice(&request)?
+        } = protocol::from_wire(&request)?
         else {
             return Err("unexpected request".into());
         };
@@ -680,12 +674,12 @@ mod tests {
         }
         checked?;
         assert!(pending.lock().await.is_none());
-        let code = link_code(&endpoint.id(), &parse_pubkey(&node_id)?);
+        let code = link_code(&endpoint.id(), node_id.key());
         if !confirm {
             conn.close(VarInt::from_u32(LINK_CLOSE_DECLINED), b"link declined");
             return Ok(code);
         }
-        send_link_bundle(&mut send, &bundle_json).await?;
+        send_link_bundle(&mut send, &bundle_bytes).await?;
         wait_for_completion(&conn).await?;
         Ok(code)
     }
@@ -718,7 +712,7 @@ mod tests {
         let server = tokio::spawn(serve_one_link(
             existing.clone(),
             secret,
-            serde_json::to_vec(bundle).unwrap(),
+            protocol::to_wire(bundle).unwrap(),
             confirm,
         ));
         let conn = tokio::time::timeout(TEST_TIMEOUT, new.connect(existing.addr(), PEER_ALPN))
@@ -779,7 +773,7 @@ mod tests {
         let mut sent = existing_bundle();
         sent.follows = (0..2_000u32)
             .map(|i| protocol::FollowEntry {
-                pubkey: format!("{i:064}"),
+                pubkey: pk(&i.to_string()),
                 followed_at: 1,
                 state: "active".to_string(),
                 last_changed_at: 1,
@@ -903,15 +897,10 @@ mod tests {
         };
         let target = parse_link_payload(&good, 1_000).unwrap();
         assert_eq!(target.secret, [9u8; 32]);
-        assert_eq!(target.node_id.to_string(), good.node_id);
+        assert_eq!(Pubkey::from(target.node_id), good.node_id);
         assert_eq!(target.addr.relay_urls().count(), 0);
 
         assert!(parse_link_payload(&good, 2_000).is_err());
-        let bad_node = LinkQrPayload {
-            node_id: "aaaaaaa\u{20ac}".to_string(),
-            ..good.clone()
-        };
-        assert!(parse_link_payload(&bad_node, 1_000).is_err());
         let short_secret = LinkQrPayload {
             secret: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([9u8; 31]),
             ..good.clone()

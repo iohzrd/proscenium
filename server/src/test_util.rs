@@ -3,17 +3,17 @@
 use iroh::endpoint::presets;
 use iroh::{Endpoint, SecretKey};
 use protocol::{
-    DeviceEntry, Interaction, InteractionKind, LinkedDevicesAnnouncement, Post, Profile,
-    ProfileUpdateRequest, RegistrationPayload, RegistrationRequest, Visibility, sign_interaction,
-    sign_linked_devices_announcement, sign_post, sign_profile, sign_profile_update,
-    sign_registration,
+    DeviceEntry, Id, Interaction, InteractionKind, LinkedDevicesAnnouncement, Post, Profile,
+    ProfileUpdateRequest, Pubkey, RegistrationPayload, RegistrationRequest, Signature, Visibility,
+    sign_interaction, sign_linked_devices_announcement, sign_post, sign_profile,
+    sign_profile_update, sign_registration,
 };
 
 /// A test identity. Its methods sign with `key` and name `master_pubkey` as the author.
 pub struct TestUser {
     pub key: SecretKey,
-    pub master_pubkey: String,
-    pub transport_node_id: String,
+    pub master_pubkey: Pubkey,
+    pub transport_node_id: Pubkey,
 }
 
 /// An endpoint with one UDP socket on 127.0.0.1 (port chosen by the OS), no relay and
@@ -29,9 +29,9 @@ pub async fn loopback_endpoint(secret: SecretKey) -> Endpoint {
         .unwrap()
 }
 
-/// The public key string of the key with bytes `[seed; 32]`.
-pub fn node_id(seed: u8) -> String {
-    SecretKey::from_bytes(&[seed; 32]).public().to_string()
+/// The public key of the key with bytes `[seed; 32]`.
+pub fn node_id(seed: u8) -> Pubkey {
+    Pubkey::from(SecretKey::from_bytes(&[seed; 32]).public())
 }
 
 impl TestUser {
@@ -39,7 +39,7 @@ impl TestUser {
     pub fn new(seed: u8) -> Self {
         let key = SecretKey::from_bytes(&[seed; 32]);
         Self {
-            master_pubkey: key.public().to_string(),
+            master_pubkey: Pubkey::from(key.public()),
             // Distinct from every master key used in tests.
             transport_node_id: node_id(seed.wrapping_add(100)),
             key,
@@ -91,7 +91,7 @@ impl TestUser {
             avatar_ticket: None,
             visibility,
             updated_at,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         sign_profile(&mut profile, &self.master_pubkey, &self.key);
         profile
@@ -132,7 +132,7 @@ impl TestUser {
         quote_of: Option<&Post>,
     ) -> Post {
         let mut post = Post {
-            id: String::new(),
+            id: Id::default(),
             author: self.master_pubkey.clone(),
             content: content.to_string(),
             timestamp,
@@ -141,28 +141,28 @@ impl TestUser {
             reply_to_author: reply_to.map(|p| p.author.clone()),
             quote_of: quote_of.map(|p| p.id.clone()),
             quote_of_author: quote_of.map(|p| p.author.clone()),
-            signature: String::new(),
+            signature: Signature::default(),
         };
         sign_post(&mut post, &self.key);
         post
     }
 
-    /// A `Like` of `target` with the id `{n:032x}`.
+    /// A `Like` of `target` with the id `n` as 16 big-endian bytes.
     pub fn like(&self, target: &Post, n: u32, timestamp: u64) -> Interaction {
         let mut interaction = Interaction {
-            id: format!("{n:032x}"),
+            id: Id::from(u128::from(n).to_be_bytes()),
             author: self.master_pubkey.clone(),
             kind: InteractionKind::Like,
             target_post_id: target.id.clone(),
             target_author: target.author.clone(),
             timestamp,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         sign_interaction(&mut interaction, &self.key);
         interaction
     }
 
-    pub fn announcement(&self, version: u64, node_ids: &[String]) -> LinkedDevicesAnnouncement {
+    pub fn announcement(&self, version: u64, node_ids: &[Pubkey]) -> LinkedDevicesAnnouncement {
         let mut announcement = LinkedDevicesAnnouncement {
             master_pubkey: self.master_pubkey.clone(),
             devices: node_ids
@@ -175,7 +175,7 @@ impl TestUser {
                 .collect(),
             removed: vec![],
             version,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         sign_linked_devices_announcement(&mut announcement, &self.key);
         announcement

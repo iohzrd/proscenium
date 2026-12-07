@@ -1,13 +1,14 @@
+use crate::ids::{Id, Pubkey};
 use crate::messages::LinkedDevicesAnnouncement;
 use crate::types::MediaAttachment;
 use serde::{Deserialize, Serialize};
 
-pub const DM_ALPN: &[u8] = b"proscenium/dm/3";
+pub const DM_ALPN: &[u8] = b"proscenium/dm/4";
 pub const CALL_ALPN: &[u8] = b"proscenium/call/3";
 
 // -- Wire types (sent over QUIC) --
 
-/// A DM payload sent to one device of the recipient, as one JSON value on a QUIC
+/// A DM payload sent to one device of the recipient, as one encoded value on a QUIC
 /// bi-stream (write_all + finish); the receiver answers with a `DmAck`.
 ///
 /// The QUIC connection encrypts the envelope and authenticates both devices. The sending
@@ -15,7 +16,7 @@ pub const CALL_ALPN: &[u8] = b"proscenium/call/3";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DmEnvelope {
     /// Master pubkey of the recipient.
-    pub recipient: String,
+    pub recipient: Pubkey,
     /// The sender's signed device list. Its `master_pubkey` is the sender. Must list the
     /// sending device.
     pub sender_devices: LinkedDevicesAnnouncement,
@@ -42,55 +43,53 @@ pub enum DmPayload {
     /// conversation up to and including `message_id`, in the recipient's
     /// `(timestamp, id)` order. One receipt covers all messages read at once.
     Read {
-        message_id: String,
+        message_id: Id,
     },
     Delivered {
-        message_id: String,
+        message_id: Id,
     },
     /// Offer to start a call. Sent by the caller.
     CallOffer {
-        call_id: String,
+        call_id: Id,
         /// Whether video is offered (audio is always included).
         video: bool,
     },
     /// Accept an incoming call. Sent by the callee.
     CallAnswer {
-        call_id: String,
+        call_id: Id,
     },
     /// Reject or cancel an incoming call.
     CallReject {
-        call_id: String,
+        call_id: Id,
     },
     /// End an active call.
     CallHangup {
-        call_id: String,
+        call_id: Id,
     },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirectMessage {
-    pub id: String,
+    pub id: Id,
     pub content: String,
     pub timestamp: u64,
-    #[serde(default)]
     pub media: Vec<MediaAttachment>,
-    pub reply_to: Option<String>,
+    pub reply_to: Option<Id>,
 }
 
 /// A direct message as the user's devices store it and copy it to each other.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredMessage {
-    pub id: String,
+    pub id: Id,
     pub conversation_id: String,
-    pub from_pubkey: String,
-    pub to_pubkey: String,
+    pub from_pubkey: Pubkey,
+    pub to_pubkey: Pubkey,
     pub content: String,
     pub timestamp: u64,
-    #[serde(default)]
     pub media: Vec<MediaAttachment>,
     pub read: bool,
     pub delivered: bool,
-    pub reply_to: Option<String>,
+    pub reply_to: Option<Id>,
 }
 
 #[cfg(test)]
@@ -100,9 +99,9 @@ mod tests {
     #[test]
     fn ack_round_trips() {
         for ack in [DmAck::Ok, DmAck::Rejected] {
-            let json = serde_json::to_vec(&ack).unwrap();
-            assert!(json.len() <= 64);
-            assert_eq!(serde_json::from_slice::<DmAck>(&json).unwrap(), ack);
+            let bytes = crate::wire::to_wire(&ack).unwrap();
+            assert!(bytes.len() <= 64);
+            assert_eq!(crate::wire::from_wire::<DmAck>(&bytes).unwrap(), ack);
         }
     }
 }

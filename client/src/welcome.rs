@@ -15,6 +15,7 @@ use gpui_kit::{
     Window, div, prelude::*, rems,
 };
 use node::api;
+use protocol::Pubkey;
 use std::time::Duration;
 
 /// The discovery server the profile setup offers by default.
@@ -49,7 +50,7 @@ enum Step {
 pub struct WelcomeView {
     cache: Entity<Cache>,
     step: Step,
-    node_id: Option<String>,
+    node_id: Option<Pubkey>,
     /// Another device removed this one, so its data and its identity were deleted.
     removed: bool,
     error: Option<SharedString>,
@@ -204,7 +205,7 @@ impl WelcomeView {
             .map_or(DEFAULT_DISCOVERY_SERVER.to_string(), |server| {
                 server.0.clone()
             });
-        let (pubkey, cache) = (Node::global(cx).pubkey().to_string(), self.cache.clone());
+        let (pubkey, cache) = (Node::global(cx).pubkey().clone(), self.cache.clone());
         let editor = cx.new(|cx| ProfileEditor::setup(pubkey, cache, server, window, cx));
         let subscription = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
             EditorEvent::Saved => cx.emit(Finished),
@@ -346,11 +347,14 @@ impl WelcomeView {
                  data.",
                 cx,
             ))
-            .children(
-                self.node_id
-                    .clone()
-                    .map(|node_id| key("node-id", "Your Node ID (transport address)", node_id, cx)),
-            )
+            .children(self.node_id.clone().map(|node_id| {
+                key(
+                    "node-id",
+                    "Your Node ID (transport address)",
+                    node_id.to_string(),
+                    cx,
+                )
+            }))
             .child(key(
                 "pubkey",
                 "Your Public Key (permanent identity)",
@@ -682,7 +686,7 @@ mod tests {
 
         click(window, "welcome-pubkey", cx);
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied, Some(node.pubkey()));
+        assert_eq!(copied, Some(node.pubkey().to_string()));
 
         // The phrase is hidden until revealed, and leaving the step forgets it.
         click(window, "welcome-continue", cx);

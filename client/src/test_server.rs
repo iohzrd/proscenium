@@ -2,6 +2,7 @@
 //! port with what a test's routing function returns, as the node's server client tests
 //! do with canned responses.
 
+use protocol::Pubkey;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Runtime;
@@ -102,7 +103,7 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<(String, Str
 }
 
 /// A server user named `name` (empty for none) with a device `node_id`.
-pub fn user(pubkey: &str, name: &str, node_id: Option<&str>) -> serde_json::Value {
+pub fn user(pubkey: &Pubkey, name: &str, node_id: Option<&Pubkey>) -> serde_json::Value {
     serde_json::json!({
         "pubkey": pubkey,
         "display_name": name,
@@ -132,7 +133,7 @@ pub fn discovery(
                 "name": name,
                 "description": format!("{name} description"),
                 "version": "2026.12.07+46a1b6e",
-                "node_id": "",
+                "node_id": protocol::test_util::pk("server"),
                 "registered_users": users.len(),
                 "total_posts": posts.len(),
                 "uptime_seconds": 1,

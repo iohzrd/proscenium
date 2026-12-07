@@ -11,8 +11,8 @@ use crate::state::SharedIdentity;
 use crate::storage::Storage;
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use protocol::{
-    MAX_SYNC_IDS, PEER_ALPN, PeerRequest, SyncFrame, SyncMode, SyncRequest, SyncSummary,
-    post_ids_digest, short_id, verify_linked_devices_announcement,
+    Id, MAX_SYNC_IDS, PEER_ALPN, PeerRequest, Pubkey, SyncFrame, SyncMode, SyncRequest,
+    SyncSummary, post_ids_digest, short_id, verify_linked_devices_announcement,
 };
 use tokio::time::Instant;
 
@@ -53,7 +53,7 @@ pub(super) async fn sync_from_peer(
     storage: &Storage,
     identity: &SharedIdentity,
     target: EndpointId,
-    author: &str,
+    author: &Pubkey,
     host: &Host,
     label: &str,
     deadline: Instant,
@@ -81,7 +81,7 @@ pub(super) async fn sync_from_peer(
     let tombstone_count = storage.count_post_tombstones(author).await?;
     // Ordered by timestamp ascending: the last `MAX_SYNC_IDS` entries are the newest.
     let mut known_ids = storage.get_post_ids_by_author(author).await?;
-    let ids_for_diff: Vec<String> = known_ids
+    let ids_for_diff: Vec<Id> = known_ids
         .iter()
         .skip(known_ids.len().saturating_sub(MAX_SYNC_IDS))
         .cloned()
@@ -90,7 +90,7 @@ pub(super) async fn sync_from_peer(
     drop(known_ids);
 
     let request = PeerRequest::Sync(SyncRequest {
-        author: author.to_string(),
+        author: author.clone(),
         post_count,
         interaction_count,
         newest_timestamp,
@@ -100,7 +100,7 @@ pub(super) async fn sync_from_peer(
         since: 0,
         announcement: my_devices,
     });
-    let request_bytes = serde_json::to_vec(&request)?;
+    let request_bytes = protocol::to_wire(&request)?;
 
     let (mut send, mut recv) = tokio::time::timeout(SYNC_STEP_TIMEOUT, conn.open_bi())
         .await
@@ -108,7 +108,7 @@ pub(super) async fn sync_from_peer(
     write_all_timeout(&mut send, &request_bytes, SYNC_STEP_TIMEOUT).await?;
     let summary_bytes =
         read_to_end_timeout(&mut recv, SYNC_MAX_SUMMARY_BYTES, SYNC_STEP_TIMEOUT).await?;
-    let summary: SyncSummary = serde_json::from_slice(&summary_bytes)?;
+    let summary: SyncSummary = protocol::from_wire(&summary_bytes)?;
     let from_author = source == SyncSource::Author;
     // A mirror's post count is not the author's.
     let remote_post_count = from_author.then_some(summary.server_post_count);
@@ -120,7 +120,7 @@ pub(super) async fn sync_from_peer(
         } else if let Err(reason) = verify_linked_devices_announcement(announcement) {
             log::warn!("[{label}] invalid device announcement in sync summary: {reason}");
         } else if let Err(e) = storage
-            .cache_peer_announcement(announcement, Some(&target.to_string()))
+            .cache_peer_announcement(announcement, Some(&Pubkey::from(target)))
             .await
         {
             log::warn!("[{label}] rejected device announcement in sync summary: {e}");
@@ -131,7 +131,7 @@ pub(super) async fn sync_from_peer(
         match verify_and_store_profile(storage, author, profile).await {
             Ok(changed) => {
                 if changed {
-                    host.emit(AppEvent::ProfileUpdated(author.to_string()));
+                    host.emit(AppEvent::ProfileUpdated(author.clone()));
                 }
                 if from_author
                     && profile.visibility == protocol::Visibility::Public
@@ -247,7 +247,7 @@ async fn receive_frames(
     conn: &iroh::endpoint::Connection,
     ingest: &mut FrameIngest<'_>,
     mode: SyncMode,
-    ids_for_diff: &[String],
+    ids_for_diff: &[Id],
     deadline: Instant,
     label: &str,
 ) -> bool {
@@ -265,7 +265,7 @@ async fn receive_frames(
     };
 
     let id_list = if mode == SyncMode::NeedIdDiff {
-        match serde_json::to_vec(ids_for_diff) {
+        match protocol::to_wire(ids_for_diff) {
             Ok(bytes) => bytes,
             Err(e) => {
                 log::error!("[{label}] failed to encode post id list: {e}");
@@ -293,7 +293,7 @@ async fn receive_frames(
                 return false;
             }
         };
-        let frame: SyncFrame = match serde_json::from_slice(&frame_bytes) {
+        let frame: SyncFrame = match protocol::from_wire(&frame_bytes) {
             Ok(frame) => frame,
             Err(e) => {
                 log::warn!("[{label}] sync frame does not parse: {e}");

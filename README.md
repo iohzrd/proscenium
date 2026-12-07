@@ -4,7 +4,7 @@
 
 **Privacy notice:** Proscenium connects peers directly over QUIC. It is NOT an anonymity network. Peers you communicate with can see your IP address.
 
-**Protocol version 2:** Wire formats, signature formats and post ids changed after 0.2.31. A version 2 node does not connect to older nodes, and content signed by older versions does not verify. Discovery servers drop their version 1 tables on upgrade; users register again.
+**Protocol version 3:** Wire formats, signature formats and post ids changed after 0.2.52. A version 3 node does not connect to older nodes, and content signed by older versions does not verify. Discovery servers delete their version 2 posts, interactions and registrations on upgrade; users register again.
 
 A decentralized peer-to-peer social network built with [Iroh](https://iroh.computer/) and [GPUI](https://www.gpui.rs).
 
@@ -27,13 +27,13 @@ Each user has one master key, and each device its own transport key:
 
 Content is verified against the public key in its `author` field, so it verifies without other cached data. There is no key rotation: a leaked master key can only be replaced by a new identity.
 
-A user's devices, and the NodeIds of removed devices, are listed in a `LinkedDevicesAnnouncement` signed by the master key. The signature proves only that the master named those NodeIds, not that the devices agreed, so a NodeId is mapped to a master (for blocking, push, sync authorization and calls) only when that NodeId itself delivered a list of that master that lists it, over a connection QUIC authenticates. Lists from gossip or a link bundle are used to dial a user's devices, never to identify an incoming connection. A list's version is its creation time, raised above the highest version of the user's own lists that the device has seen. A version more than 5 minutes after the receiver's clock is ahead of it: such a list still authenticates its device and is cached when no current list is, but never replaces a current list, and any current list replaces it. Otherwise the higher version wins, and between equal versions the greater signature string, so two devices that sign different lists with the same version leave every cache with the same list whatever the arrival order.
+A user's devices, and the NodeIds of removed devices, are listed in a `LinkedDevicesAnnouncement` signed by the master key. The signature proves only that the master named those NodeIds, not that the devices agreed, so a NodeId is mapped to a master (for blocking, push, sync authorization and calls) only when that NodeId itself delivered a list of that master that lists it, over a connection QUIC authenticates. Lists from gossip or a link bundle are used to dial a user's devices, never to identify an incoming connection. A list's version is its creation time, raised above the highest version of the user's own lists that the device has seen. A version more than 5 minutes after the receiver's clock is ahead of it: such a list still authenticates its device and is cached when no current list is, but never replaces a current list, and any current list replaces it. Otherwise the higher version wins, and between equal versions the greater signature, so two devices that sign different lists with the same version leave every cache with the same list whatever the arrival order.
 
-Every signed byte string is a JSON array that starts with a type tag (`proscenium/<type>/2`), so a signature made for one message type does not verify as another. Post ids are a SHA-256 hash over the post's other fields, including the author. Profiles carry a signed `updated_at`; a profile replaces the stored one only if its `(updated_at, signature)` is greater, so an older profile never replaces a newer one and two profiles with the same `updated_at` leave the same stored profile in any arrival order. Tests in `crates/node/src/ingest.rs` and `server/src/storage/tests.rs` apply posts, deletions, likes, profiles and device lists in every order, with duplicates, and require one stored state.
+Every signed byte string is the postcard encoding of a tuple that starts with a type tag (`proscenium/<type>/3`), so a signature made for one message type does not verify as another. Public keys, ids, signatures and hashes are typed values (`crates/protocol/src/ids.rs`): raw bytes in postcard, lowercase hex in JSON and SQLite, and hex that is not lowercase or not the right length is refused. Post ids are the first 16 bytes of a SHA-256 hash over the post's other fields, including the author. Profiles carry a signed `updated_at`; a profile replaces the stored one only if its `(updated_at, signature)` is greater, so an older profile never replaces a newer one and two profiles with the same `updated_at` leave the same stored profile in any arrival order. Tests in `crates/node/src/ingest.rs` and `server/src/storage/tests.rs` apply posts, deletions, likes, profiles and device lists in every order, with duplicates, and require one stored state.
 
 ### Protocols
 
-The ALPNs are `proscenium/peer/2`, `proscenium/dm/3`, `proscenium/call/3` and `proscenium/stage/2`.
+The ALPNs are `proscenium/peer/3`, `proscenium/dm/4`, `proscenium/call/3` and `proscenium/stage/3`. Peers encode every message, frame and gossip payload with postcard (`crates/protocol/src/wire.rs`): fields and enum variants by position, so their order is part of the protocol. The discovery server's HTTP API is JSON.
 
 - **Gossip** -- Real-time pub/sub (iroh-gossip, 64 KiB frames). Each user has a topic derived from the master public key. Followers receive posts, deletions, profile updates, device lists and Stage announcements. A message is stored only if the topic owner is its author and signed it.
 - **Sync** -- Historical pull over the peer ALPN. A node serves its own posts to the user's other devices and to requesters its visibility allows (Public: anyone; Listed: approved followers; Private: mutuals). The requester sends its signed device list, counts and a digest of the post ids it holds, and the earliest timestamp it stores (`since`); the responder considers only content at or after `since`. At most 64 connections and 4 syncs are served at once, each sync for at most 5 minutes. A profile view of a user the local user does not follow is recorded before its sync and trimmed after it, also after a failed sync, and at the next start. A blocked user is refused at any visibility, and blocking withdraws its approval as follower. Syncing the profile of a user the local user does not follow keeps that user's newest 2,000 posts and interactions, for at most 50 such users and 7 days. The responder answers up-to-date, sends newer posts, or asks for the id list and sends the missing posts. Signed deletion records (tombstones) are part of the exchange, so deletions reach followers that were offline, and a deleted post is not stored again. The responder's signed device list travels with every sync and push, so a follower learns device list changes it missed.
@@ -228,7 +228,7 @@ Signed requests are rejected if the timestamp is more than 5 minutes from the se
 
 ## Direct Messaging
 
-Direct messages over a QUIC protocol (`proscenium/dm/3`), sent from one device to another. Only the two participants' devices can read them.
+Direct messages over a QUIC protocol (`proscenium/dm/4`), sent from one device to another. Only the two participants' devices can read them.
 
 ### Transport and Checks
 
@@ -271,7 +271,7 @@ Device sync copies messages between the devices of one user, so a device that wa
 
 ## Stage (Live Audio Rooms)
 
-Multi-participant audio rooms over a QUIC protocol (`proscenium/stage/2`) with roles Host, Co-host, Speaker and Listener.
+Multi-participant audio rooms over a QUIC protocol (`proscenium/stage/3`) with roles Host, Co-host, Speaker and Listener.
 
 - **Identity**: participants are identified by master public key, and the master key signs their control messages. A control message from a signer that has not sent a verified presence message is discarded.
 - **Roles**: only messages signed by the host (or, for promote, demote, mute and kick, by a co-host the host appointed) change roles. The app has no command that appoints a co-host yet, so in practice only the host changes roles. The host broadcasts a signed room-state snapshot periodically and on every change. A promotion starts the microphone only if the local user raised a hand.

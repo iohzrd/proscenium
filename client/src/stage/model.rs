@@ -7,7 +7,7 @@ use gpui_kit::{Context, Entity, SharedString, Task};
 use node::api;
 use node::error::CmdResult;
 use node::types::{StageEvent, StageParticipant, StageState};
-use protocol::{StageRole, truncate_chars};
+use protocol::{Id, Pubkey, StageRole, truncate_chars};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,7 @@ pub(super) const MAX_ENDED_STAGES: usize = 200;
 pub struct ChatMessage {
     pub(super) id: u64,
     /// The sender, named when the message is drawn, so a profile loaded later applies.
-    pub(super) pubkey: String,
+    pub(super) pubkey: Pubkey,
     pub(super) text: String,
 }
 
@@ -42,10 +42,10 @@ pub struct Reaction {
 /// A stage a followed user announced.
 #[derive(Clone)]
 pub struct LiveStage {
-    pub stage_id: String,
+    pub stage_id: Id,
     pub title: String,
     pub ticket: String,
-    pub host_pubkey: String,
+    pub host_pubkey: Pubkey,
     /// Unix ms.
     pub started_at: u64,
     pub(super) seen_at: Instant,
@@ -53,12 +53,12 @@ pub struct LiveStage {
 
 pub(super) fn participant_mut<'a>(
     stage: &'a mut StageState,
-    pubkey: &str,
+    pubkey: &Pubkey,
 ) -> Option<&'a mut StageParticipant> {
     stage.participants.iter_mut().find(|p| p.pubkey == pubkey)
 }
 
-pub(super) fn set_hand(stage: &mut StageState, pubkey: &str, raised: bool) {
+pub(super) fn set_hand(stage: &mut StageState, pubkey: &Pubkey, raised: bool) {
     if let Some(participant) = participant_mut(stage, pubkey) {
         participant.hand_raised = raised;
     }
@@ -91,7 +91,7 @@ pub struct StageModel {
     pub(super) leaving: bool,
     /// In the order they were first announced.
     pub(super) live: Vec<LiveStage>,
-    pub(super) ended: VecDeque<String>,
+    pub(super) ended: VecDeque<Id>,
     pub(super) _sweep: Task<()>,
     pub(super) _reaction_timers: Vec<Task<()>>,
 }
@@ -156,7 +156,7 @@ impl StageModel {
     /// Load the stored profiles of `pubkeys` not loaded before.
     pub(super) fn load_profiles(
         &self,
-        pubkeys: impl IntoIterator<Item = String>,
+        pubkeys: impl IntoIterator<Item = Pubkey>,
         cx: &mut Context<Self>,
     ) {
         self.cache
@@ -166,7 +166,7 @@ impl StageModel {
     /// Load the stored profiles of the participants of the current stage.
     pub(super) fn load_participants(&self, cx: &mut Context<Self>) {
         if let Some(stage) = &self.stage {
-            let pubkeys: Vec<String> = stage
+            let pubkeys: Vec<Pubkey> = stage
                 .participants
                 .iter()
                 .map(|p| p.pubkey.clone())
@@ -478,7 +478,7 @@ impl StageModel {
         cx.notify();
     }
 
-    pub fn record_end(&mut self, stage_id: String, cx: &mut Context<Self>) {
+    pub fn record_end(&mut self, stage_id: Id, cx: &mut Context<Self>) {
         self.live.retain(|live| live.stage_id != stage_id);
         self.ended.retain(|ended| *ended != stage_id);
         self.ended.push_back(stage_id);
@@ -502,10 +502,10 @@ impl StageModel {
 
 impl LiveStage {
     pub fn new(
-        stage_id: String,
+        stage_id: Id,
         title: String,
         ticket: String,
-        host_pubkey: String,
+        host_pubkey: Pubkey,
         started_at: u64,
     ) -> Self {
         Self {

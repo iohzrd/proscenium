@@ -1,6 +1,6 @@
 use crate::error::AppError;
 use crate::types::ConversationMeta;
-use protocol::{MediaAttachment, StoredMessage};
+use protocol::{Id, MediaAttachment, Pubkey, StoredMessage};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 
@@ -42,13 +42,14 @@ fn to_db_millis(value: u64) -> i64 {
 }
 
 impl Storage {
-    pub fn conversation_id(pubkey_a: &str, pubkey_b: &str) -> String {
+    /// Id of the conversation of two users: the hex SHA-256 of a tag and both keys in
+    /// ascending order, the same for both users.
+    pub fn conversation_id(pubkey_a: &Pubkey, pubkey_b: &Pubkey) -> String {
         let mut keys = [pubkey_a, pubkey_b];
         keys.sort();
         let mut hasher = Sha256::new();
-        hasher.update(b"proscenium-dm-v1:");
+        hasher.update(b"proscenium-dm-v2:");
         hasher.update(keys[0].as_bytes());
-        hasher.update(b":");
         hasher.update(keys[1].as_bytes());
         hex::encode(hasher.finalize())
     }
@@ -77,8 +78,8 @@ impl Storage {
     /// their `read` flag, which the peer's read receipt sets.
     pub async fn mark_conversation_read(
         &self,
-        peer_pubkey: &str,
-        my_pubkey: &str,
+        peer_pubkey: &Pubkey,
+        my_pubkey: &Pubkey,
     ) -> Result<(), AppError> {
         let conv_id = Self::conversation_id(my_pubkey, peer_pubkey);
         let mut tx = self.pool.begin().await?;
@@ -175,7 +176,7 @@ impl Storage {
         conversation_id: &str,
         limit: usize,
         before: Option<u64>,
-        before_id: Option<&str>,
+        before_id: Option<&Id>,
     ) -> Result<Vec<StoredMessage>, AppError> {
         let rows = sqlx::query(
             "SELECT id, conversation_id, from_pubkey, to_pubkey, content, timestamp, media_json, read, delivered, reply_to
@@ -221,8 +222,8 @@ impl Storage {
     pub async fn mark_dm_delivered(
         &self,
         conversation_id: &str,
-        from_pubkey: &str,
-        message_id: &str,
+        from_pubkey: &Pubkey,
+        message_id: &Id,
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin().await?;
         let updated = sqlx::query(
@@ -253,8 +254,8 @@ impl Storage {
     pub async fn mark_dm_read_up_to(
         &self,
         conversation_id: &str,
-        from_pubkey: &str,
-        message_id: &str,
+        from_pubkey: &Pubkey,
+        message_id: &Id,
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let reference: Option<i64> = sqlx::query_scalar(
@@ -293,7 +294,7 @@ impl Storage {
         now: u64,
         include_backed_off: bool,
         limit: u32,
-    ) -> Result<Vec<(String, String, u32)>, AppError> {
+    ) -> Result<Vec<(Id, Pubkey, u32)>, AppError> {
         let rows = sqlx::query(
             "SELECT message_id, peer_pubkey, attempts FROM dm_outbox
              WHERE next_attempt_at <= ?1 OR (?2 AND attempts > 0)
@@ -314,7 +315,7 @@ impl Storage {
     }
 
     /// Return the queued `DmPayload` JSON of a message, or `None` if it is not queued.
-    pub async fn get_outbox_payload(&self, message_id: &str) -> Result<Option<String>, AppError> {
+    pub async fn get_outbox_payload(&self, message_id: &Id) -> Result<Option<String>, AppError> {
         let payload: Option<String> =
             sqlx::query_scalar("SELECT payload_json FROM dm_outbox WHERE message_id=?1")
                 .bind(message_id)
@@ -323,7 +324,7 @@ impl Storage {
         Ok(payload)
     }
 
-    pub async fn remove_outbox_message(&self, message_id: &str) -> Result<(), AppError> {
+    pub async fn remove_outbox_message(&self, message_id: &Id) -> Result<(), AppError> {
         sqlx::query("DELETE FROM dm_outbox WHERE message_id=?1")
             .bind(message_id)
             .execute(&self.pool)
@@ -336,8 +337,8 @@ impl Storage {
     /// time is moved to `next_attempt_at`; its attempt counter is unchanged.
     pub async fn record_outbox_failure(
         &self,
-        message_id: &str,
-        peer_pubkey: &str,
+        message_id: &Id,
+        peer_pubkey: &Pubkey,
         next_attempt_at: u64,
     ) -> Result<(), AppError> {
         let next_attempt_at = to_db_millis(next_attempt_at);
@@ -367,7 +368,11 @@ impl Storage {
     /// failed attempt and a next attempt time after `now`. Returns the number of entries
     /// changed. Entries without a failed attempt keep their time: their first delivery
     /// may still be running.
-    pub async fn make_peer_outbox_due(&self, peer_pubkey: &str, now: u64) -> Result<u64, AppError> {
+    pub async fn make_peer_outbox_due(
+        &self,
+        peer_pubkey: &Pubkey,
+        now: u64,
+    ) -> Result<u64, AppError> {
         let result = sqlx::query(
             "UPDATE dm_outbox SET next_attempt_at = 0
              WHERE peer_pubkey=?1 AND attempts > 0 AND next_attempt_at > ?2",
@@ -390,7 +395,7 @@ impl Storage {
 
     /// True if `peer_pubkey` is a stranger to `me`: `me` does not follow it, has not
     /// approved it as follower and wrote no message in their conversation.
-    pub async fn is_stranger(&self, me: &str, peer_pubkey: &str) -> Result<bool, AppError> {
+    pub async fn is_stranger(&self, me: &Pubkey, peer_pubkey: &Pubkey) -> Result<bool, AppError> {
         let conv_id = Self::conversation_id(me, peer_pubkey);
         let stranger: bool = sqlx::query_scalar(
             "SELECT NOT EXISTS (SELECT 1 FROM social_graph s
@@ -410,7 +415,7 @@ impl Storage {
     }
 
     /// True if a conversation with `peer_pubkey` is stored.
-    pub async fn has_conversation(&self, peer_pubkey: &str) -> Result<bool, AppError> {
+    pub async fn has_conversation(&self, peer_pubkey: &Pubkey) -> Result<bool, AppError> {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM dm_conversations WHERE peer_pubkey = ?1)",
         )
@@ -432,7 +437,7 @@ impl Storage {
     /// database.
     pub async fn receive_dm_message(
         &self,
-        peer_master_pubkey: &str,
+        peer_master_pubkey: &Pubkey,
         message: &StoredMessage,
         preview: &str,
     ) -> Result<ReceivedDm, AppError> {
@@ -448,7 +453,7 @@ impl Storage {
     /// limits refuse it.
     pub async fn import_synced_dm(
         &self,
-        peer_pubkey: &str,
+        peer_pubkey: &Pubkey,
         message: &StoredMessage,
         incoming: bool,
     ) -> Result<bool, AppError> {
@@ -466,7 +471,7 @@ impl Storage {
     /// `receive_dm_message` to a message from `peer_pubkey` to `message.to_pubkey`.
     async fn insert_dm_message(
         &self,
-        peer_pubkey: &str,
+        peer_pubkey: &Pubkey,
         message: &StoredMessage,
         preview: &str,
         unread_increment: i64,
@@ -545,7 +550,7 @@ impl Storage {
     async fn admit_stranger_message_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        peer_pubkey: &str,
+        peer_pubkey: &Pubkey,
         message: &StoredMessage,
     ) -> Result<bool, AppError> {
         let me = &message.to_pubkey;
@@ -587,7 +592,7 @@ impl Storage {
         if strangers < MAX_STRANGER_CONVERSATIONS {
             return Ok(true);
         }
-        let evicted: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        let evicted: Vec<(String, Pubkey)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT c.conversation_id, c.peer_pubkey FROM dm_conversations c
              WHERE {STRANGER_CONVERSATION}
              ORDER BY c.last_message_at ASC, c.conversation_id ASC LIMIT ?2"
@@ -613,7 +618,7 @@ impl Storage {
     }
 
     /// Ids of the newest `limit` messages by `(timestamp, id)`, newest first.
-    pub async fn get_newest_dm_ids(&self, limit: usize) -> Result<Vec<String>, AppError> {
+    pub async fn get_newest_dm_ids(&self, limit: usize) -> Result<Vec<Id>, AppError> {
         Ok(sqlx::query_scalar(
             "SELECT id FROM dm_messages ORDER BY timestamp DESC, id DESC LIMIT ?1",
         )
@@ -623,10 +628,7 @@ impl Storage {
     }
 
     /// The stored messages whose id is in `ids`, oldest first. Unknown ids are skipped.
-    pub async fn get_dm_messages_by_ids(
-        &self,
-        ids: &[String],
-    ) -> Result<Vec<StoredMessage>, AppError> {
+    pub async fn get_dm_messages_by_ids(&self, ids: &[Id]) -> Result<Vec<StoredMessage>, AppError> {
         let rows = sqlx::query(
             "SELECT id, conversation_id, from_pubkey, to_pubkey, content, timestamp, media_json, read, delivered, reply_to
              FROM dm_messages WHERE id IN (SELECT value FROM json_each(?1))

@@ -12,7 +12,7 @@ use iroh_blobs::{BlobsProtocol, store::fs::FsStore};
 use iroh_gossip::Gossip;
 use protocol::key_file::{self, write_secret_file};
 use protocol::{
-    CALL_ALPN, DM_ALPN, DeviceEntry, LinkBundleData, PEER_ALPN, STAGE_ALPN, now_millis,
+    CALL_ALPN, DM_ALPN, DeviceEntry, LinkBundleData, PEER_ALPN, Pubkey, STAGE_ALPN, now_millis,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -535,13 +535,9 @@ async fn install_identity(
     bundle: Option<&LinkBundleData>,
 ) -> Result<(), AppError> {
     let data_dir = state.data_dir.clone();
-    let master_pubkey = SecretKey::from_bytes(&keys.master_secret_key)
-        .public()
-        .to_string();
+    let master_pubkey = Pubkey::from(SecretKey::from_bytes(&keys.master_secret_key).public());
     let own_device = DeviceEntry {
-        node_id: SecretKey::from_bytes(&keys.transport_secret_key)
-            .public()
-            .to_string(),
+        node_id: Pubkey::from(SecretKey::from_bytes(&keys.transport_secret_key).public()),
         device_name: crate::announcement::local_device_name(),
         added_at: now_millis(),
     };
@@ -852,6 +848,7 @@ pub async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 
     /// A new empty directory under the system temp directory, removed on drop.
@@ -911,7 +908,7 @@ mod tests {
         assert_eq!(identity.master_key.to_bytes(), master);
         assert_eq!(
             identity.transport_node_id,
-            SecretKey::from_bytes(&transport).public().to_string()
+            Pubkey::from(SecretKey::from_bytes(&transport).public())
         );
         assert_eq!(identity.transport_key.to_bytes(), transport);
 
@@ -967,8 +964,8 @@ mod tests {
         assert!(!dir.0.join(MASTER_KEY_FILE).exists());
     }
 
-    fn node_id_of(transport: &[u8; 32]) -> String {
-        SecretKey::from_bytes(transport).public().to_string()
+    fn node_id_of(transport: &[u8; 32]) -> Pubkey {
+        Pubkey::from(SecretKey::from_bytes(transport).public())
     }
 
     #[test]
@@ -979,8 +976,8 @@ mod tests {
             SecretKey::from_bytes(&[0xCDu8; 32]),
         );
         let debug = format!("{identity:?}");
-        assert!(debug.contains(&identity.master_pubkey));
-        assert!(debug.contains(&identity.transport_node_id));
+        assert!(debug.contains(&identity.master_pubkey.to_string()));
+        assert!(debug.contains(&identity.transport_node_id.to_string()));
         for secret in [
             identity.master_key.to_bytes(),
             identity.transport_key.to_bytes(),

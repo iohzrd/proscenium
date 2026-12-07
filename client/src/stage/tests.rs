@@ -9,11 +9,16 @@ use gpui_kit::{AppContext, Entity, SharedString};
 use node::api;
 use node::host::AppEvent;
 use node::types::{StageEvent, StageParticipant, StageState};
-use protocol::short_id;
-use protocol::{StageRole, now_millis};
+use protocol::test_util::*;
+use protocol::{Id, Pubkey, StageRole, now_millis, short_id};
 
-fn pubkey() -> String {
-    iroh::SecretKey::generate().public().to_string()
+/// The element id `{prefix}-{stage id}` of the stage `id(name)`.
+fn stage_element(prefix: &str, name: &str) -> String {
+    format!("{prefix}-{}", id(name))
+}
+
+fn pubkey() -> Pubkey {
+    Pubkey::from(iroh::SecretKey::generate().public())
 }
 
 /// The text painted inside the element `id` in the next frame, in paint order,
@@ -43,7 +48,7 @@ fn bounds(window: AnyWindowHandle, id: &str, cx: &mut TestAppContext) -> Bounds<
 
 /// Give `pubkey` a stored profile named `display_name` in the app's cache, which
 /// names stage participants.
-fn name(app: &Entity<AppView>, pubkey: &str, display_name: &str, cx: &mut TestAppContext) {
+fn name(app: &Entity<AppView>, pubkey: &Pubkey, display_name: &str, cx: &mut TestAppContext) {
     let cache = app.read_with(cx, |app, _| app.cache().clone());
     let profile = protocol::Profile {
         display_name: display_name.into(),
@@ -52,16 +57,16 @@ fn name(app: &Entity<AppView>, pubkey: &str, display_name: &str, cx: &mut TestAp
         avatar_ticket: None,
         visibility: protocol::Visibility::Public,
         updated_at: 0,
-        signature: String::new(),
+        signature: Signature::default(),
     };
     cache.update(cx, |cache, cx| {
-        cache.insert_profile(pubkey.into(), profile, cx)
+        cache.insert_profile(pubkey.clone(), profile, cx)
     });
 }
 
-fn member(pubkey: &str, role: StageRole) -> StageParticipant {
+fn member(pubkey: &Pubkey, role: StageRole) -> StageParticipant {
     StageParticipant {
-        pubkey: pubkey.into(),
+        pubkey: pubkey.clone(),
         role,
         hand_raised: false,
         self_muted: false,
@@ -70,16 +75,16 @@ fn member(pubkey: &str, role: StageRole) -> StageParticipant {
 }
 
 fn snapshot(
-    stage_id: &str,
-    me: &str,
+    stage_id: &Id,
+    me: &Pubkey,
     my_role: StageRole,
     participants: Vec<StageParticipant>,
 ) -> AppEvent {
     AppEvent::Stage(StageEvent::StateSnapshot(StageState {
-        stage_id: stage_id.into(),
+        stage_id: stage_id.clone(),
         title: format!("Stage {stage_id}"),
         host_pubkey: participants[0].pubkey.clone(),
-        my_pubkey: me.into(),
+        my_pubkey: me.clone(),
         my_role,
         participants,
         started_at: now_millis(),
@@ -114,7 +119,7 @@ fn a_stage_is_shown_from_its_events(cx: &mut TestAppContext) {
     let mut hand = member(&raiser, StageRole::Listener);
     hand.hand_raised = true;
     node.emit(snapshot(
-        "one",
+        &id("one"),
         &me,
         StageRole::Host,
         vec![
@@ -290,7 +295,7 @@ fn a_stage_is_shown_from_its_events(cx: &mut TestAppContext) {
     // A listener's stage: raising a hand, leaving, no host actions.
     let host = pubkey();
     node.emit(snapshot(
-        "two",
+        &id("two"),
         &me,
         StageRole::Listener,
         vec![
@@ -318,9 +323,14 @@ fn a_stage_is_shown_from_its_events(cx: &mut TestAppContext) {
         member(&host, StageRole::Host),
         member(&me, StageRole::Listener),
     ];
-    node.emit(snapshot("two", &me, StageRole::Listener, listeners.clone()));
+    node.emit(snapshot(
+        &id("two"),
+        &me,
+        StageRole::Listener,
+        listeners.clone(),
+    ));
     wait_until(cx, |cx| chat(cx) == 1);
-    node.emit(snapshot("four", &me, StageRole::Listener, listeners));
+    node.emit(snapshot(&id("four"), &me, StageRole::Listener, listeners));
     wait_until(cx, |cx| chat(cx) == 0);
 
     click(window, "nav-feed", cx);
@@ -329,12 +339,12 @@ fn a_stage_is_shown_from_its_events(cx: &mut TestAppContext) {
 
     // The end of another stage is not this one's.
     node.emit(AppEvent::Stage(StageEvent::Ended {
-        stage_id: "two".into(),
+        stage_id: id("two"),
     }));
     cx.run_until_parked();
     assert!(shows(window, "stage-indicator", cx));
     node.emit(AppEvent::Stage(StageEvent::Ended {
-        stage_id: "four".into(),
+        stage_id: id("four"),
     }));
     wait_until(cx, |cx| !shows(window, "stage-indicator", cx));
     click(window, "nav-stage", cx);
@@ -345,7 +355,7 @@ fn a_stage_is_shown_from_its_events(cx: &mut TestAppContext) {
     );
 
     node.emit(snapshot(
-        "three",
+        &id("three"),
         &me,
         StageRole::Speaker,
         vec![
@@ -394,7 +404,7 @@ fn participants_are_named_from_their_stored_profiles(cx: &mut TestAppContext) {
     let mut hand = member(&bea, StageRole::Listener);
     hand.hand_raised = true;
     node.emit(snapshot(
-        "one",
+        &id("one"),
         &me,
         StageRole::Host,
         vec![
@@ -420,19 +430,19 @@ fn participants_are_named_from_their_stored_profiles(cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         model.read_with(cx, |model, _| model.chat.len() == 1)
     });
-    let id = model.read_with(cx, |model, _| model.chat[0].id);
-    assert_eq!(text_in(window, &format!("chat-{id}"), cx), "Bea");
+    let chat_id = model.read_with(cx, |model, _| model.chat[0].id);
+    assert_eq!(text_in(window, &format!("chat-{chat_id}"), cx), "Bea");
 
     node.emit(AppEvent::StageAnnounced {
-        stage_id: "a".into(),
+        stage_id: id("a"),
         title: "Stage a".into(),
         ticket: "ticket-a".into(),
         host_pubkey: bea.clone(),
         started_at: now_millis(),
     });
     click(window, "nav-feed", cx);
-    wait_until(cx, |cx| shows(window, "live-host-a", cx));
-    assert!(text_in(window, "live-host-a", cx).starts_with("Bea"));
+    wait_until(cx, |cx| shows(window, &stage_element("live-host", "a"), cx));
+    assert!(text_in(window, &stage_element("live-host", "a"), cx).starts_with("Bea"));
 }
 
 /// In a phone-width window the chat is under the participants, and no control or
@@ -457,7 +467,7 @@ fn a_narrow_room_fits_its_window(cx: &mut TestAppContext) {
         cx,
     );
     node.emit(snapshot(
-        "one",
+        &id("one"),
         &me,
         StageRole::Host,
         vec![member(&me, StageRole::Host), hand],
@@ -503,9 +513,9 @@ fn announced_stages_are_shown_until_they_end_or_expire(cx: &mut TestAppContext) 
     let (window, app) = open(cx, node.take_events());
     wait_until(cx, |cx| shows(window, "nav-feed", cx));
     cx.run_until_parked();
-    let announce = |id: &str| {
+    let announce = |id: &Id| {
         node.emit(AppEvent::StageAnnounced {
-            stage_id: id.into(),
+            stage_id: id.clone(),
             title: format!("Stage {id}"),
             ticket: format!("ticket-{id}"),
             host_pubkey: pubkey(),
@@ -513,13 +523,13 @@ fn announced_stages_are_shown_until_they_end_or_expire(cx: &mut TestAppContext) 
         })
     };
 
-    announce("a");
-    announce("b");
-    wait_until(cx, |cx| shows(window, "live-b", cx));
-    assert!(shows(window, "live-a", cx));
+    announce(&id("a"));
+    announce(&id("b"));
+    wait_until(cx, |cx| shows(window, &stage_element("live", "b"), cx));
+    assert!(shows(window, &stage_element("live", "a"), cx));
     // The window is too narrow for the panel beside the page.
     assert!(!shows(window, "live-panel", cx));
-    click(window, "live-join-a", cx);
+    click(window, &stage_element("live-join", "a"), cx);
     wait_until(cx, |cx| shows(window, "stage-landing", cx));
     let ticket = app.read_with(cx, |app, cx| {
         app.stage_view()
@@ -529,27 +539,27 @@ fn announced_stages_are_shown_until_they_end_or_expire(cx: &mut TestAppContext) 
             .value()
             .to_string()
     });
-    assert_eq!(ticket, "ticket-a");
+    assert_eq!(ticket, format!("ticket-{}", id("a")));
 
     click(window, "nav-feed", cx);
-    wait_until(cx, |cx| shows(window, "live-a", cx));
-    node.emit(AppEvent::StageEndedRemote("a".into()));
-    wait_until(cx, |cx| !shows(window, "live-a", cx));
+    wait_until(cx, |cx| shows(window, &stage_element("live", "a"), cx));
+    node.emit(AppEvent::StageEndedRemote(id("a")));
+    wait_until(cx, |cx| !shows(window, &stage_element("live", "a"), cx));
     // An announcement sent before the end does not bring the stage back.
-    announce("a");
-    announce("b");
+    announce(&id("a"));
+    announce(&id("b"));
     cx.run_until_parked();
-    assert!(!shows(window, "live-a", cx));
+    assert!(!shows(window, &stage_element("live", "a"), cx));
 
     // Announcements expire unless repeated.
     cx.executor()
         .advance_clock(ANNOUNCEMENT_TTL - ANNOUNCEMENT_SWEEP);
-    announce("c");
+    announce(&id("c"));
     cx.run_until_parked();
     cx.executor().advance_clock(ANNOUNCEMENT_SWEEP * 2);
-    assert!(!shows(window, "live-b", cx));
-    assert!(shows(window, "live-c", cx));
-    let live: Vec<String> = app.read_with(cx, |app, cx| {
+    assert!(!shows(window, &stage_element("live", "b"), cx));
+    assert!(shows(window, &stage_element("live", "c"), cx));
+    let live: Vec<Id> = app.read_with(cx, |app, cx| {
         app.stage()
             .read(cx)
             .live()
@@ -557,7 +567,7 @@ fn announced_stages_are_shown_until_they_end_or_expire(cx: &mut TestAppContext) 
             .map(|live| live.stage_id.clone())
             .collect()
     });
-    assert_eq!(live, ["c"]);
+    assert_eq!(live, [id("c")]);
 }
 
 #[gpui_kit::test]
@@ -570,19 +580,22 @@ fn a_wide_window_shows_live_stages_beside_every_page(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!shows(window, "live-panel", cx));
     node.emit(AppEvent::StageAnnounced {
-        stage_id: "a".into(),
+        stage_id: id("a"),
         title: "Stage a".into(),
         ticket: "ticket-a".into(),
         host_pubkey: pubkey(),
         started_at: now_millis(),
     });
-    wait_until(cx, |cx| shows(window, "panel-a", cx));
-    assert!(shows(window, "live-a", cx), "the feed shows it too");
+    wait_until(cx, |cx| shows(window, &stage_element("panel", "a"), cx));
+    assert!(
+        shows(window, &stage_element("live", "a"), cx),
+        "the feed shows it too"
+    );
     click(window, "nav-discover", cx);
     cx.run_until_parked();
-    assert!(shows(window, "panel-a", cx));
-    assert!(!shows(window, "live-a", cx));
-    click(window, "panel-join-a", cx);
+    assert!(shows(window, &stage_element("panel", "a"), cx));
+    assert!(!shows(window, &stage_element("live", "a"), cx));
+    click(window, &stage_element("panel-join", "a"), cx);
     wait_until(cx, |cx| shows(window, "stage-landing", cx));
     assert!(shows(window, "live-panel", cx));
 }

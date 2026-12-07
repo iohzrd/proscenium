@@ -1,6 +1,6 @@
-use crate::signing::{canonical_bytes, signature_to_hex, verify_signed_by};
-use crate::validation::{is_valid_id, is_valid_pubkey, parse_pubkey};
-use iroh::{PublicKey, SecretKey};
+use crate::ids::{Id, Pubkey, Signature};
+use crate::signing::{canonical_bytes, sign_bytes, verify_signed_by};
+use iroh::SecretKey;
 use iroh_gossip::TopicId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,7 +9,7 @@ use std::fmt;
 use std::str::FromStr;
 
 /// QUIC ALPN for the Stage audio transport protocol.
-pub const STAGE_ALPN: &[u8] = b"proscenium/stage/2";
+pub const STAGE_ALPN: &[u8] = b"proscenium/stage/3";
 
 /// Maximum stage title length in characters.
 pub const MAX_STAGE_TITLE_CHARS: usize = 200;
@@ -28,12 +28,12 @@ pub const MAX_RELAY_ASSIGNMENT_LISTENERS: usize = 100;
 /// Maximum length of an encoded `StageTicket` string.
 pub const MAX_STAGE_TICKET_LEN: usize = 8192;
 
-const STAGE_CONTROL_TAG: &str = "proscenium/stage-control/2";
+const STAGE_CONTROL_TAG: &str = "proscenium/stage-control/3";
 
 /// Derive the iroh-gossip TopicId for a Stage room's control plane.
-pub fn stage_control_topic(stage_id: &str) -> TopicId {
+pub fn stage_control_topic(stage_id: &Id) -> TopicId {
     let mut hasher = Sha256::new();
-    hasher.update(b"proscenium-stage-v2:");
+    hasher.update(b"proscenium-stage-v3:");
     hasher.update(stage_id.as_bytes());
     TopicId::from_bytes(hasher.finalize().into())
 }
@@ -59,11 +59,11 @@ pub struct RoomState {
     /// Incremented by the host on every change. A receiver applies a snapshot only
     /// if `version` is higher than the last one it applied.
     pub version: u64,
-    pub co_hosts: Vec<String>,
-    pub speakers: Vec<String>,
+    pub co_hosts: Vec<Pubkey>,
+    pub speakers: Vec<Pubkey>,
     /// Speakers whose audio the host discards.
-    pub host_muted: Vec<String>,
-    pub banned: Vec<String>,
+    pub host_muted: Vec<Pubkey>,
+    pub banned: Vec<Pubkey>,
 }
 
 /// Control-plane messages exchanged over the iroh-gossip Stage topic.
@@ -78,7 +78,7 @@ pub enum StageControl {
     /// audio connection.
     Presence {
         /// Transport NodeId of the sending device.
-        node_id: String,
+        node_id: Pubkey,
     },
     /// Host publishes the roles it assigned.
     RoomState(RoomState),
@@ -87,48 +87,43 @@ pub enum StageControl {
     /// Host tells the listed listeners which node serves them the mixed stream.
     RelayAssignment {
         /// Transport NodeId of the relay, or of the host.
-        source_node_id: String,
-        listener_pubkeys: Vec<String>,
+        source_node_id: Pubkey,
+        listener_pubkeys: Vec<Pubkey>,
     },
     /// Sender requests a speaker slot.
     RaiseHand,
     /// Sender withdraws the request.
     LowerHand,
     /// Host or co-host promotes a listener to speaker.
-    PromoteSpeaker { pubkey: String },
+    PromoteSpeaker { pubkey: Pubkey },
     /// Host or co-host demotes a speaker to listener.
-    DemoteSpeaker { pubkey: String },
+    DemoteSpeaker { pubkey: Pubkey },
     /// Host or co-host makes the host discard a speaker's audio.
-    MuteSpeaker { pubkey: String },
+    MuteSpeaker { pubkey: Pubkey },
     /// Sender reports its own microphone mute state.
     SelfMuteToggle { muted: bool },
     /// Host or co-host removes a participant from the room.
-    Kick { pubkey: String },
+    Kick { pubkey: Pubkey },
     /// Host removes a participant and rejects it for the rest of the room.
-    Ban { pubkey: String },
+    Ban { pubkey: Pubkey },
     /// Text reaction (at most `MAX_STAGE_REACTION_CHARS` characters).
     Reaction { emoji: String },
     /// In-room text chat message (at most `MAX_STAGE_CHAT_CHARS` characters).
     Chat { text: String },
 }
 
-fn validate_pubkey_list(name: &str, list: &[String], max: usize) -> Result<(), String> {
+fn validate_pubkey_list(name: &str, list: &[Pubkey], max: usize) -> Result<(), String> {
     if list.len() > max {
         return Err(format!("{name} has {} entries (max {max})", list.len()));
     }
     let mut seen = HashSet::with_capacity(list.len());
-    for pubkey in list {
-        if !is_valid_pubkey(pubkey) {
-            return Err(format!("{name} holds an invalid pubkey"));
-        }
-        if !seen.insert(pubkey.as_str()) {
-            return Err(format!("{name} holds a repeated pubkey"));
-        }
+    if !list.iter().all(|pubkey| seen.insert(pubkey)) {
+        return Err(format!("{name} holds a repeated pubkey"));
     }
     Ok(())
 }
 
-/// Check the list sizes and pubkey formats of a `RoomState`.
+/// Check the list sizes of a `RoomState` and that no list repeats a pubkey.
 pub fn validate_room_state(state: &RoomState) -> Result<(), String> {
     if state.co_hosts.len() + state.speakers.len() > MAX_STAGE_SPEAKERS {
         return Err(format!(
@@ -141,46 +136,28 @@ pub fn validate_room_state(state: &RoomState) -> Result<(), String> {
     validate_pubkey_list("banned", &state.banned, MAX_STAGE_BANNED)
 }
 
-/// Check field formats and size limits of a control payload.
+/// Check the size limits of a control payload.
 pub fn validate_stage_control(control: &StageControl) -> Result<(), String> {
     match control {
         StageControl::End
         | StageControl::RaiseHand
         | StageControl::LowerHand
         | StageControl::SelfMuteToggle { .. }
-        | StageControl::RelayVolunteer { .. } => Ok(()),
-        StageControl::Presence { node_id } => {
-            if is_valid_pubkey(node_id) {
-                Ok(())
-            } else {
-                Err("presence holds an invalid node id".to_string())
-            }
-        }
+        | StageControl::RelayVolunteer { .. }
+        | StageControl::Presence { .. }
+        | StageControl::PromoteSpeaker { .. }
+        | StageControl::DemoteSpeaker { .. }
+        | StageControl::MuteSpeaker { .. }
+        | StageControl::Kick { .. }
+        | StageControl::Ban { .. } => Ok(()),
         StageControl::RoomState(state) => validate_room_state(state),
         StageControl::RelayAssignment {
-            source_node_id,
+            listener_pubkeys, ..
+        } => validate_pubkey_list(
+            "listener_pubkeys",
             listener_pubkeys,
-        } => {
-            if !is_valid_pubkey(source_node_id) {
-                return Err("relay assignment holds an invalid node id".to_string());
-            }
-            validate_pubkey_list(
-                "listener_pubkeys",
-                listener_pubkeys,
-                MAX_RELAY_ASSIGNMENT_LISTENERS,
-            )
-        }
-        StageControl::PromoteSpeaker { pubkey }
-        | StageControl::DemoteSpeaker { pubkey }
-        | StageControl::MuteSpeaker { pubkey }
-        | StageControl::Kick { pubkey }
-        | StageControl::Ban { pubkey } => {
-            if is_valid_pubkey(pubkey) {
-                Ok(())
-            } else {
-                Err("target pubkey is invalid".to_string())
-            }
-        }
+            MAX_RELAY_ASSIGNMENT_LISTENERS,
+        ),
         StageControl::Reaction { emoji } => {
             let chars = emoji.chars().count();
             if chars == 0 || chars > MAX_STAGE_REACTION_CHARS {
@@ -202,21 +179,21 @@ pub fn validate_stage_control(control: &StageControl) -> Result<(), String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedStageControl {
     /// Stage this message belongs to. Covered by the signature.
-    pub stage_id: String,
+    pub stage_id: Id,
     /// Master pubkey of the sender.
-    pub sender_pubkey: String,
+    pub sender_pubkey: Pubkey,
     /// Unix timestamp milliseconds when this was signed. Strictly increasing per sender.
     pub timestamp: u64,
     /// The control message payload.
     pub control: StageControl,
     /// Ed25519 signature (hex) by `sender_pubkey` over the canonical bytes.
-    pub signature: String,
+    pub signature: Signature,
 }
 
 /// Canonical bytes for signing a StageControl message.
 fn stage_control_signing_bytes(
-    stage_id: &str,
-    sender_pubkey: &str,
+    stage_id: &Id,
+    sender_pubkey: &Pubkey,
     timestamp: u64,
     control: &StageControl,
 ) -> Vec<u8> {
@@ -231,20 +208,19 @@ fn stage_control_signing_bytes(
 
 /// Sign a StageControl message for `stage_id` with the sender's master key.
 pub fn sign_stage_control(
-    stage_id: &str,
+    stage_id: &Id,
     control: StageControl,
     master_key: &SecretKey,
     timestamp: u64,
 ) -> SignedStageControl {
-    let sender_pubkey = master_key.public().to_string();
+    let sender_pubkey = Pubkey::from(master_key.public());
     let bytes = stage_control_signing_bytes(stage_id, &sender_pubkey, timestamp, &control);
-    let sig = master_key.sign(&bytes);
     SignedStageControl {
-        stage_id: stage_id.to_string(),
+        stage_id: stage_id.clone(),
         sender_pubkey,
         timestamp,
         control,
-        signature: signature_to_hex(&sig),
+        signature: sign_bytes(master_key, &bytes),
     }
 }
 
@@ -267,11 +243,11 @@ pub fn verify_stage_control(signed: &SignedStageControl) -> Result<(), String> {
 /// Identity and device named by a verified `Presence` message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedPresence {
-    pub master_pubkey: String,
-    pub node_id: String,
+    pub master_pubkey: Pubkey,
+    pub node_id: Pubkey,
 }
 
-/// Verify a signed `Presence`: the message signature and the NodeId format.
+/// Verify a signed `Presence`: the message signature.
 /// The caller checks `stage_id`, `timestamp` and, on an audio connection, that
 /// `node_id` equals the remote NodeId.
 pub fn verify_presence(signed: &SignedStageControl) -> Result<VerifiedPresence, String> {
@@ -279,9 +255,6 @@ pub fn verify_presence(signed: &SignedStageControl) -> Result<VerifiedPresence, 
         return Err("not a presence message".to_string());
     };
     verify_stage_control(signed)?;
-    if !is_valid_pubkey(node_id) {
-        return Err("presence holds an invalid node id".to_string());
-    }
     Ok(VerifiedPresence {
         master_pubkey: signed.sender_pubkey.clone(),
         node_id: node_id.clone(),
@@ -289,38 +262,32 @@ pub fn verify_presence(signed: &SignedStageControl) -> Result<VerifiedPresence, 
 }
 
 /// Shareable invite ticket for joining a Stage room.
-/// Encoded as hex(JSON) for Display/FromStr.
+/// Written as the hex of its wire encoding by Display and read by FromStr.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StageTicket {
-    pub stage_id: String,
+    pub stage_id: Id,
     /// Host's master pubkey. Its key signs the host's control messages and the
     /// checkpoints of the mixed audio stream.
-    pub host_pubkey: String,
+    pub host_pubkey: Pubkey,
     /// Transport NodeId of the host (for direct QUIC connection).
-    pub host_node_id: String,
+    pub host_node_id: Pubkey,
     pub title: String,
 }
 
 impl StageTicket {
-    /// Check the field formats. Returns the host's master public key.
-    pub fn verify(&self) -> Result<PublicKey, String> {
-        if !is_valid_id(&self.stage_id) {
-            return Err("invalid stage id".to_string());
-        }
+    /// Check the title length.
+    pub fn verify(&self) -> Result<(), String> {
         if self.title.chars().count() > MAX_STAGE_TITLE_CHARS {
             return Err("stage title too long".to_string());
         }
-        if !is_valid_pubkey(&self.host_node_id) {
-            return Err("invalid host node id".to_string());
-        }
-        parse_pubkey(&self.host_pubkey).map_err(|e| format!("invalid host pubkey: {e}"))
+        Ok(())
     }
 }
 
 impl fmt::Display for StageTicket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let json = serde_json::to_vec(self).map_err(|_| fmt::Error)?;
-        write!(f, "{}", hex::encode(json))
+        let bytes = crate::wire::to_wire(self).map_err(|_| fmt::Error)?;
+        write!(f, "{}", hex::encode(bytes))
     }
 }
 
@@ -332,7 +299,7 @@ impl FromStr for StageTicket {
             return Err(format!("ticket too long: {} bytes", s.len()));
         }
         let bytes = hex::decode(s).map_err(|e| format!("invalid ticket hex: {e}"))?;
-        serde_json::from_slice(&bytes).map_err(|e| format!("invalid ticket JSON: {e}"))
+        crate::wire::from_wire(&bytes).map_err(|e| format!("invalid ticket: {e}"))
     }
 }
 
@@ -341,30 +308,30 @@ mod tests {
     use super::*;
     use crate::validation::now_millis;
 
-    const STAGE_ID: &str = "000102030405060708090a0b0c0d0e0f";
+    const STAGE_ID: Id = Id::from_bytes([1; 16]);
 
     struct TestIdentity {
-        master_pubkey: String,
+        master_pubkey: Pubkey,
         key: SecretKey,
     }
 
     fn identity(seed: u8) -> TestIdentity {
         let key = SecretKey::from_bytes(&[seed; 32]);
         TestIdentity {
-            master_pubkey: key.public().to_string(),
+            master_pubkey: key.public().into(),
             key,
         }
     }
 
-    fn node_id(seed: u8) -> String {
-        SecretKey::from_bytes(&[seed; 32]).public().to_string()
+    fn node_id(seed: u8) -> Pubkey {
+        SecretKey::from_bytes(&[seed; 32]).public().into()
     }
 
-    fn presence(id: &TestIdentity, node: &str) -> SignedStageControl {
+    fn presence(id: &TestIdentity, node: &Pubkey) -> SignedStageControl {
         sign_stage_control(
-            STAGE_ID,
+            &STAGE_ID,
             StageControl::Presence {
-                node_id: node.to_string(),
+                node_id: node.clone(),
             },
             &id.key,
             now_millis(),
@@ -375,7 +342,7 @@ mod tests {
     fn control_signature_covers_stage_id_timestamp_and_payload() {
         let id = identity(1);
         let signed = sign_stage_control(
-            STAGE_ID,
+            &STAGE_ID,
             StageControl::Chat {
                 text: "hello".to_string(),
             },
@@ -385,7 +352,7 @@ mod tests {
         assert!(verify_stage_control(&signed).is_ok());
 
         let mut other_stage = signed.clone();
-        other_stage.stage_id = "ff0102030405060708090a0b0c0d0e0f".to_string();
+        other_stage.stage_id = Id::from_bytes([2; 16]);
         assert!(verify_stage_control(&other_stage).is_err());
 
         let mut other_time = signed.clone();
@@ -423,7 +390,7 @@ mod tests {
 
         // Not a presence message.
         let chat = sign_stage_control(
-            STAGE_ID,
+            &STAGE_ID,
             StageControl::Chat {
                 text: "hi".to_string(),
             },
@@ -437,21 +404,19 @@ mod tests {
     fn ticket_round_trip_and_verification() {
         let host = identity(3);
         let ticket = StageTicket {
-            stage_id: STAGE_ID.to_string(),
+            stage_id: STAGE_ID,
             host_pubkey: host.master_pubkey.clone(),
             host_node_id: node_id(41),
             title: "title".to_string(),
         };
         let parsed: StageTicket = ticket.to_string().parse().unwrap();
-        assert_eq!(parsed.verify().unwrap(), host.key.public());
+        assert!(parsed.verify().is_ok());
+        assert_eq!(parsed.stage_id, ticket.stage_id);
+        assert_eq!(parsed.host_pubkey, host.master_pubkey);
 
-        let mut bad_host = parsed.clone();
-        bad_host.host_pubkey = host.master_pubkey.to_uppercase();
-        assert!(bad_host.verify().is_err());
-
-        let mut bad_id = parsed;
-        bad_id.stage_id = "not-an-id".to_string();
-        assert!(bad_id.verify().is_err());
+        let mut long_title = parsed;
+        long_title.title = "t".repeat(MAX_STAGE_TITLE_CHARS + 1);
+        assert!(long_title.verify().is_err());
 
         assert!("zz".parse::<StageTicket>().is_err());
         assert!(
@@ -489,19 +454,13 @@ mod tests {
             .is_err()
         );
         assert!(
-            validate_stage_control(&StageControl::Kick {
-                pubkey: "x".repeat(5000)
-            })
-            .is_err()
-        );
-        assert!(
             validate_stage_control(&StageControl::RelayAssignment {
                 source_node_id: ok_key.clone(),
                 listener_pubkeys: vec![ok_key.clone(); 2],
             })
             .is_err()
         );
-        let too_many: Vec<String> = (0..=MAX_STAGE_SPEAKERS as u8)
+        let too_many: Vec<Pubkey> = (0..=MAX_STAGE_SPEAKERS as u8)
             .map(|i| identity(i + 10).master_pubkey)
             .collect();
         assert!(

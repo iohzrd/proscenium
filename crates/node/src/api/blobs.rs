@@ -7,7 +7,7 @@ use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::api::remote::{GetProgressItem, Remote};
 use iroh_blobs::get::request::{get_blob, get_verified_size};
 use iroh_blobs::{BlobFormat, Hash, HashAndFormat, store::fs::FsStore, ticket::BlobTicket};
-use protocol::{MAX_BLOB_SIZE, MAX_BLOB_TICKET_LEN, MediaAttachment};
+use protocol::{BlobHash, MAX_BLOB_SIZE, MAX_BLOB_TICKET_LEN, MediaAttachment};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -87,7 +87,7 @@ async fn add_named_blob(
     let ticket = BlobTicket::new(ticket_addr(&state.endpoint()), tag.hash, tag.format);
     log::info!("[blob] added blob {} ({size} bytes)", tag.hash);
     Ok(MediaAttachment {
-        hash: tag.hash.to_string(),
+        hash: BlobHash::from(*tag.hash.as_bytes()),
         ticket: ticket.to_string(),
         mime_type: mime_type.to_string(),
         filename: filename.to_string(),
@@ -300,6 +300,7 @@ pub async fn refetch_blob_bytes(state: &Arc<AppState>, ticket: String) -> CmdRes
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::test_util::*;
 
     #[test]
     fn ticket_must_be_short_and_name_a_raw_blob() {
@@ -353,10 +354,7 @@ mod tests {
             .with_ip_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
         let ticket = BlobTicket::new(addr, hash, BlobFormat::Raw);
 
-        let dir = std::env::temp_dir().join(format!(
-            "proscenium-blob-test-{}",
-            crate::util::generate_id()
-        ));
+        let dir = std::env::temp_dir().join(format!("proscenium-blob-test-{}", Id::random()));
         let store = FsStore::load(&dir).await.unwrap();
         let fetcher = Endpoint::builder(presets::Minimal)
             .relay_mode(iroh::RelayMode::Disabled)
@@ -409,10 +407,7 @@ mod tests {
     /// write is not.
     #[tokio::test]
     async fn blobs_are_read_after_the_store_was_left_open_when_the_machine_went_down() {
-        let dir = std::env::temp_dir().join(format!(
-            "proscenium-recovery-test-{}",
-            crate::util::generate_id()
-        ));
+        let dir = std::env::temp_dir().join(format!("proscenium-recovery-test-{}", Id::random()));
         // Above the 16 KiB that iroh-blobs keeps in its database rather than in files.
         let whole: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let damaged: Vec<u8> = (0..100_000u32).map(|i| (i % 241) as u8).collect();

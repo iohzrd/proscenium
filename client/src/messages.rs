@@ -22,7 +22,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use node::api;
 use node::types::ConversationMeta;
-use protocol::{StoredMessage, is_valid_pubkey, now_millis, short_id};
+use protocol::{Id, Pubkey, StoredMessage, now_millis, short_id};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -53,7 +53,7 @@ pub struct MessagesView {
     conversations: Vec<ConversationMeta>,
     conversations_scroll: ScrollHandle,
     /// The pubkey of the peer whose conversation is open.
-    active: Option<String>,
+    active: Option<Pubkey>,
     /// The open conversation, oldest first.
     messages: Vec<StoredMessage>,
     scroller: Entity<MessageScrollerState>,
@@ -64,7 +64,7 @@ pub struct MessagesView {
     older_exhausted: bool,
     error: Option<SharedString>,
     /// Ids of delivery notices that arrived before `send_dm` returned their message.
-    delivered_early: HashSet<String>,
+    delivered_early: HashSet<Id>,
     /// Whether the app shows the Messages page.
     shown: bool,
     window_active: bool,
@@ -72,9 +72,9 @@ pub struct MessagesView {
     marked_read: bool,
     /// Own messages waiting for an acknowledgement, each with the timer that marks it
     /// failed.
-    unacknowledged: HashMap<String, Task<()>>,
+    unacknowledged: HashMap<Id, Task<()>>,
     /// Own messages without an acknowledgement after `SEND_TIMEOUT`.
-    failed: HashSet<String>,
+    failed: HashSet<Id>,
     last_typing_sent: Option<Instant>,
     /// Set while the peer is shown typing; ends the display when it completes.
     peer_typing: Option<Task<()>>,
@@ -118,8 +118,14 @@ impl MessagesView {
                 window,
                 |this, input, event: &InputEvent, window, cx| {
                     if let InputEvent::PressEnter { .. } = event {
-                        let pubkey = input.read(cx).value().trim().to_lowercase();
-                        if is_valid_pubkey(&pubkey) && pubkey != Node::global(cx).pubkey() {
+                        let pubkey = input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .to_lowercase()
+                            .parse::<Pubkey>()
+                            .ok();
+                        if let Some(pubkey) = pubkey.filter(|p| p != Node::global(cx).pubkey()) {
                             input.update(cx, |input, cx| input.clean(window, cx));
                             this.open(pubkey, cx);
                         } else {
@@ -184,8 +190,8 @@ impl MessagesView {
     }
 
     /// The pubkey of the peer whose conversation is open.
-    pub fn active(&self) -> Option<&str> {
-        self.active.as_deref()
+    pub fn active(&self) -> Option<&Pubkey> {
+        self.active.as_ref()
     }
 
     /// Leave the open conversation.
@@ -200,7 +206,7 @@ impl MessagesView {
     }
 
     /// Open the conversation with `peer` at its newest messages.
-    pub fn open(&mut self, peer: String, cx: &mut Context<Self>) {
+    pub fn open(&mut self, peer: Pubkey, cx: &mut Context<Self>) {
         self.active = Some(peer.clone());
         self.messages.clear();
         self.older_exhausted = true;
@@ -230,7 +236,7 @@ impl MessagesView {
                         this.older_exhausted = messages.len() < PAGE_SIZE;
                         this.load_images(&messages, cx);
                         // Own messages still queued, such as ones from an earlier session.
-                        let own = Node::global(cx).pubkey().to_string();
+                        let own = Node::global(cx).pubkey().clone();
                         for message in &messages {
                             if message.from_pubkey == own && !message.delivered && !message.read {
                                 this.await_acknowledgement(&message.id, message.timestamp, cx);
@@ -350,8 +356,8 @@ impl MessagesView {
         });
     }
 
-    pub fn on_received(&mut self, from: String, message: StoredMessage, cx: &mut Context<Self>) {
-        if self.active.as_deref() == Some(from.as_str()) {
+    pub fn on_received(&mut self, from: Pubkey, message: StoredMessage, cx: &mut Context<Self>) {
+        if self.active.as_ref() == Some(&from) {
             self.peer_typing = None;
             self.push(message, cx);
             self.report_read(cx);
@@ -361,8 +367,8 @@ impl MessagesView {
     }
 
     /// Show the peer of the open conversation typing for a few seconds.
-    pub fn on_typing(&mut self, peer: &str, cx: &mut Context<Self>) {
-        if self.active.as_deref() != Some(peer) {
+    pub fn on_typing(&mut self, peer: &Pubkey, cx: &mut Context<Self>) {
+        if self.active.as_ref() != Some(peer) {
             return;
         }
         let timer = cx.background_executor().timer(TYPING_DISPLAY);
@@ -402,8 +408,8 @@ impl MessagesView {
     }
 
     /// Whether the conversation with `peer` is open on the shown Messages page.
-    pub fn is_open(&self, peer: &str) -> bool {
-        self.shown && self.active.as_deref() == Some(peer)
+    pub fn is_open(&self, peer: &Pubkey) -> bool {
+        self.shown && self.active.as_ref() == Some(peer)
     }
 
     /// Whether the app shows the Messages page.
@@ -421,7 +427,7 @@ impl MessagesView {
         if !self.shown || !self.window_active {
             return;
         }
-        let own = Node::global(cx).pubkey().to_string();
+        let own = Node::global(cx).pubkey().clone();
         let newest_unread = self
             .messages
             .iter()
@@ -459,12 +465,12 @@ impl MessagesView {
 
     /// Mark the own message `id`, sent at `sent_at` (Unix milliseconds), failed unless it
     /// is acknowledged within `SEND_TIMEOUT` of that time.
-    fn await_acknowledgement(&mut self, id: &str, sent_at: u64, cx: &mut Context<Self>) {
+    fn await_acknowledgement(&mut self, id: &Id, sent_at: u64, cx: &mut Context<Self>) {
         let waited = Duration::from_millis(now_millis().saturating_sub(sent_at));
         let timer = cx
             .background_executor()
             .timer(SEND_TIMEOUT.saturating_sub(waited));
-        let message_id = id.to_string();
+        let message_id = id.clone();
         let task = cx.spawn(async move |this, cx| {
             timer.await;
             let _ = this.update(cx, |this, cx| {
@@ -473,17 +479,17 @@ impl MessagesView {
                 cx.notify();
             });
         });
-        self.unacknowledged.insert(id.to_string(), task);
+        self.unacknowledged.insert(id.clone(), task);
     }
 
-    fn acknowledged(&mut self, id: &str) {
+    fn acknowledged(&mut self, id: &Id) {
         self.unacknowledged.remove(id);
         self.failed.remove(id);
     }
 
     /// Ask the node to try again to deliver its queued messages, after the user chose to
     /// retry the failed message `id`.
-    fn retry(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn retry(&mut self, id: &Id, cx: &mut Context<Self>) {
         self.failed.remove(id);
         self.await_acknowledgement(id, now_millis(), cx);
         let flush =
@@ -500,7 +506,7 @@ impl MessagesView {
         cx.notify();
     }
 
-    pub fn on_delivered(&mut self, message_id: &str, cx: &mut Context<Self>) {
+    pub fn on_delivered(&mut self, message_id: &Id, cx: &mut Context<Self>) {
         if let Some(message) = self.messages.iter_mut().find(|m| m.id == message_id) {
             message.delivered = true;
             self.acknowledged(message_id);
@@ -509,18 +515,18 @@ impl MessagesView {
             if self.delivered_early.len() >= MAX_DELIVERED_EARLY {
                 self.delivered_early.clear();
             }
-            self.delivered_early.insert(message_id.to_string());
+            self.delivered_early.insert(message_id.clone());
         }
     }
 
-    pub fn on_read(&mut self, message_id: &str, cx: &mut Context<Self>) {
-        let own = Node::global(cx).pubkey().to_string();
+    pub fn on_read(&mut self, message_id: &Id, cx: &mut Context<Self>) {
+        let own = Node::global(cx).pubkey().clone();
         if mark_read(&mut self.messages, &own, message_id) {
-            let read: Vec<String> = self
+            let read: Vec<Id> = self
                 .unacknowledged
                 .keys()
                 .chain(&self.failed)
-                .filter(|id| self.messages.iter().any(|m| &m.id == *id && m.read))
+                .filter(|id| self.messages.iter().any(|m| m.id == *id && m.read))
                 .cloned()
                 .collect();
             for id in read {
@@ -531,8 +537,8 @@ impl MessagesView {
     }
 
     /// Messages of a conversation arrived from another of the user's devices.
-    pub fn on_synced(&mut self, peer: String, cx: &mut Context<Self>) {
-        if self.active.as_deref() == Some(peer.as_str()) {
+    pub fn on_synced(&mut self, peer: Pubkey, cx: &mut Context<Self>) {
+        if self.active.as_ref() == Some(&peer) {
             self.open(peer, cx);
         } else {
             self.reload_conversations(cx);
@@ -642,7 +648,7 @@ impl MessagesView {
         let cache = self.cache.read(cx);
         let rows = self.conversations.iter().enumerate().map(|(ix, convo)| {
             let peer = convo.peer_pubkey.clone();
-            let active = self.active.as_deref() == Some(peer.as_str());
+            let active = self.active.as_ref() == Some(&peer);
             h_flex()
                 .id(("conversation", ix))
                 .gap_2()
@@ -748,7 +754,12 @@ impl MessagesView {
             )
     }
 
-    fn render_thread(&self, peer: &str, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_thread(
+        &self,
+        peer: &Pubkey,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let bytes = self.content_bytes(cx);
         let can_send = self.can_send(cx);
         let theme = cx.theme();
@@ -871,7 +882,7 @@ impl MessagesView {
 /// Mark every own message up to and including `message_id` read and delivered: a read
 /// receipt covers them all. `messages` is in order. Returns whether `message_id` is among
 /// them.
-fn mark_read(messages: &mut [StoredMessage], own: &str, message_id: &str) -> bool {
+fn mark_read(messages: &mut [StoredMessage], own: &Pubkey, message_id: &Id) -> bool {
     let Some(reference) = messages.iter().position(|m| m.id == message_id) else {
         return false;
     };
@@ -948,6 +959,7 @@ mod tests {
     };
     use node::host::AppEvent;
     use protocol::MediaAttachment;
+    use protocol::test_util::*;
 
     struct Row {
         cache: Entity<Cache>,
@@ -956,7 +968,7 @@ mod tests {
     impl Render for Row {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let attachment = MediaAttachment {
-                hash: "h".into(),
+                hash: BlobHash::default(),
                 ticket: "t".into(),
                 mime_type: "image/png".into(),
                 filename: "landscape.png".into(),
@@ -1003,7 +1015,10 @@ mod tests {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             for (scope, own) in [("theirs", false), ("mine", true)] {
-                let image = window.within(scope).find("image-h").bounds();
+                let image = window
+                    .within(scope)
+                    .find(SharedString::from(format!("image-{}", BlobHash::default())))
+                    .bounds();
                 let meta = window.within(scope).find("message-meta").bounds();
                 assert!(image.size.width < px(480.), "{scope}: {image:?}");
                 assert!(
@@ -1016,12 +1031,12 @@ mod tests {
         .unwrap();
     }
 
-    fn message(id: &str, from: &str, timestamp: u64) -> StoredMessage {
+    fn message(id: &Id, from: &str, timestamp: u64) -> StoredMessage {
         StoredMessage {
-            id: id.into(),
+            id: id.clone(),
             conversation_id: "c".into(),
-            from_pubkey: from.into(),
-            to_pubkey: String::new(),
+            from_pubkey: pk(from),
+            to_pubkey: pk("to"),
             content: String::new(),
             timestamp,
             media: Vec::new(),
@@ -1034,14 +1049,14 @@ mod tests {
     #[test]
     fn a_read_receipt_covers_earlier_own_messages() {
         let mut messages = vec![
-            message("a", "me", 1),
-            message("b", "peer", 2),
-            message("c", "me", 3),
-            message("d", "me", 4),
+            message(&id("a"), "me", 1),
+            message(&id("b"), "peer", 2),
+            message(&id("c"), "me", 3),
+            message(&id("d"), "me", 4),
         ];
-        assert!(!mark_read(&mut messages, "me", "x"));
+        assert!(!mark_read(&mut messages, &pk("me"), &id("x")));
         assert!(messages.iter().all(|m| !m.read));
-        assert!(mark_read(&mut messages, "me", "c"));
+        assert!(mark_read(&mut messages, &pk("me"), &id("c")));
         let read: Vec<_> = messages.iter().map(|m| (m.read, m.delivered)).collect();
         assert_eq!(
             read,
@@ -1071,8 +1086,8 @@ mod tests {
     }
 
     /// Whether `peer` stores its message `content` to the user `to` as read.
-    fn read_by_recipient(peer: &TestNode, to: &str, content: &str) -> bool {
-        let to = to.to_string();
+    fn read_by_recipient(peer: &TestNode, to: &Pubkey, content: &str) -> bool {
+        let to = to.clone();
         let messages = peer.run(move |state| async move {
             api::get_dm_messages(&state, to, None, None, None).await
         });
@@ -1189,8 +1204,8 @@ mod tests {
         let (window, app) = open(cx, node.take_events());
         let view = app.update(cx, |app, cx| app.show_messages(cx));
         // No device of this user is known, so the message stays queued.
-        let stranger = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
-        view.update(cx, |view, cx| view.open(stranger.into(), cx));
+        let stranger = pk("stranger");
+        view.update(cx, |view, cx| view.open(stranger.clone(), cx));
         wait_until(cx, |cx| shows(window, "dm-peer", cx));
         let input: ElementId = ("input", view.read_with(cx, |v, _| v.input.entity_id())).into();
         act(cx, window, |window, cx| window.click(input, cx));

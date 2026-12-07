@@ -1,6 +1,6 @@
 use crate::error::AppError;
 use crate::types::PostCounts;
-use protocol::{Interaction, InteractionKind};
+use protocol::{Id, Interaction, InteractionKind, Pubkey};
 use sqlx::Row;
 
 use super::posts::IS_PURE_REPOST;
@@ -57,9 +57,9 @@ impl Storage {
     /// The unique index on `(author, kind, target_post_id)` allows at most one.
     pub async fn get_interaction_by_target(
         &self,
-        author: &str,
+        author: &Pubkey,
         kind: &str,
-        target_post_id: &str,
+        target_post_id: &Id,
     ) -> Result<Option<Interaction>, AppError> {
         let sql = format!(
             "SELECT {INTERACTION_COLUMNS} FROM interactions
@@ -77,8 +77,8 @@ impl Storage {
     /// Delete the "like" notification that `actor`'s like of `target_post_id` created.
     async fn delete_like_notification(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        actor: &str,
-        target_post_id: &str,
+        actor: &Pubkey,
+        target_post_id: &Id,
     ) -> Result<(), AppError> {
         sqlx::query(
             "DELETE FROM notifications WHERE kind='like' AND actor=?1 AND target_post_id=?2",
@@ -92,9 +92,9 @@ impl Storage {
 
     /// Delete the interaction `(author, id)` and the "like" notification it created, in one
     /// transaction. Returns `false` if no such interaction is stored.
-    pub async fn delete_interaction(&self, id: &str, author: &str) -> Result<bool, AppError> {
+    pub async fn delete_interaction(&self, id: &Id, author: &Pubkey) -> Result<bool, AppError> {
         let mut tx = self.pool.begin().await?;
-        let target: Option<String> = sqlx::query_scalar(
+        let target: Option<Id> = sqlx::query_scalar(
             "DELETE FROM interactions WHERE id=?1 AND author=?2 RETURNING target_post_id",
         )
         .bind(id)
@@ -114,12 +114,12 @@ impl Storage {
     /// Returns the id of the deleted interaction.
     pub async fn delete_interaction_by_target(
         &self,
-        author: &str,
+        author: &Pubkey,
         kind: &str,
-        target_post_id: &str,
-    ) -> Result<Option<String>, AppError> {
+        target_post_id: &Id,
+    ) -> Result<Option<Id>, AppError> {
         let mut tx = self.pool.begin().await?;
-        let id: Option<String> = sqlx::query_scalar(
+        let id: Option<Id> = sqlx::query_scalar(
             "DELETE FROM interactions WHERE author=?1 AND kind=?2 AND target_post_id=?3 RETURNING id",
         )
         .bind(author)
@@ -141,8 +141,8 @@ impl Storage {
     /// media; a quote does not set it.
     pub async fn get_post_counts(
         &self,
-        my_pubkey: &str,
-        target_post_id: &str,
+        my_pubkey: &Pubkey,
+        target_post_id: &Id,
     ) -> Result<PostCounts, AppError> {
         let sql = format!(
             "SELECT
@@ -166,7 +166,7 @@ impl Storage {
         })
     }
 
-    pub async fn count_interactions_by_author(&self, author: &str) -> Result<u64, AppError> {
+    pub async fn count_interactions_by_author(&self, author: &Pubkey) -> Result<u64, AppError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM interactions WHERE author=?1")
             .bind(author)
             .fetch_one(&self.pool)
@@ -174,7 +174,7 @@ impl Storage {
         Ok(count as u64)
     }
 
-    pub async fn newest_interaction_timestamp(&self, author: &str) -> Result<u64, AppError> {
+    pub async fn newest_interaction_timestamp(&self, author: &Pubkey) -> Result<u64, AppError> {
         let ts: Option<i64> =
             sqlx::query_scalar("SELECT MAX(timestamp) FROM interactions WHERE author=?1")
                 .bind(author)
@@ -185,7 +185,7 @@ impl Storage {
 
     pub async fn count_interactions_after(
         &self,
-        author: &str,
+        author: &Pubkey,
         after_ts: u64,
     ) -> Result<u64, AppError> {
         let count: i64 = sqlx::query_scalar(
@@ -202,7 +202,7 @@ impl Storage {
     /// ascending. At most `MAX_PAGE_SIZE` rows are returned per call.
     pub async fn get_interactions_after(
         &self,
-        author: &str,
+        author: &Pubkey,
         after_ts: u64,
         limit: usize,
         offset: usize,
@@ -225,7 +225,7 @@ impl Storage {
     /// At most `MAX_PAGE_SIZE` rows are returned per call.
     pub async fn get_interactions_paged(
         &self,
-        author: &str,
+        author: &Pubkey,
         limit: usize,
         offset: usize,
     ) -> Result<Vec<Interaction>, AppError> {

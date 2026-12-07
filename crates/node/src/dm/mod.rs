@@ -5,6 +5,9 @@
 //! typing signal goes to every device of the recipient; a call signal goes to one device.
 //! There is no session state.
 
+use protocol::{
+    DM_ALPN, DirectMessage, DmEnvelope, MAX_ANNOUNCEMENT_LEN, Pubkey, short_id, validate_media_list,
+};
 mod delivery;
 mod incoming;
 
@@ -18,10 +21,6 @@ use iroh::{
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler},
 };
-use protocol::{
-    DM_ALPN, DirectMessage, DmEnvelope, MAX_ANNOUNCEMENT_JSON_LEN, is_valid_id, short_id,
-    validate_media_list,
-};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -30,15 +29,14 @@ use tokio::sync::{Notify, Semaphore, mpsc};
 /// Maximum byte length of `DirectMessage.content`.
 pub(crate) const MAX_DM_CONTENT_LEN: usize = 10_000;
 
-/// Maximum byte length of a JSON-serialized `DmPayload`. A message with
-/// `MAX_DM_CONTENT_LEN` content bytes and ten attachments with 2,048-byte tickets is about
-/// 40 KiB when no character needs a JSON escape sequence.
+/// Maximum encoded length of a `DmPayload`. A message with `MAX_DM_CONTENT_LEN` content
+/// bytes and ten attachments with 2,048-byte tickets is about 34 KiB.
 pub(crate) const MAX_DM_PAYLOAD_LEN: usize = 64 * 1024;
 
 /// Maximum byte length of the envelope the acceptor reads: a payload of
-/// `MAX_DM_PAYLOAD_LEN` bytes and a device list of at most `MAX_ANNOUNCEMENT_JSON_LEN`
+/// `MAX_DM_PAYLOAD_LEN` bytes and a device list of at most `MAX_ANNOUNCEMENT_LEN`
 /// bytes. The other fields take under 1 KiB.
-const MAX_DM_FRAME_LEN: usize = MAX_DM_PAYLOAD_LEN + MAX_ANNOUNCEMENT_JSON_LEN + 1024;
+const MAX_DM_FRAME_LEN: usize = MAX_DM_PAYLOAD_LEN + MAX_ANNOUNCEMENT_LEN + 1024;
 
 const STRANGER_WINDOW: Duration = Duration::from_secs(60 * 60);
 
@@ -66,7 +64,7 @@ const ACCEPT_STEP_TIMEOUT: Duration = Duration::from_secs(10);
 /// A call signal received from the device `peer_device` of `peer_pubkey`.
 #[derive(Debug, Clone)]
 pub struct CallSignal {
-    pub peer_pubkey: String,
+    pub peer_pubkey: Pubkey,
     pub peer_device: EndpointId,
     pub payload: protocol::DmPayload,
 }
@@ -136,13 +134,13 @@ impl DmHandler {
 
     /// NodeIds of the cached device list of `peer_master_pubkey`, in list order.
     /// Returns an error if none is cached.
-    async fn peer_devices(&self, peer_master_pubkey: &str) -> Result<Vec<EndpointId>, AppError> {
+    async fn peer_devices(&self, peer_master_pubkey: &Pubkey) -> Result<Vec<EndpointId>, AppError> {
         let node_ids: Vec<EndpointId> = self
             .storage
             .get_peer_transport_node_ids(peer_master_pubkey)
             .await?
             .iter()
-            .filter_map(|id| id.parse().ok())
+            .map(EndpointId::from)
             .collect();
         if node_ids.is_empty() {
             return Err(AppError::Other(format!(
@@ -188,7 +186,7 @@ impl DmHandler {
         &self,
         conn: &Connection,
         remote: EndpointId,
-        remote_owner: &str,
+        remote_owner: &Pubkey,
     ) -> Result<(), AppError> {
         // Refuse a NodeId that is blocked or belongs to a blocked user before reading
         // anything. The sender of the envelope is checked again after it is verified.
@@ -204,8 +202,8 @@ impl DmHandler {
             .await
             .map_err(|_| AppError::Other("envelope not received in time".into()))??;
 
-        let envelope: DmEnvelope = serde_json::from_slice(&frame)?;
-        let answer = serde_json::to_vec(&self.handle_envelope(remote, envelope).await?)?;
+        let envelope: DmEnvelope = protocol::from_wire(&frame)?;
+        let answer = protocol::to_wire(&self.handle_envelope(remote, envelope).await?)?;
 
         tokio::time::timeout(ACCEPT_STEP_TIMEOUT, send.write_all(&answer))
             .await
@@ -220,11 +218,8 @@ impl DmHandler {
 }
 
 /// Check a `DirectMessage` against the limits both the sender and the receiver apply:
-/// id format, content length, attachment list, `reply_to` format.
+/// content length and attachment list.
 pub(crate) fn validate_direct_message(message: &DirectMessage) -> Result<(), String> {
-    if !is_valid_id(&message.id) {
-        return Err("invalid message id".to_string());
-    }
     if message.content.len() > MAX_DM_CONTENT_LEN {
         return Err(format!(
             "message content too long: {} bytes (max {MAX_DM_CONTENT_LEN})",
@@ -232,13 +227,6 @@ pub(crate) fn validate_direct_message(message: &DirectMessage) -> Result<(), Str
         ));
     }
     validate_media_list(&message.media)?;
-    if message
-        .reply_to
-        .as_deref()
-        .is_some_and(|id| !is_valid_id(id))
-    {
-        return Err("invalid reply_to id".to_string());
-    }
     Ok(())
 }
 
@@ -247,8 +235,11 @@ impl ProtocolHandler for DmHandler {
     /// at once; others are closed.
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let remote = conn.remote_id();
-        let remote_str = remote.to_string();
-        log::debug!("[dm] incoming connection from {}", short_id(&remote_str));
+        let remote_node_id = Pubkey::from(remote);
+        log::debug!(
+            "[dm] incoming connection from {}",
+            short_id(&remote_node_id)
+        );
         let Ok(_permit) = self.connection_limit.clone().try_acquire_owned() else {
             conn.close(1u32.into(), b"busy");
             return Err(AcceptError::from_err(std::io::Error::other(
@@ -257,15 +248,15 @@ impl ProtocolHandler for DmHandler {
         };
         let owner = self
             .storage
-            .get_master_pubkey_for_transport(&remote_str)
+            .get_master_pubkey_for_transport(&remote_node_id)
             .await;
-        let owner = owner.unwrap_or_else(|| remote_str.clone());
+        let owner = owner.unwrap_or_else(|| remote_node_id.clone());
         match self.serve(&conn, remote, &owner).await {
             Ok(()) => Ok(()),
             Err(e) => {
                 log::warn!(
                     "[dm] connection from {} ended with an error: {e}",
-                    short_id(&remote_str)
+                    short_id(&remote_node_id)
                 );
                 conn.close(1u32.into(), b"error");
                 Err(AcceptError::from_err(e))
@@ -278,6 +269,7 @@ impl ProtocolHandler for DmHandler {
 mod tests {
     use super::*;
     use iroh::SecretKey;
+    use protocol::test_util::*;
     use protocol::{
         DeviceEntry, DmPayload, LinkedDevicesAnnouncement, MAX_DEVICE_NAME_LEN, MAX_LINKED_DEVICES,
         MAX_REMOVED_DEVICES, MediaAttachment,
@@ -285,7 +277,7 @@ mod tests {
 
     fn message() -> DirectMessage {
         DirectMessage {
-            id: "0123456789abcdef0123456789abcdef".to_string(),
+            id: id("m1"),
             content: "hello".to_string(),
             timestamp: 1,
             media: vec![],
@@ -297,22 +289,14 @@ mod tests {
     fn direct_message_validation() {
         assert!(validate_direct_message(&message()).is_ok());
 
-        let mut bad_id = message();
-        bad_id.id = "m1".to_string();
-        assert!(validate_direct_message(&bad_id).is_err());
-
         let mut long = message();
         long.content = "a".repeat(MAX_DM_CONTENT_LEN + 1);
         assert!(validate_direct_message(&long).is_err());
         long.content.pop();
         assert!(validate_direct_message(&long).is_ok());
 
-        let mut bad_reply = message();
-        bad_reply.reply_to = Some("not an id".to_string());
-        assert!(validate_direct_message(&bad_reply).is_err());
-
         let attachment = MediaAttachment {
-            hash: "h".to_string(),
+            hash: BlobHash::default(),
             mime_type: "image/png".to_string(),
             filename: "a.png".to_string(),
             size: 1,
@@ -323,12 +307,12 @@ mod tests {
         assert!(validate_direct_message(&repeated_hash).is_err());
     }
 
-    /// A message whose JSON has `MAX_DM_CONTENT_LEN` content bytes and ten attachments
-    /// with the largest fields, none of which needs a JSON escape sequence.
+    /// A message with `MAX_DM_CONTENT_LEN` content bytes and ten attachments with the
+    /// largest fields.
     fn maximum_message() -> DmPayload {
         let media = (0..10)
             .map(|i| MediaAttachment {
-                hash: format!("{i:064}"),
+                hash: BlobHash::from([i; 32]),
                 mime_type: "m".repeat(127),
                 filename: "f".repeat(255),
                 size: u64::MAX,
@@ -336,17 +320,17 @@ mod tests {
             })
             .collect();
         DmPayload::Message(DirectMessage {
-            id: "f".repeat(32),
+            id: Id::from([0xff; 16]),
             content: "c".repeat(MAX_DM_CONTENT_LEN),
             timestamp: u64::MAX,
             media,
-            reply_to: Some("f".repeat(32)),
+            reply_to: Some(Id::from([0xff; 16])),
         })
     }
 
     #[test]
     fn largest_envelope_fits_in_the_frame_limit() {
-        let key = |seed: u8| SecretKey::from_bytes(&[seed; 32]).public().to_string();
+        let key = |seed: u8| Pubkey::from(SecretKey::from_bytes(&[seed; 32]).public());
         let envelope = DmEnvelope {
             recipient: key(3),
             sender_devices: LinkedDevicesAnnouncement {
@@ -354,7 +338,7 @@ mod tests {
                 devices: (0..MAX_LINKED_DEVICES as u8)
                     .map(|i| DeviceEntry {
                         node_id: key(i + 10),
-                        device_name: "\u{1}".repeat(MAX_DEVICE_NAME_LEN),
+                        device_name: "n".repeat(MAX_DEVICE_NAME_LEN),
                         added_at: u64::MAX,
                     })
                     .collect(),
@@ -362,16 +346,16 @@ mod tests {
                     .map(|i| key(i + 100))
                     .collect(),
                 version: u64::MAX,
-                signature: "f".repeat(128),
+                signature: Signature::from([0xff; 64]),
             },
             payload: maximum_message(),
         };
-        let frame = serde_json::to_vec(&envelope).unwrap();
+        let frame = protocol::to_wire(&envelope).unwrap();
         assert!(frame.len() <= MAX_DM_FRAME_LEN);
     }
 
     #[test]
-    fn unescaped_maximum_message_fits_in_the_payload_limit() {
-        assert!(serde_json::to_vec(&maximum_message()).unwrap().len() <= MAX_DM_PAYLOAD_LEN);
+    fn maximum_message_fits_in_the_payload_limit() {
+        assert!(protocol::to_wire(&maximum_message()).unwrap().len() <= MAX_DM_PAYLOAD_LEN);
     }
 }

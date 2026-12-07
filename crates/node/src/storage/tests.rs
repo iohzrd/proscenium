@@ -1,5 +1,7 @@
 use super::*;
+use protocol::test_util::*;
 use protocol::*;
+use protocol::{Id, Pubkey, Signature};
 
 async fn test_storage() -> Storage {
     Storage::open_in_memory().await.expect("open in-memory db")
@@ -24,10 +26,10 @@ async fn pending_follow_request_count(s: &Storage, now: u64) -> i64 {
     .unwrap()
 }
 
-fn make_post(id: &str, author: &str, ts: u64) -> Post {
+fn make_post(id: &Id, author: &Pubkey, ts: u64) -> Post {
     Post {
-        id: id.to_string(),
-        author: author.to_string(),
+        id: id.clone(),
+        author: author.clone(),
         content: format!("content of {id}"),
         timestamp: ts,
         media: vec![],
@@ -35,25 +37,25 @@ fn make_post(id: &str, author: &str, ts: u64) -> Post {
         reply_to_author: None,
         quote_of: None,
         quote_of_author: None,
-        signature: "deadbeef".repeat(16),
+        signature: sig(),
     }
 }
 
 fn make_interaction(
-    id: &str,
-    author: &str,
-    target_post: &str,
-    target_author: &str,
+    id: &Id,
+    author: &Pubkey,
+    target_post: &Id,
+    target_author: &Pubkey,
     ts: u64,
 ) -> Interaction {
     Interaction {
-        id: id.to_string(),
-        author: author.to_string(),
+        id: id.clone(),
+        author: author.clone(),
         kind: InteractionKind::Like,
-        target_post_id: target_post.to_string(),
-        target_author: target_author.to_string(),
+        target_post_id: target_post.clone(),
+        target_author: target_author.clone(),
         timestamp: ts,
-        signature: "deadbeef".repeat(16),
+        signature: sig(),
     }
 }
 
@@ -65,37 +67,37 @@ fn make_profile(name: &str) -> Profile {
         avatar_ticket: None,
         visibility: Visibility::Public,
         updated_at: 0,
-        signature: "sig".to_string(),
+        signature: sig(),
     }
 }
 
-/// A `VerifiedIdentity` with the given device NodeIds and version, sent by the first
-/// NodeId. Storage does not check signatures, so the signature fields are placeholders.
-fn make_identity(master: &str, nodes: &[&str], version: u64) -> VerifiedIdentity {
+/// A `VerifiedIdentity` with the devices `pk(name)` of `nodes` and version, sent by the
+/// first device. Storage does not check signatures, so the signature fields are placeholders.
+fn make_identity(master: &Pubkey, nodes: &[&str], version: u64) -> VerifiedIdentity {
     VerifiedIdentity {
-        master_pubkey: master.to_string(),
+        master_pubkey: master.clone(),
         announcement: LinkedDevicesAnnouncement {
-            master_pubkey: master.to_string(),
+            master_pubkey: master.clone(),
             devices: nodes
                 .iter()
                 .map(|n| DeviceEntry {
-                    node_id: n.to_string(),
+                    node_id: pk(n),
                     device_name: "device".to_string(),
                     added_at: 1,
                 })
                 .collect(),
             removed: vec![],
             version,
-            signature: "sig".to_string(),
+            signature: sig(),
         },
         profile: None,
-        node_id: nodes.first().map(|n| n.to_string()).unwrap_or_default(),
+        node_id: pk(nodes[0]),
     }
 }
 
-async fn follow(s: &Storage, me: &str, pubkey: &str) {
+async fn follow(s: &Storage, me: &Pubkey, pubkey: &Pubkey) {
     let entry = SocialGraphEntry {
-        pubkey: pubkey.to_string(),
+        pubkey: pubkey.clone(),
         followed_at: 1,
         first_seen: 0,
         last_seen: 0,
@@ -104,23 +106,23 @@ async fn follow(s: &Storage, me: &str, pubkey: &str) {
     s.follow(me, &entry).await.unwrap();
 }
 
-fn ids(posts: &[Post]) -> Vec<&str> {
-    posts.iter().map(|p| p.id.as_str()).collect()
+fn ids(posts: &[Post]) -> Vec<Id> {
+    posts.iter().map(|p| p.id.clone()).collect()
 }
 
 fn make_stored_message(
-    id: &str,
+    id: &Id,
     conv_id: &str,
-    from: &str,
-    to: &str,
+    from: &Pubkey,
+    to: &Pubkey,
     content: &str,
     ts: u64,
 ) -> StoredMessage {
     StoredMessage {
-        id: id.to_string(),
+        id: id.clone(),
         conversation_id: conv_id.to_string(),
-        from_pubkey: from.to_string(),
-        to_pubkey: to.to_string(),
+        from_pubkey: from.clone(),
+        to_pubkey: to.clone(),
         content: content.to_string(),
         timestamp: ts,
         media: vec![],
@@ -136,9 +138,9 @@ fn make_stored_message(
 async fn profile_save_and_get() {
     let s = test_storage().await;
     let profile = make_profile("Alice");
-    s.save_profile("pk_alice", &profile).await.unwrap();
+    s.save_profile(&pk("pk_alice"), &profile).await.unwrap();
 
-    let loaded = s.get_profile("pk_alice").await.unwrap().unwrap();
+    let loaded = s.get_profile(&pk("pk_alice")).await.unwrap().unwrap();
     assert_eq!(loaded.display_name, "Alice");
     assert_eq!(loaded.bio, "test bio");
     assert_eq!(loaded.visibility, Visibility::Public);
@@ -147,23 +149,25 @@ async fn profile_save_and_get() {
 #[tokio::test]
 async fn profile_upsert_replaces_a_newer_profile() {
     let s = test_storage().await;
-    s.save_profile("pk_a", &make_profile("V1")).await.unwrap();
+    s.save_profile(&pk("pk_a"), &make_profile("V1"))
+        .await
+        .unwrap();
     let newer = Profile {
         updated_at: 1,
         ..make_profile("V2")
     };
-    assert!(s.save_profile("pk_a", &newer).await.unwrap());
+    assert!(s.save_profile(&pk("pk_a"), &newer).await.unwrap());
     // The same `(updated_at, signature)` again writes nothing.
-    assert!(!s.save_profile("pk_a", &newer).await.unwrap());
+    assert!(!s.save_profile(&pk("pk_a"), &newer).await.unwrap());
 
-    let loaded = s.get_profile("pk_a").await.unwrap().unwrap();
+    let loaded = s.get_profile(&pk("pk_a")).await.unwrap().unwrap();
     assert_eq!(loaded.display_name, "V2");
 }
 
 #[tokio::test]
 async fn profile_get_nonexistent_returns_none() {
     let s = test_storage().await;
-    assert!(s.get_profile("no_such_key").await.unwrap().is_none());
+    assert!(s.get_profile(&pk("no_such_key")).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -171,9 +175,9 @@ async fn profile_visibility_round_trip() {
     let s = test_storage().await;
     let mut profile = make_profile("Private User");
     profile.visibility = Visibility::Private;
-    s.save_profile("pk_priv", &profile).await.unwrap();
+    s.save_profile(&pk("pk_priv"), &profile).await.unwrap();
 
-    let loaded = s.get_profile("pk_priv").await.unwrap().unwrap();
+    let loaded = s.get_profile(&pk("pk_priv")).await.unwrap().unwrap();
     assert_eq!(loaded.visibility, Visibility::Private);
 }
 
@@ -182,210 +186,259 @@ async fn profile_visibility_round_trip() {
 #[tokio::test]
 async fn post_insert_and_get() {
     let s = test_storage().await;
-    let post = make_post("p1", "author_a", 1000);
+    let post = make_post(&id("p1"), &pk("author_a"), 1000);
     s.insert_post(&post).await.unwrap();
 
-    let loaded = s.get_post_by_id("p1").await.unwrap().unwrap();
-    assert_eq!(loaded.id, "p1");
-    assert_eq!(loaded.author, "author_a");
+    let loaded = s.get_post_by_id(&id("p1")).await.unwrap().unwrap();
+    assert_eq!(loaded.id, id("p1"));
+    assert_eq!(loaded.author, pk("author_a"));
     assert_eq!(loaded.timestamp, 1000);
 }
 
 #[tokio::test]
 async fn post_insert_duplicate_is_ignored() {
     let s = test_storage().await;
-    let post = make_post("p1", "author_a", 1000);
+    let post = make_post(&id("p1"), &pk("author_a"), 1000);
     s.insert_post(&post).await.unwrap();
     s.insert_post(&post).await.unwrap(); // should not error
-    assert_eq!(s.count_posts_by_author("author_a").await.unwrap(), 1);
+    assert_eq!(s.count_posts_by_author(&pk("author_a")).await.unwrap(), 1);
 }
 
 #[tokio::test]
 async fn post_delete() {
     let s = test_storage().await;
-    s.insert_post(&make_post("p1", "a", 1000)).await.unwrap();
-    assert!(s.delete_post("a", "p1", "sig").await.unwrap());
-    assert!(s.get_post_by_id("p1").await.unwrap().is_none());
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    assert!(s.delete_post(&pk("a"), &id("p1"), &sig()).await.unwrap());
+    assert!(s.get_post_by_id(&id("p1")).await.unwrap().is_none());
     // The signed deletion is stored in the same transaction.
-    assert!(s.is_post_tombstoned("a", "p1").await.unwrap());
-    assert!(!s.delete_post("a", "p1", "sig").await.unwrap()); // already deleted
+    assert!(s.is_post_tombstoned(&pk("a"), &id("p1")).await.unwrap());
+    assert!(!s.delete_post(&pk("a"), &id("p1"), &sig()).await.unwrap()); // already deleted
 }
 
 #[tokio::test]
 async fn received_tombstone_removes_the_rows_that_refer_to_the_post() {
     let s = test_storage().await;
-    s.insert_post(&make_post("p1", "a", 1000)).await.unwrap();
-    s.save_interaction(&make_interaction("i1", "liker", "p1", "a", 2000))
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
         .await
         .unwrap();
-    s.toggle_bookmark("p1").await.unwrap();
+    s.save_interaction(&make_interaction(
+        &id("i1"),
+        &pk("liker"),
+        &id("p1"),
+        &pk("a"),
+        2000,
+    ))
+    .await
+    .unwrap();
+    s.toggle_bookmark(&id("p1")).await.unwrap();
     let tombstone = PostTombstone {
-        id: "p1".to_string(),
-        author: "a".to_string(),
-        signature: "sig".to_string(),
+        id: id("p1"),
+        author: pk("a"),
+        signature: sig(),
     };
     let outcome = s
-        .apply_post_tombstones("a", &[tombstone], 3000)
+        .apply_post_tombstones(&pk("a"), &[tombstone], 3000)
         .await
         .unwrap();
     assert_eq!(outcome.posts_removed, 1);
-    assert_eq!(s.get_post_counts("me", "p1").await.unwrap().likes, 0);
-    assert!(!s.is_bookmarked("p1").await.unwrap());
+    assert_eq!(
+        s.get_post_counts(&pk("me"), &id("p1")).await.unwrap().likes,
+        0
+    );
+    assert!(!s.is_bookmarked(&id("p1")).await.unwrap());
 }
 
 #[tokio::test]
 async fn post_delete_by_author() {
     let s = test_storage().await;
-    s.insert_post(&make_post("p1", "a", 1000)).await.unwrap();
-    s.insert_post(&make_post("p2", "a", 2000)).await.unwrap();
-    s.insert_post(&make_post("p3", "b", 3000)).await.unwrap();
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p2"), &pk("a"), 2000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p3"), &pk("b"), 3000))
+        .await
+        .unwrap();
 
-    let deleted = s.delete_posts_by_author("a").await.unwrap();
+    let deleted = s.delete_posts_by_author(&pk("a")).await.unwrap();
     assert_eq!(deleted, 2);
-    assert_eq!(s.count_posts_by_author("a").await.unwrap(), 0);
-    assert_eq!(s.count_posts_by_author("b").await.unwrap(), 1);
+    assert_eq!(s.count_posts_by_author(&pk("a")).await.unwrap(), 0);
+    assert_eq!(s.count_posts_by_author(&pk("b")).await.unwrap(), 1);
 }
 
 #[tokio::test]
 async fn post_count_and_newest_timestamp() {
     let s = test_storage().await;
-    s.insert_post(&make_post("p1", "a", 1000)).await.unwrap();
-    s.insert_post(&make_post("p2", "a", 2000)).await.unwrap();
-    s.insert_post(&make_post("p3", "a", 3000)).await.unwrap();
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p2"), &pk("a"), 2000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p3"), &pk("a"), 3000))
+        .await
+        .unwrap();
 
-    assert_eq!(s.count_posts_by_author("a").await.unwrap(), 3);
-    assert_eq!(s.newest_post_timestamp("a").await.unwrap(), 3000);
-    assert_eq!(s.newest_post_timestamp("nobody").await.unwrap(), 0);
+    assert_eq!(s.count_posts_by_author(&pk("a")).await.unwrap(), 3);
+    assert_eq!(s.newest_post_timestamp(&pk("a")).await.unwrap(), 3000);
+    assert_eq!(s.newest_post_timestamp(&pk("nobody")).await.unwrap(), 0);
 }
 
 #[tokio::test]
 async fn post_count_after() {
     let s = test_storage().await;
-    s.insert_post(&make_post("p1", "a", 1000)).await.unwrap();
-    s.insert_post(&make_post("p2", "a", 2000)).await.unwrap();
-    s.insert_post(&make_post("p3", "a", 3000)).await.unwrap();
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p2"), &pk("a"), 2000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p3"), &pk("a"), 3000))
+        .await
+        .unwrap();
 
-    assert_eq!(s.count_posts_after("a", 1500).await.unwrap(), 2);
-    assert_eq!(s.count_posts_after("a", 3000).await.unwrap(), 0);
-    assert_eq!(s.count_posts_after("a", 0).await.unwrap(), 3);
+    assert_eq!(s.count_posts_after(&pk("a"), 1500).await.unwrap(), 2);
+    assert_eq!(s.count_posts_after(&pk("a"), 3000).await.unwrap(), 0);
+    assert_eq!(s.count_posts_after(&pk("a"), 0).await.unwrap(), 3);
 }
 
 #[tokio::test]
 async fn post_get_ids_by_author() {
     let s = test_storage().await;
-    s.insert_post(&make_post("p1", "a", 1000)).await.unwrap();
-    s.insert_post(&make_post("p2", "a", 2000)).await.unwrap();
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p2"), &pk("a"), 2000))
+        .await
+        .unwrap();
 
-    let ids = s.get_post_ids_by_author("a").await.unwrap();
-    assert_eq!(ids, vec!["p1", "p2"]);
+    let ids = s.get_post_ids_by_author(&pk("a")).await.unwrap();
+    assert_eq!(ids, vec![id("p1"), id("p2")]);
 }
 
 #[tokio::test]
 async fn post_feed_returns_desc_order() {
     let s = test_storage().await;
-    s.insert_post(&make_post("p1", "a", 1000)).await.unwrap();
-    s.insert_post(&make_post("p2", "a", 2000)).await.unwrap();
-    s.insert_post(&make_post("p3", "b", 1500)).await.unwrap();
-    follow(&s, "me", "a").await;
-    follow(&s, "me", "b").await;
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p2"), &pk("a"), 2000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p3"), &pk("b"), 1500))
+        .await
+        .unwrap();
+    follow(&s, &pk("me"), &pk("a")).await;
+    follow(&s, &pk("me"), &pk("b")).await;
 
-    let feed = s.get_feed("me", 10, None).await.unwrap();
+    let feed = s.get_feed(&pk("me"), 10, None).await.unwrap();
     assert_eq!(feed.len(), 3);
-    assert_eq!(feed[0].id, "p2"); // newest first
-    assert_eq!(feed[2].id, "p1"); // oldest last
+    assert_eq!(feed[0].id, id("p2")); // newest first
+    assert_eq!(feed[2].id, id("p1")); // oldest last
 }
 
 #[tokio::test]
 async fn post_feed_cursor_pagination() {
     let s = test_storage().await;
-    s.insert_post(&make_post("p1", "a", 1000)).await.unwrap();
-    s.insert_post(&make_post("p2", "a", 2000)).await.unwrap();
-    s.insert_post(&make_post("p3", "a", 3000)).await.unwrap();
-    follow(&s, "me", "a").await;
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p2"), &pk("a"), 2000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p3"), &pk("a"), 3000))
+        .await
+        .unwrap();
+    follow(&s, &pk("me"), &pk("a")).await;
 
-    let page1 = s.get_feed("me", 2, None).await.unwrap();
+    let page1 = s.get_feed(&pk("me"), 2, None).await.unwrap();
     assert_eq!(page1.len(), 2);
-    assert_eq!(page1[0].id, "p3");
+    assert_eq!(page1[0].id, id("p3"));
 
     let last = page1.last().unwrap();
     let page2 = s
-        .get_feed("me", 2, Some((last.timestamp, &last.id)))
+        .get_feed(&pk("me"), 2, Some((last.timestamp, Some(&last.id))))
         .await
         .unwrap();
     assert_eq!(page2.len(), 1);
-    assert_eq!(page2[0].id, "p1");
+    assert_eq!(page2[0].id, id("p1"));
 }
 
 #[tokio::test]
 async fn post_feed_excludes_muted_and_blocked() {
     let s = test_storage().await;
-    s.insert_post(&make_post("p1", "good", 1000)).await.unwrap();
-    s.insert_post(&make_post("p2", "muted_user", 2000))
+    s.insert_post(&make_post(&id("p1"), &pk("good"), 1000))
         .await
         .unwrap();
-    s.insert_post(&make_post("p3", "blocked_user", 3000))
+    s.insert_post(&make_post(&id("p2"), &pk("muted_user"), 2000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p3"), &pk("blocked_user"), 3000))
         .await
         .unwrap();
 
     for author in ["good", "muted_user", "blocked_user"] {
-        follow(&s, "me", author).await;
+        follow(&s, &pk("me"), &pk(author)).await;
     }
-    s.mute_user("muted_user").await.unwrap();
-    s.block_user("blocked_user").await.unwrap();
+    s.mute_user(&pk("muted_user")).await.unwrap();
+    s.block_user(&pk("blocked_user")).await.unwrap();
 
-    let feed = s.get_feed("me", 10, None).await.unwrap();
+    let feed = s.get_feed(&pk("me"), 10, None).await.unwrap();
     assert_eq!(feed.len(), 1);
-    assert_eq!(feed[0].author, "good");
+    assert_eq!(feed[0].author, pk("good"));
 }
 
 #[tokio::test]
 async fn post_replies() {
     let s = test_storage().await;
-    let parent = make_post("parent", "a", 1000);
+    let parent = make_post(&id("parent"), &pk("a"), 1000);
     s.insert_post(&parent).await.unwrap();
 
-    let mut reply1 = make_post("r1", "b", 2000);
-    reply1.reply_to = Some("parent".to_string());
-    reply1.reply_to_author = Some("a".to_string());
+    let mut reply1 = make_post(&id("r1"), &pk("b"), 2000);
+    reply1.reply_to = Some(id("parent"));
+    reply1.reply_to_author = Some(pk("a"));
     s.insert_post(&reply1).await.unwrap();
 
-    let mut reply2 = make_post("r2", "c", 3000);
-    reply2.reply_to = Some("parent".to_string());
-    reply2.reply_to_author = Some("a".to_string());
+    let mut reply2 = make_post(&id("r2"), &pk("c"), 3000);
+    reply2.reply_to = Some(id("parent"));
+    reply2.reply_to_author = Some(pk("a"));
     s.insert_post(&reply2).await.unwrap();
 
-    let replies = s.get_replies("parent", 10, None).await.unwrap();
+    let replies = s.get_replies(&id("parent"), 10, None).await.unwrap();
     assert_eq!(replies.len(), 2);
-    assert_eq!(replies[0].id, "r1"); // ASC order
+    assert_eq!(replies[0].id, id("r1")); // ASC order
 }
 
 #[tokio::test]
 async fn post_delete_repost_by_target() {
     let s = test_storage().await;
-    let mut repost = make_post("rp1", "a", 2000);
+    let mut repost = make_post(&id("rp1"), &pk("a"), 2000);
     repost.content = String::new();
-    repost.quote_of = Some("target_post".to_string());
-    repost.quote_of_author = Some("b".to_string());
+    repost.quote_of = Some(id("target_post"));
+    repost.quote_of_author = Some(pk("b"));
     s.insert_post(&repost).await.unwrap();
 
     let deleted = s
-        .delete_repost_by_target("a", "target_post", |_| "sig".to_string())
+        .delete_repost_by_target(&pk("a"), &id("target_post"), |_| sig())
         .await
         .unwrap();
-    assert_eq!(deleted, vec!["rp1"]);
-    assert!(s.get_post_by_id("rp1").await.unwrap().is_none());
+    assert_eq!(deleted, vec![id("rp1")]);
+    assert!(s.get_post_by_id(&id("rp1")).await.unwrap().is_none());
 }
 
 #[tokio::test]
 async fn post_media_filter() {
     let s = test_storage().await;
 
-    let text_post = make_post("t1", "a", 1000);
+    let text_post = make_post(&id("t1"), &pk("a"), 1000);
     s.insert_post(&text_post).await.unwrap();
 
-    let mut img_post = make_post("i1", "a", 2000);
+    let mut img_post = make_post(&id("i1"), &pk("a"), 2000);
     img_post.media = vec![MediaAttachment {
-        hash: "h1".into(),
+        hash: BlobHash::from([1; 32]),
         ticket: "t1".into(),
         mime_type: "image/png".into(),
         filename: "photo.png".into(),
@@ -394,103 +447,123 @@ async fn post_media_filter() {
     s.insert_post(&img_post).await.unwrap();
 
     let text_only = s
-        .get_posts_by_author("a", 10, None, Some("text"))
+        .get_posts_by_author(&pk("a"), 10, None, Some("text"))
         .await
         .unwrap();
     assert_eq!(text_only.len(), 1);
-    assert_eq!(text_only[0].id, "t1");
+    assert_eq!(text_only[0].id, id("t1"));
 
     let images = s
-        .get_posts_by_author("a", 10, None, Some("images"))
+        .get_posts_by_author(&pk("a"), 10, None, Some("images"))
         .await
         .unwrap();
     assert_eq!(images.len(), 1);
-    assert_eq!(images[0].id, "i1");
+    assert_eq!(images[0].id, id("i1"));
 }
 
 #[tokio::test]
 async fn post_feed_holds_only_followed_authors_and_self() {
     let s = test_storage().await;
-    s.insert_post(&make_post("own", "me", 1000)).await.unwrap();
-    s.insert_post(&make_post("followed", "friend", 2000))
+    s.insert_post(&make_post(&id("own"), &pk("me"), 1000))
         .await
         .unwrap();
-    s.insert_post(&make_post("pushed", "stranger", 3000))
+    s.insert_post(&make_post(&id("followed"), &pk("friend"), 2000))
         .await
         .unwrap();
-    s.insert_post(&make_post("old", "unfollowed", 4000))
+    s.insert_post(&make_post(&id("pushed"), &pk("stranger"), 3000))
         .await
         .unwrap();
-    follow(&s, "me", "friend").await;
-    follow(&s, "me", "unfollowed").await;
-    s.unfollow("me", "unfollowed").await.unwrap();
+    s.insert_post(&make_post(&id("old"), &pk("unfollowed"), 4000))
+        .await
+        .unwrap();
+    follow(&s, &pk("me"), &pk("friend")).await;
+    follow(&s, &pk("me"), &pk("unfollowed")).await;
+    s.unfollow(&pk("me"), &pk("unfollowed")).await.unwrap();
     // A follower row (stranger follows me) does not put the follower's posts in the feed.
-    s.upsert_follower("me", "stranger", 1).await.unwrap();
+    s.upsert_follower(&pk("me"), &pk("stranger"), 1)
+        .await
+        .unwrap();
 
-    let feed = s.get_feed("me", 10, None).await.unwrap();
-    assert_eq!(ids(&feed), vec!["followed", "own"]);
+    let feed = s.get_feed(&pk("me"), 10, None).await.unwrap();
+    assert_eq!(ids(&feed), vec![id("followed"), id("own")]);
 }
 
 #[tokio::test]
 async fn post_feed_cursor_returns_every_post_with_equal_timestamps() {
     let s = test_storage().await;
-    follow(&s, "me", "a").await;
+    follow(&s, &pk("me"), &pk("a")).await;
     for i in 0..5 {
-        s.insert_post(&make_post(&format!("p{i}"), "a", 1000))
+        s.insert_post(&make_post(&id(&format!("p{i}")), &pk("a"), 1000))
             .await
             .unwrap();
     }
-    s.insert_post(&make_post("older", "a", 500)).await.unwrap();
+    s.insert_post(&make_post(&id("older"), &pk("a"), 500))
+        .await
+        .unwrap();
 
-    let mut seen: Vec<String> = Vec::new();
-    let mut cursor: Option<(u64, String)> = None;
+    let mut seen: Vec<Id> = Vec::new();
+    let mut cursor: Option<(u64, Id)> = None;
     loop {
-        let before = cursor.as_ref().map(|(ts, id)| (*ts, id.as_str()));
-        let page = s.get_feed("me", 2, before).await.unwrap();
+        let before = cursor.as_ref().map(|(ts, id)| (*ts, Some(id)));
+        let page = s.get_feed(&pk("me"), 2, before).await.unwrap();
         let Some(last) = page.last() else { break };
         cursor = Some((last.timestamp, last.id.clone()));
         seen.extend(page.iter().map(|p| p.id.clone()));
     }
-    assert_eq!(seen, vec!["p4", "p3", "p2", "p1", "p0", "older"]);
+    assert_eq!(
+        seen,
+        ["p4", "p3", "p2", "p1", "p0", "older"].map(id).to_vec()
+    );
 }
 
 #[tokio::test]
 async fn post_feed_cursor_without_id_starts_below_the_timestamp() {
     let s = test_storage().await;
-    follow(&s, "me", "a").await;
-    s.insert_post(&make_post("p1", "a", 1000)).await.unwrap();
-    s.insert_post(&make_post("p2", "a", 1000)).await.unwrap();
-    s.insert_post(&make_post("p0", "a", 999)).await.unwrap();
+    follow(&s, &pk("me"), &pk("a")).await;
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p2"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p0"), &pk("a"), 999))
+        .await
+        .unwrap();
 
-    let page = s.get_feed("me", 10, Some((1000, ""))).await.unwrap();
-    assert_eq!(ids(&page), vec!["p0"]);
+    let page = s.get_feed(&pk("me"), 10, Some((1000, None))).await.unwrap();
+    assert_eq!(ids(&page), vec![id("p0")]);
 }
 
 #[tokio::test]
 async fn post_by_author_cursor_returns_every_post_with_equal_timestamps() {
     let s = test_storage().await;
     for i in 0..5 {
-        s.insert_post(&make_post(&format!("p{i}"), "a", 1000))
+        s.insert_post(&make_post(&id(&format!("p{i}")), &pk("a"), 1000))
             .await
             .unwrap();
     }
-    s.insert_post(&make_post("other", "b", 1000)).await.unwrap();
-
-    let page1 = s.get_posts_by_author("a", 3, None, None).await.unwrap();
-    assert_eq!(ids(&page1), vec!["p4", "p3", "p2"]);
-    let last = page1.last().unwrap();
-    let page2 = s
-        .get_posts_by_author("a", 3, Some((last.timestamp, &last.id)), None)
+    s.insert_post(&make_post(&id("other"), &pk("b"), 1000))
         .await
         .unwrap();
-    assert_eq!(ids(&page2), vec!["p1", "p0"]);
+
+    let page1 = s
+        .get_posts_by_author(&pk("a"), 3, None, None)
+        .await
+        .unwrap();
+    assert_eq!(ids(&page1), vec![id("p4"), id("p3"), id("p2")]);
+    let last = page1.last().unwrap();
+    let page2 = s
+        .get_posts_by_author(&pk("a"), 3, Some((last.timestamp, Some(&last.id))), None)
+        .await
+        .unwrap();
+    assert_eq!(ids(&page2), vec![id("p1"), id("p0")]);
 }
 
 #[tokio::test]
 async fn post_replies_cursor_returns_later_replies_in_ascending_order() {
     let s = test_storage().await;
     // Six replies: four share one timestamp.
-    for (id, ts) in [
+    for (name, ts) in [
         ("r0", 1000),
         ("r1", 2000),
         ("r2", 2000),
@@ -498,22 +571,22 @@ async fn post_replies_cursor_returns_later_replies_in_ascending_order() {
         ("r4", 2000),
         ("r5", 3000),
     ] {
-        let mut reply = make_post(id, "b", ts);
-        reply.reply_to = Some("parent".to_string());
+        let mut reply = make_post(&id(name), &pk("b"), ts);
+        reply.reply_to = Some(id("parent"));
         s.insert_post(&reply).await.unwrap();
     }
 
-    let page1 = s.get_replies("parent", 3, None).await.unwrap();
-    assert_eq!(ids(&page1), vec!["r0", "r1", "r2"]);
+    let page1 = s.get_replies(&id("parent"), 3, None).await.unwrap();
+    assert_eq!(ids(&page1), vec![id("r0"), id("r1"), id("r2")]);
     let last = page1.last().unwrap();
     let page2 = s
-        .get_replies("parent", 3, Some((last.timestamp, &last.id)))
+        .get_replies(&id("parent"), 3, Some((last.timestamp, Some(&last.id))))
         .await
         .unwrap();
-    assert_eq!(ids(&page2), vec!["r3", "r4", "r5"]);
+    assert_eq!(ids(&page2), vec![id("r3"), id("r4"), id("r5")]);
     let last = page2.last().unwrap();
     let page3 = s
-        .get_replies("parent", 3, Some((last.timestamp, &last.id)))
+        .get_replies(&id("parent"), 3, Some((last.timestamp, Some(&last.id))))
         .await
         .unwrap();
     assert!(page3.is_empty());
@@ -522,145 +595,171 @@ async fn post_replies_cursor_returns_later_replies_in_ascending_order() {
 #[tokio::test]
 async fn post_delete_removes_rows_that_refer_to_the_post() {
     let s = test_storage().await;
-    s.insert_post(&make_post("p1", "a", 1000)).await.unwrap();
-    s.insert_post(&make_post("p2", "a", 2000)).await.unwrap();
-    for target in ["p1", "p2"] {
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p2"), &pk("a"), 2000))
+        .await
+        .unwrap();
+    for target in [id("p1"), id("p2")] {
         s.save_interaction(&make_interaction(
-            &format!("like_{target}"),
-            "liker",
-            target,
-            "a",
+            &id(&format!("like_{}", &target.to_string()[..4])),
+            &pk("liker"),
+            &target,
+            &pk("a"),
             3000,
         ))
         .await
         .unwrap();
-        s.toggle_bookmark(target).await.unwrap();
-        s.insert_notification("like", "liker", Some(target), None, 3000)
+        s.toggle_bookmark(&target).await.unwrap();
+        s.insert_notification("like", &pk("liker"), Some(&target), None, 3000)
             .await
             .unwrap();
-        s.insert_notification("reply", "replier", Some("x"), Some(target), 3000)
+        s.insert_notification("reply", &pk("replier"), Some(&id("x")), Some(&target), 3000)
             .await
             .unwrap();
     }
 
     // Another author cannot delete the post or the rows that refer to it.
-    assert!(!s.delete_post("b", "p1", "sig").await.unwrap());
-    assert!(s.get_post_by_id("p1").await.unwrap().is_some());
-    assert_eq!(s.get_post_counts("me", "p1").await.unwrap().likes, 1);
-    assert!(s.is_bookmarked("p1").await.unwrap());
+    assert!(!s.delete_post(&pk("b"), &id("p1"), &sig()).await.unwrap());
+    assert!(s.get_post_by_id(&id("p1")).await.unwrap().is_some());
+    assert_eq!(
+        s.get_post_counts(&pk("me"), &id("p1")).await.unwrap().likes,
+        1
+    );
+    assert!(s.is_bookmarked(&id("p1")).await.unwrap());
 
-    assert!(s.delete_post("a", "p1", "sig").await.unwrap());
-    assert!(s.get_post_by_id("p1").await.unwrap().is_none());
-    assert_eq!(s.get_post_counts("me", "p1").await.unwrap().likes, 0);
-    assert!(!s.is_bookmarked("p1").await.unwrap());
+    assert!(s.delete_post(&pk("a"), &id("p1"), &sig()).await.unwrap());
+    assert!(s.get_post_by_id(&id("p1")).await.unwrap().is_none());
+    assert_eq!(
+        s.get_post_counts(&pk("me"), &id("p1")).await.unwrap().likes,
+        0
+    );
+    assert!(!s.is_bookmarked(&id("p1")).await.unwrap());
 
     // Rows that refer to the other post are kept.
-    assert_eq!(s.get_post_counts("me", "p2").await.unwrap().likes, 1);
-    assert!(s.is_bookmarked("p2").await.unwrap());
+    assert_eq!(
+        s.get_post_counts(&pk("me"), &id("p2")).await.unwrap().likes,
+        1
+    );
+    assert!(s.is_bookmarked(&id("p2")).await.unwrap());
     let notifications = s.get_notifications(10, None).await.unwrap();
     assert_eq!(notifications.len(), 2);
     assert!(
-        notifications.iter().all(
-            |n| n.target_post_id.as_deref() == Some("p2") || n.post_id.as_deref() == Some("p2")
-        )
+        notifications
+            .iter()
+            .all(|n| n.target_post_id == Some(id("p2")) || n.post_id == Some(id("p2")))
     );
 }
 
 #[tokio::test]
 async fn post_repost_is_distinct_from_quote() {
     let s = test_storage().await;
-    s.insert_post(&make_post("target", "b", 1000))
+    s.insert_post(&make_post(&id("target"), &pk("b"), 1000))
         .await
         .unwrap();
 
     // A quote: `quote_of` with text.
-    let mut quote = make_post("quote", "me", 2000);
-    quote.quote_of = Some("target".to_string());
+    let mut quote = make_post(&id("quote"), &pk("me"), 2000);
+    quote.quote_of = Some(id("target"));
     s.insert_post(&quote).await.unwrap();
 
-    assert!(!s.has_repost("me", "target").await.unwrap());
-    let counts = s.get_post_counts("me", "target").await.unwrap();
+    assert!(!s.has_repost(&pk("me"), &id("target")).await.unwrap());
+    let counts = s.get_post_counts(&pk("me"), &id("target")).await.unwrap();
     assert_eq!(counts.reposts, 1);
     assert!(!counts.reposted_by_me);
     assert!(
-        s.delete_repost_by_target("me", "target", |_| "sig".to_string())
+        s.delete_repost_by_target(&pk("me"), &id("target"), |_| sig())
             .await
             .unwrap()
             .is_empty()
     );
-    assert!(s.get_post_by_id("quote").await.unwrap().is_some());
+    assert!(s.get_post_by_id(&id("quote")).await.unwrap().is_some());
 
     // A quote with media and no text is not a repost either.
-    let mut media_quote = make_post("media_quote", "me", 2500);
+    let mut media_quote = make_post(&id("media_quote"), &pk("me"), 2500);
     media_quote.content = String::new();
-    media_quote.quote_of = Some("target".to_string());
+    media_quote.quote_of = Some(id("target"));
     media_quote.media = vec![MediaAttachment {
-        hash: "h".into(),
+        hash: BlobHash::from([2; 32]),
         ticket: "t".into(),
         mime_type: "image/png".into(),
         filename: "a.png".into(),
         size: 1,
     }];
     s.insert_post(&media_quote).await.unwrap();
-    assert!(!s.has_repost("me", "target").await.unwrap());
+    assert!(!s.has_repost(&pk("me"), &id("target")).await.unwrap());
 
     // Two reposts of the same target (for example from two devices).
-    for (id, ts) in [("repost1", 3000), ("repost2", 4000)] {
-        let mut repost = make_post(id, "me", ts);
+    for (name, ts) in [("repost1", 3000), ("repost2", 4000)] {
+        let mut repost = make_post(&id(name), &pk("me"), ts);
         repost.content = String::new();
-        repost.quote_of = Some("target".to_string());
+        repost.quote_of = Some(id("target"));
         s.insert_post(&repost).await.unwrap();
     }
-    assert!(s.has_repost("me", "target").await.unwrap());
-    assert!(!s.has_repost("someone_else", "target").await.unwrap());
+    assert!(s.has_repost(&pk("me"), &id("target")).await.unwrap());
     assert!(
-        s.get_post_counts("me", "target")
+        !s.has_repost(&pk("someone_else"), &id("target"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        s.get_post_counts(&pk("me"), &id("target"))
             .await
             .unwrap()
             .reposted_by_me
     );
 
     let mut deleted = s
-        .delete_repost_by_target("me", "target", |_| "sig".to_string())
+        .delete_repost_by_target(&pk("me"), &id("target"), |_| sig())
         .await
         .unwrap();
     deleted.sort();
-    assert_eq!(deleted, vec!["repost1", "repost2"]);
-    assert!(!s.has_repost("me", "target").await.unwrap());
-    assert!(s.get_post_by_id("quote").await.unwrap().is_some());
-    assert!(s.get_post_by_id("media_quote").await.unwrap().is_some());
+    assert_eq!(deleted, vec![id("repost1"), id("repost2")]);
+    assert!(!s.has_repost(&pk("me"), &id("target")).await.unwrap());
+    assert!(s.get_post_by_id(&id("quote")).await.unwrap().is_some());
+    assert!(
+        s.get_post_by_id(&id("media_quote"))
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
 async fn post_get_by_id_is_deterministic_when_authors_share_an_id() {
     let s = test_storage().await;
-    s.insert_post(&make_post("shared", "b", 1000))
+    s.insert_post(&make_post(&id("shared"), &pk("b"), 1000))
         .await
         .unwrap();
-    s.insert_post(&make_post("shared", "a", 2000))
+    s.insert_post(&make_post(&id("shared"), &pk("a"), 2000))
         .await
         .unwrap();
 
-    let post = s.get_post_by_id("shared").await.unwrap().unwrap();
-    assert_eq!(post.author, "a");
+    let post = s.get_post_by_id(&id("shared")).await.unwrap().unwrap();
+    assert_eq!(post.author, pk("a"));
 
     // A delete by one author keeps the other author's row.
-    assert!(s.delete_post("a", "shared", "sig").await.unwrap());
-    let post = s.get_post_by_id("shared").await.unwrap().unwrap();
-    assert_eq!(post.author, "b");
+    assert!(
+        s.delete_post(&pk("a"), &id("shared"), &sig())
+            .await
+            .unwrap()
+    );
+    let post = s.get_post_by_id(&id("shared")).await.unwrap().unwrap();
+    assert_eq!(post.author, pk("b"));
 }
 
 #[tokio::test]
 async fn post_page_size_is_capped() {
     let s = test_storage().await;
     for i in 0..MAX_PAGE_SIZE + 5 {
-        s.insert_post(&make_post(&format!("p{i:04}"), "a", i as u64))
+        s.insert_post(&make_post(&id(&format!("p{i:04}")), &pk("a"), i as u64))
             .await
             .unwrap();
     }
     // `usize::MAX as i64` is -1, which SQLite reads as "no limit".
     let page = s
-        .get_posts_by_author("a", usize::MAX, None, None)
+        .get_posts_by_author(&pk("a"), usize::MAX, None, None)
         .await
         .unwrap();
     assert_eq!(page.len(), MAX_PAGE_SIZE);
@@ -669,36 +768,48 @@ async fn post_page_size_is_capped() {
 #[tokio::test]
 async fn post_ids_by_author_order_equal_timestamps_by_id() {
     let s = test_storage().await;
-    for id in ["c", "a", "d", "b"] {
-        s.insert_post(&make_post(id, "author", 1000)).await.unwrap();
+    for name in ["c", "a", "d", "b"] {
+        s.insert_post(&make_post(&id(name), &pk("author"), 1000))
+            .await
+            .unwrap();
     }
     assert_eq!(
-        s.get_post_ids_by_author("author").await.unwrap(),
-        vec!["a", "b", "c", "d"]
+        s.get_post_ids_by_author(&pk("author")).await.unwrap(),
+        vec![id("a"), id("b"), id("c"), id("d")]
     );
 }
 
 #[tokio::test]
 async fn post_delete_by_author_keeps_interactions_and_other_authors() {
     let s = test_storage().await;
-    s.insert_post(&make_post("p1", "a", 1000)).await.unwrap();
-    s.insert_post(&make_post("p2", "b", 1000)).await.unwrap();
-    s.save_interaction(&make_interaction("i1", "me", "p1", "a", 2000))
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
         .await
         .unwrap();
-    s.insert_notification("mention", "a", None, Some("p1"), 2000)
+    s.insert_post(&make_post(&id("p2"), &pk("b"), 1000))
         .await
         .unwrap();
-    s.insert_notification("mention", "b", None, Some("p2"), 2000)
+    s.save_interaction(&make_interaction(
+        &id("i1"),
+        &pk("me"),
+        &id("p1"),
+        &pk("a"),
+        2000,
+    ))
+    .await
+    .unwrap();
+    s.insert_notification("mention", &pk("a"), None, Some(&id("p1")), 2000)
+        .await
+        .unwrap();
+    s.insert_notification("mention", &pk("b"), None, Some(&id("p2")), 2000)
         .await
         .unwrap();
 
-    assert_eq!(s.delete_posts_by_author("a").await.unwrap(), 1);
-    assert!(s.get_post_by_id("p2").await.unwrap().is_some());
-    assert_eq!(s.count_interactions_by_author("me").await.unwrap(), 1);
+    assert_eq!(s.delete_posts_by_author(&pk("a")).await.unwrap(), 1);
+    assert!(s.get_post_by_id(&id("p2")).await.unwrap().is_some());
+    assert_eq!(s.count_interactions_by_author(&pk("me")).await.unwrap(), 1);
     let notifications = s.get_notifications(10, None).await.unwrap();
     assert_eq!(notifications.len(), 1);
-    assert_eq!(notifications[0].post_id.as_deref(), Some("p2"));
+    assert_eq!(notifications[0].post_id, Some(id("p2")));
 }
 
 // ── Social (follows/followers) ────────────────────────────────────────────────
@@ -707,62 +818,62 @@ async fn post_delete_by_author_keeps_interactions_and_other_authors() {
 async fn social_follow_and_unfollow() {
     let s = test_storage().await;
     let entry = SocialGraphEntry {
-        pubkey: "peer_a".to_string(),
+        pubkey: pk("peer_a"),
         followed_at: 1000,
         first_seen: 0,
         last_seen: 0,
         is_online: false,
     };
-    s.follow("me", &entry).await.unwrap();
+    s.follow(&pk("me"), &entry).await.unwrap();
 
-    assert!(s.is_following("me", "peer_a").await.unwrap());
-    let follows = s.get_follows("me").await.unwrap();
+    assert!(s.is_following(&pk("me"), &pk("peer_a")).await.unwrap());
+    let follows = s.get_follows(&pk("me")).await.unwrap();
     assert_eq!(follows.len(), 1);
-    assert_eq!(follows[0].pubkey, "peer_a");
+    assert_eq!(follows[0].pubkey, pk("peer_a"));
 
-    s.unfollow("me", "peer_a").await.unwrap();
-    assert!(!s.is_following("me", "peer_a").await.unwrap());
-    assert!(s.get_follows("me").await.unwrap().is_empty());
+    s.unfollow(&pk("me"), &pk("peer_a")).await.unwrap();
+    assert!(!s.is_following(&pk("me"), &pk("peer_a")).await.unwrap());
+    assert!(s.get_follows(&pk("me")).await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn social_refollow_after_unfollow() {
     let s = test_storage().await;
     let entry = SocialGraphEntry {
-        pubkey: "peer_a".to_string(),
+        pubkey: pk("peer_a"),
         followed_at: 1000,
         first_seen: 0,
         last_seen: 0,
         is_online: false,
     };
-    s.follow("me", &entry).await.unwrap();
-    s.unfollow("me", "peer_a").await.unwrap();
-    assert!(!s.is_following("me", "peer_a").await.unwrap());
+    s.follow(&pk("me"), &entry).await.unwrap();
+    s.unfollow(&pk("me"), &pk("peer_a")).await.unwrap();
+    assert!(!s.is_following(&pk("me"), &pk("peer_a")).await.unwrap());
 
     // Re-follow
-    s.follow("me", &entry).await.unwrap();
-    assert!(s.is_following("me", "peer_a").await.unwrap());
+    s.follow(&pk("me"), &entry).await.unwrap();
+    assert!(s.is_following(&pk("me"), &pk("peer_a")).await.unwrap());
 }
 
 #[tokio::test]
 async fn social_followers() {
     let s = test_storage().await;
-    let is_new = s.upsert_follower("me", "f1", 1000).await.unwrap();
+    let is_new = s.upsert_follower(&pk("me"), &pk("f1"), 1000).await.unwrap();
     assert!(is_new);
 
-    let is_new2 = s.upsert_follower("me", "f1", 2000).await.unwrap();
+    let is_new2 = s.upsert_follower(&pk("me"), &pk("f1"), 2000).await.unwrap();
     assert!(!is_new2); // already exists
 
-    assert!(s.is_follower("me", "f1").await.unwrap());
-    assert!(!s.is_follower("me", "nobody").await.unwrap());
+    assert!(s.is_follower(&pk("me"), &pk("f1")).await.unwrap());
+    assert!(!s.is_follower(&pk("me"), &pk("nobody")).await.unwrap());
 
-    let followers = s.get_followers("me").await.unwrap();
+    let followers = s.get_followers(&pk("me")).await.unwrap();
     assert_eq!(followers.len(), 1);
     assert!(followers[0].is_online);
     assert_eq!(followers[0].last_seen, 2000);
 
-    s.set_follower_offline("me", "f1").await.unwrap();
-    let followers = s.get_followers("me").await.unwrap();
+    s.set_follower_offline(&pk("me"), &pk("f1")).await.unwrap();
+    let followers = s.get_followers(&pk("me")).await.unwrap();
     assert!(!followers[0].is_online);
 }
 
@@ -770,34 +881,40 @@ async fn social_followers() {
 async fn social_mutual() {
     let s = test_storage().await;
     let entry = SocialGraphEntry {
-        pubkey: "peer".to_string(),
+        pubkey: pk("peer"),
         followed_at: 1000,
         first_seen: 0,
         last_seen: 0,
         is_online: false,
     };
-    s.follow("me", &entry).await.unwrap();
-    assert!(!s.is_mutual("me", "peer").await.unwrap()); // not an approved follower yet
+    s.follow(&pk("me"), &entry).await.unwrap();
+    assert!(!s.is_mutual(&pk("me"), &pk("peer")).await.unwrap()); // not an approved follower yet
 
     // A follower row alone (for example from the gossip topic) does not make a mutual.
-    s.upsert_follower("me", "peer", 2000).await.unwrap();
-    assert!(!s.is_mutual("me", "peer").await.unwrap());
-
-    s.record_follow_request("peer", 1, 2000, 9000)
+    s.upsert_follower(&pk("me"), &pk("peer"), 2000)
         .await
         .unwrap();
-    assert!(s.approve_follow_request("me", "peer", 2000).await.unwrap());
-    assert!(s.is_mutual("me", "peer").await.unwrap());
+    assert!(!s.is_mutual(&pk("me"), &pk("peer")).await.unwrap());
+
+    s.record_follow_request(&pk("peer"), 1, 2000, 9000)
+        .await
+        .unwrap();
+    assert!(
+        s.approve_follow_request(&pk("me"), &pk("peer"), 2000)
+            .await
+            .unwrap()
+    );
+    assert!(s.is_mutual(&pk("me"), &pk("peer")).await.unwrap());
 
     // Unfollowing ends it even though the follow request stays approved.
-    assert!(s.unfollow("me", "peer").await.unwrap());
-    assert!(!s.is_mutual("me", "peer").await.unwrap());
+    assert!(s.unfollow(&pk("me"), &pk("peer")).await.unwrap());
+    assert!(!s.is_mutual(&pk("me"), &pk("peer")).await.unwrap());
 }
 
 #[tokio::test]
 async fn social_visibility_defaults_to_public() {
     let s = test_storage().await;
-    let vis = s.get_visibility("nonexistent").await.unwrap();
+    let vis = s.get_visibility(&pk("nonexistent")).await.unwrap();
     assert_eq!(vis, Visibility::Public);
 }
 
@@ -806,50 +923,46 @@ async fn social_visibility_from_profile() {
     let s = test_storage().await;
     let mut profile = make_profile("User");
     profile.visibility = Visibility::Listed;
-    s.save_profile("pk_listed", &profile).await.unwrap();
+    s.save_profile(&pk("pk_listed"), &profile).await.unwrap();
 
-    let vis = s.get_visibility("pk_listed").await.unwrap();
+    let vis = s.get_visibility(&pk("pk_listed")).await.unwrap();
     assert_eq!(vis, Visibility::Listed);
 }
 
 #[tokio::test]
 async fn social_visibility_invalid_value_is_error() {
     let s = test_storage().await;
-    s.save_profile("pk", &make_profile("User")).await.unwrap();
-    sqlx::query("UPDATE profiles SET visibility='friends' WHERE pubkey='pk'")
+    s.save_profile(&pk("pk"), &make_profile("User"))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE profiles SET visibility='friends' WHERE pubkey=?1")
+        .bind(pk("pk"))
         .execute(&s.pool)
         .await
         .unwrap();
-    assert!(s.get_visibility("pk").await.is_err());
+    assert!(s.get_visibility(&pk("pk")).await.is_err());
 }
 
 #[tokio::test]
 async fn social_unfollow_reports_whether_a_follow_existed() {
     let s = test_storage().await;
-    assert!(!s.unfollow("me", "stranger").await.unwrap());
+    assert!(!s.unfollow(&pk("me"), &pk("stranger")).await.unwrap());
 
     let entry = SocialGraphEntry {
-        pubkey: "peer_a".to_string(),
+        pubkey: pk("peer_a"),
         followed_at: 1000,
         first_seen: 0,
         last_seen: 0,
         is_online: false,
     };
-    s.follow("me", &entry).await.unwrap();
-    assert!(s.unfollow("me", "peer_a").await.unwrap());
-    assert!(!s.unfollow("me", "peer_a").await.unwrap());
+    s.follow(&pk("me"), &entry).await.unwrap();
+    assert!(s.unfollow(&pk("me"), &pk("peer_a")).await.unwrap());
+    assert!(!s.unfollow(&pk("me"), &pk("peer_a")).await.unwrap());
 }
 
-/// Canonical pubkey string derived from a one-byte seed.
-fn test_pubkey(seed: u8) -> String {
-    iroh::SecretKey::from_bytes(&[seed; 32])
-        .public()
-        .to_string()
-}
-
-fn remote_entry(pubkey: &str, ts: u64) -> SocialGraphEntry {
+fn remote_entry(pubkey: &Pubkey, ts: u64) -> SocialGraphEntry {
     SocialGraphEntry {
-        pubkey: pubkey.to_string(),
+        pubkey: pubkey.clone(),
         followed_at: ts,
         first_seen: ts,
         last_seen: ts,
@@ -860,9 +973,9 @@ fn remote_entry(pubkey: &str, ts: u64) -> SocialGraphEntry {
 #[tokio::test]
 async fn social_remote_lists_do_not_change_local_relationships() {
     let s = test_storage().await;
-    let me = test_pubkey(1);
-    let remote = test_pubkey(2);
-    let other = test_pubkey(3);
+    let me = seeded_pk(1);
+    let remote = seeded_pk(2);
+    let other = seeded_pk(3);
 
     // The lists of the remote user contain the local user as followee and as follower,
     // and a third user as followee.
@@ -910,8 +1023,8 @@ async fn social_remote_lists_do_not_change_local_relationships() {
 #[tokio::test]
 async fn social_remote_list_refetch_keeps_local_follow_and_follower() {
     let s = test_storage().await;
-    let me = test_pubkey(1);
-    let remote = test_pubkey(2);
+    let me = seeded_pk(1);
+    let remote = seeded_pk(2);
 
     s.follow(&me, &remote_entry(&remote, 100)).await.unwrap();
     s.upsert_follower(&me, &remote, 200).await.unwrap();
@@ -938,9 +1051,9 @@ async fn social_remote_list_refetch_keeps_local_follow_and_follower() {
 }
 
 #[tokio::test]
-async fn social_remote_list_skips_invalid_pubkeys_and_is_absent_before_fetch() {
+async fn social_remote_list_is_absent_before_fetch() {
     let s = test_storage().await;
-    let remote = test_pubkey(2);
+    let remote = seeded_pk(2);
     assert!(
         s.get_cached_remote_list(&remote, RemoteListKind::Follows)
             .await
@@ -951,10 +1064,7 @@ async fn social_remote_list_skips_invalid_pubkeys_and_is_absent_before_fetch() {
     s.cache_remote_list(
         &remote,
         RemoteListKind::Follows,
-        &[
-            remote_entry("not a key", 1),
-            remote_entry(&test_pubkey(3), 2),
-        ],
+        &[remote_entry(&seeded_pk(3), 2)],
         true,
     )
     .await
@@ -979,48 +1089,48 @@ async fn social_remote_list_skips_invalid_pubkeys_and_is_absent_before_fetch() {
 async fn social_push_recipients_follow_visibility() {
     let s = test_storage().await;
     for requester in ["approved_followed", "approved_only", "pending", "blocked"] {
-        s.record_follow_request(requester, 1, 1000, 9000)
+        s.record_follow_request(&pk(requester), 1, 1000, 9000)
             .await
             .unwrap();
     }
     for requester in ["approved_followed", "approved_only", "blocked"] {
         assert!(
-            s.approve_follow_request("me", requester, 1000)
+            s.approve_follow_request(&pk("me"), &pk(requester), 1000)
                 .await
                 .unwrap()
         );
     }
-    s.block_user("blocked").await.unwrap();
+    s.block_user(&pk("blocked")).await.unwrap();
     let entry = SocialGraphEntry {
-        pubkey: "approved_followed".to_string(),
+        pubkey: pk("approved_followed"),
         followed_at: 1000,
         first_seen: 0,
         last_seen: 0,
         is_online: false,
     };
-    s.follow("me", &entry).await.unwrap();
+    s.follow(&pk("me"), &entry).await.unwrap();
     // A follower recorded from the gossip topic without an approved request.
-    s.upsert_follower("me", "gossip_follower", 1000)
+    s.upsert_follower(&pk("me"), &pk("gossip_follower"), 1000)
         .await
         .unwrap();
 
     assert!(
-        s.get_push_recipients("me", Visibility::Public)
+        s.get_push_recipients(&pk("me"), Visibility::Public)
             .await
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        s.get_push_recipients("me", Visibility::Listed)
+        s.get_push_recipients(&pk("me"), Visibility::Listed)
             .await
             .unwrap(),
-        vec!["approved_followed", "approved_only"]
+        vec![pk("approved_followed"), pk("approved_only")]
     );
     assert_eq!(
-        s.get_push_recipients("me", Visibility::Private)
+        s.get_push_recipients(&pk("me"), Visibility::Private)
             .await
             .unwrap(),
-        vec!["approved_followed"]
+        vec![pk("approved_followed")]
     );
 }
 
@@ -1029,35 +1139,47 @@ async fn social_push_recipients_follow_visibility() {
 #[tokio::test]
 async fn interaction_save_and_delete() {
     let s = test_storage().await;
-    let i = make_interaction("i1", "liker", "p1", "author", 1000);
+    let i = make_interaction(&id("i1"), &pk("liker"), &id("p1"), &pk("author"), 1000);
     s.save_interaction(&i).await.unwrap();
 
-    assert_eq!(s.count_interactions_by_author("liker").await.unwrap(), 1);
-    assert!(s.delete_interaction("i1", "liker").await.unwrap());
-    assert_eq!(s.count_interactions_by_author("liker").await.unwrap(), 0);
+    assert_eq!(
+        s.count_interactions_by_author(&pk("liker")).await.unwrap(),
+        1
+    );
+    assert!(s.delete_interaction(&id("i1"), &pk("liker")).await.unwrap());
+    assert_eq!(
+        s.count_interactions_by_author(&pk("liker")).await.unwrap(),
+        0
+    );
 }
 
 #[tokio::test]
 async fn interaction_duplicate_ignored() {
     let s = test_storage().await;
-    let i = make_interaction("i1", "liker", "p1", "author", 1000);
+    let i = make_interaction(&id("i1"), &pk("liker"), &id("p1"), &pk("author"), 1000);
     s.save_interaction(&i).await.unwrap();
     s.save_interaction(&i).await.unwrap(); // no error
-    assert_eq!(s.count_interactions_by_author("liker").await.unwrap(), 1);
+    assert_eq!(
+        s.count_interactions_by_author(&pk("liker")).await.unwrap(),
+        1
+    );
 }
 
 #[tokio::test]
 async fn interaction_delete_by_target() {
     let s = test_storage().await;
-    let i = make_interaction("i1", "liker", "p1", "author", 1000);
+    let i = make_interaction(&id("i1"), &pk("liker"), &id("p1"), &pk("author"), 1000);
     s.save_interaction(&i).await.unwrap();
 
     let deleted_id = s
-        .delete_interaction_by_target("liker", "Like", "p1")
+        .delete_interaction_by_target(&pk("liker"), "Like", &id("p1"))
         .await
         .unwrap();
-    assert_eq!(deleted_id, Some("i1".to_string()));
-    assert_eq!(s.count_interactions_by_author("liker").await.unwrap(), 0);
+    assert_eq!(deleted_id, Some(id("i1")));
+    assert_eq!(
+        s.count_interactions_by_author(&pk("liker")).await.unwrap(),
+        0
+    );
 }
 
 #[tokio::test]
@@ -1065,32 +1187,50 @@ async fn interaction_post_counts() {
     let s = test_storage().await;
 
     // Create a target post
-    s.insert_post(&make_post("p1", "author_a", 1000))
+    s.insert_post(&make_post(&id("p1"), &pk("author_a"), 1000))
         .await
         .unwrap();
 
     // Likes from different users
-    s.save_interaction(&make_interaction("i1", "liker1", "p1", "author_a", 2000))
-        .await
-        .unwrap();
-    s.save_interaction(&make_interaction("i2", "liker2", "p1", "author_a", 3000))
-        .await
-        .unwrap();
-    s.save_interaction(&make_interaction("i3", "me", "p1", "author_a", 4000))
-        .await
-        .unwrap();
+    s.save_interaction(&make_interaction(
+        &id("i1"),
+        &pk("liker1"),
+        &id("p1"),
+        &pk("author_a"),
+        2000,
+    ))
+    .await
+    .unwrap();
+    s.save_interaction(&make_interaction(
+        &id("i2"),
+        &pk("liker2"),
+        &id("p1"),
+        &pk("author_a"),
+        3000,
+    ))
+    .await
+    .unwrap();
+    s.save_interaction(&make_interaction(
+        &id("i3"),
+        &pk("me"),
+        &id("p1"),
+        &pk("author_a"),
+        4000,
+    ))
+    .await
+    .unwrap();
 
     // A reply
-    let mut reply = make_post("r1", "replier", 5000);
-    reply.reply_to = Some("p1".to_string());
+    let mut reply = make_post(&id("r1"), &pk("replier"), 5000);
+    reply.reply_to = Some(id("p1"));
     s.insert_post(&reply).await.unwrap();
 
     // A repost (quote)
-    let mut repost = make_post("q1", "quoter", 6000);
-    repost.quote_of = Some("p1".to_string());
+    let mut repost = make_post(&id("q1"), &pk("quoter"), 6000);
+    repost.quote_of = Some(id("p1"));
     s.insert_post(&repost).await.unwrap();
 
-    let counts = s.get_post_counts("me", "p1").await.unwrap();
+    let counts = s.get_post_counts(&pk("me"), &id("p1")).await.unwrap();
     assert_eq!(counts.likes, 3);
     assert_eq!(counts.replies, 1);
     assert_eq!(counts.reposts, 1);
@@ -1101,65 +1241,116 @@ async fn interaction_post_counts() {
 #[tokio::test]
 async fn interaction_newest_timestamp() {
     let s = test_storage().await;
-    s.save_interaction(&make_interaction("i1", "a", "p1", "b", 1000))
-        .await
-        .unwrap();
-    s.save_interaction(&make_interaction("i2", "a", "p2", "b", 5000))
-        .await
-        .unwrap();
+    s.save_interaction(&make_interaction(
+        &id("i1"),
+        &pk("a"),
+        &id("p1"),
+        &pk("b"),
+        1000,
+    ))
+    .await
+    .unwrap();
+    s.save_interaction(&make_interaction(
+        &id("i2"),
+        &pk("a"),
+        &id("p2"),
+        &pk("b"),
+        5000,
+    ))
+    .await
+    .unwrap();
 
-    assert_eq!(s.newest_interaction_timestamp("a").await.unwrap(), 5000);
-    assert_eq!(s.newest_interaction_timestamp("nobody").await.unwrap(), 0);
+    assert_eq!(
+        s.newest_interaction_timestamp(&pk("a")).await.unwrap(),
+        5000
+    );
+    assert_eq!(
+        s.newest_interaction_timestamp(&pk("nobody")).await.unwrap(),
+        0
+    );
 }
 
 #[tokio::test]
 async fn interaction_count_and_get_after() {
     let s = test_storage().await;
-    s.save_interaction(&make_interaction("i1", "a", "p1", "b", 1000))
-        .await
-        .unwrap();
-    s.save_interaction(&make_interaction("i2", "a", "p2", "b", 2000))
-        .await
-        .unwrap();
-    s.save_interaction(&make_interaction("i3", "a", "p3", "b", 3000))
-        .await
-        .unwrap();
+    s.save_interaction(&make_interaction(
+        &id("i1"),
+        &pk("a"),
+        &id("p1"),
+        &pk("b"),
+        1000,
+    ))
+    .await
+    .unwrap();
+    s.save_interaction(&make_interaction(
+        &id("i2"),
+        &pk("a"),
+        &id("p2"),
+        &pk("b"),
+        2000,
+    ))
+    .await
+    .unwrap();
+    s.save_interaction(&make_interaction(
+        &id("i3"),
+        &pk("a"),
+        &id("p3"),
+        &pk("b"),
+        3000,
+    ))
+    .await
+    .unwrap();
 
-    assert_eq!(s.count_interactions_after("a", 1500).await.unwrap(), 2);
+    assert_eq!(s.count_interactions_after(&pk("a"), 1500).await.unwrap(), 2);
 
-    let after = s.get_interactions_after("a", 1500, 10, 0).await.unwrap();
+    let after = s
+        .get_interactions_after(&pk("a"), 1500, 10, 0)
+        .await
+        .unwrap();
     assert_eq!(after.len(), 2);
-    assert_eq!(after[0].id, "i2"); // ASC
+    assert_eq!(after[0].id, id("i2")); // ASC
 }
 
 #[tokio::test]
 async fn interaction_get_by_target() {
     let s = test_storage().await;
     assert!(
-        s.get_interaction_by_target("liker", "Like", "p1")
+        s.get_interaction_by_target(&pk("liker"), "Like", &id("p1"))
             .await
             .unwrap()
             .is_none()
     );
-    s.save_interaction(&make_interaction("i1", "liker", "p1", "author", 1000))
-        .await
-        .unwrap();
+    s.save_interaction(&make_interaction(
+        &id("i1"),
+        &pk("liker"),
+        &id("p1"),
+        &pk("author"),
+        1000,
+    ))
+    .await
+    .unwrap();
     // A second id for the same author and target is not stored.
     assert!(
-        !s.save_interaction(&make_interaction("i2", "liker", "p1", "author", 2000))
-            .await
-            .unwrap()
+        !s.save_interaction(&make_interaction(
+            &id("i2"),
+            &pk("liker"),
+            &id("p1"),
+            &pk("author"),
+            2000
+        ))
+        .await
+        .unwrap()
     );
 
     let stored = s
-        .get_interaction_by_target("liker", "Like", "p1")
+        .get_interaction_by_target(&pk("liker"), "Like", &id("p1"))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(stored.id, "i1");
+    assert_eq!(stored.id, id("i1"));
     assert_eq!(stored.timestamp, 1000);
     assert!(
-        s.get_interaction_by_target("other", "Like", "p1")
+        s.get_interaction_by_target(&pk("other"), "Like", &id("p1"))
             .await
             .unwrap()
             .is_none()
@@ -1169,29 +1360,49 @@ async fn interaction_get_by_target() {
 #[tokio::test]
 async fn interaction_delete_removes_like_notification() {
     let s = test_storage().await;
-    for (id, liker) in [("i1", "liker1"), ("i2", "liker2"), ("i3", "liker3")] {
-        s.save_interaction(&make_interaction(id, liker, "p1", "me", 1000))
-            .await
-            .unwrap();
-        s.insert_notification("like", liker, Some("p1"), None, 1000)
+    for (name, liker) in [("i1", "liker1"), ("i2", "liker2"), ("i3", "liker3")] {
+        s.save_interaction(&make_interaction(
+            &id(name),
+            &pk(liker),
+            &id("p1"),
+            &pk("me"),
+            1000,
+        ))
+        .await
+        .unwrap();
+        s.insert_notification("like", &pk(liker), Some(&id("p1")), None, 1000)
             .await
             .unwrap();
     }
-    s.insert_notification("reply", "liker1", Some("p1"), Some("r1"), 1000)
-        .await
-        .unwrap();
+    s.insert_notification(
+        "reply",
+        &pk("liker1"),
+        Some(&id("p1")),
+        Some(&id("r1")),
+        1000,
+    )
+    .await
+    .unwrap();
 
-    assert!(s.delete_interaction("i1", "liker1").await.unwrap());
+    assert!(
+        s.delete_interaction(&id("i1"), &pk("liker1"))
+            .await
+            .unwrap()
+    );
     assert_eq!(
-        s.delete_interaction_by_target("liker2", "Like", "p1")
+        s.delete_interaction_by_target(&pk("liker2"), "Like", &id("p1"))
             .await
             .unwrap(),
-        Some("i2".to_string())
+        Some(id("i2"))
     );
     // An id that belongs to another author deletes nothing.
-    assert!(!s.delete_interaction("i3", "liker1").await.unwrap());
+    assert!(
+        !s.delete_interaction(&id("i3"), &pk("liker1"))
+            .await
+            .unwrap()
+    );
 
-    let mut remaining: Vec<(String, String)> = s
+    let mut remaining: Vec<(String, Pubkey)> = s
         .get_notifications(10, None)
         .await
         .unwrap()
@@ -1202,8 +1413,8 @@ async fn interaction_delete_removes_like_notification() {
     assert_eq!(
         remaining,
         vec![
-            ("like".to_string(), "liker3".to_string()),
-            ("reply".to_string(), "liker1".to_string()),
+            ("like".to_string(), pk("liker3")),
+            ("reply".to_string(), pk("liker1")),
         ]
     );
 }
@@ -1211,18 +1422,27 @@ async fn interaction_delete_removes_like_notification() {
 #[tokio::test]
 async fn interaction_paged_orders_equal_timestamps_by_id() {
     let s = test_storage().await;
-    for (id, target) in [("c", "p1"), ("a", "p2"), ("d", "p3"), ("b", "p4")] {
-        s.save_interaction(&make_interaction(id, "liker", target, "author", 1000))
-            .await
-            .unwrap();
+    for (name, target) in [("c", "p1"), ("a", "p2"), ("d", "p3"), ("b", "p4")] {
+        s.save_interaction(&make_interaction(
+            &id(name),
+            &pk("liker"),
+            &id(target),
+            &pk("author"),
+            1000,
+        ))
+        .await
+        .unwrap();
     }
     let page_ids = |page: Vec<Interaction>| page.into_iter().map(|i| i.id).collect::<Vec<_>>();
-    let first = s.get_interactions_paged("liker", 3, 0).await.unwrap();
-    let second = s.get_interactions_paged("liker", 3, 3).await.unwrap();
-    assert_eq!(page_ids(first), vec!["a", "b", "c"]);
-    assert_eq!(page_ids(second), vec!["d"]);
-    let after = s.get_interactions_after("liker", 999, 10, 2).await.unwrap();
-    assert_eq!(page_ids(after), vec!["c", "d"]);
+    let first = s.get_interactions_paged(&pk("liker"), 3, 0).await.unwrap();
+    let second = s.get_interactions_paged(&pk("liker"), 3, 3).await.unwrap();
+    assert_eq!(page_ids(first), vec![id("a"), id("b"), id("c")]);
+    assert_eq!(page_ids(second), vec![id("d")]);
+    let after = s
+        .get_interactions_after(&pk("liker"), 999, 10, 2)
+        .await
+        .unwrap();
+    assert_eq!(page_ids(after), vec![id("c"), id("d")]);
 }
 
 // ── Moderation (mute/block/bookmark) ─────────────────────────────────────────
@@ -1230,66 +1450,66 @@ async fn interaction_paged_orders_equal_timestamps_by_id() {
 #[tokio::test]
 async fn moderation_mute_unmute() {
     let s = test_storage().await;
-    assert!(!s.is_muted("bad_user").await.unwrap());
+    assert!(!s.is_muted(&pk("bad_user")).await.unwrap());
 
-    s.mute_user("bad_user").await.unwrap();
-    assert!(s.is_muted("bad_user").await.unwrap());
-    assert_eq!(s.get_muted_pubkeys().await.unwrap(), vec!["bad_user"]);
+    s.mute_user(&pk("bad_user")).await.unwrap();
+    assert!(s.is_muted(&pk("bad_user")).await.unwrap());
+    assert_eq!(s.get_muted_pubkeys().await.unwrap(), vec![pk("bad_user")]);
 
-    s.unmute_user("bad_user").await.unwrap();
-    assert!(!s.is_muted("bad_user").await.unwrap());
+    s.unmute_user(&pk("bad_user")).await.unwrap();
+    assert!(!s.is_muted(&pk("bad_user")).await.unwrap());
     assert!(s.get_muted_pubkeys().await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn moderation_block_unblock() {
     let s = test_storage().await;
-    assert!(!s.is_blocked("bad_user").await.unwrap());
+    assert!(!s.is_blocked(&pk("bad_user")).await.unwrap());
 
-    s.block_user("bad_user").await.unwrap();
-    assert!(s.is_blocked("bad_user").await.unwrap());
-    assert_eq!(s.get_blocked_pubkeys().await.unwrap(), vec!["bad_user"]);
+    s.block_user(&pk("bad_user")).await.unwrap();
+    assert!(s.is_blocked(&pk("bad_user")).await.unwrap());
+    assert_eq!(s.get_blocked_pubkeys().await.unwrap(), vec![pk("bad_user")]);
 
-    s.unblock_user("bad_user").await.unwrap();
-    assert!(!s.is_blocked("bad_user").await.unwrap());
+    s.unblock_user(&pk("bad_user")).await.unwrap();
+    assert!(!s.is_blocked(&pk("bad_user")).await.unwrap());
 }
 
 #[tokio::test]
 async fn moderation_is_hidden() {
     let s = test_storage().await;
-    assert!(!s.is_hidden("user").await.unwrap());
+    assert!(!s.is_hidden(&pk("user")).await.unwrap());
 
-    s.mute_user("user").await.unwrap();
-    assert!(s.is_hidden("user").await.unwrap());
+    s.mute_user(&pk("user")).await.unwrap();
+    assert!(s.is_hidden(&pk("user")).await.unwrap());
 
-    s.unmute_user("user").await.unwrap();
-    assert!(!s.is_hidden("user").await.unwrap());
+    s.unmute_user(&pk("user")).await.unwrap();
+    assert!(!s.is_hidden(&pk("user")).await.unwrap());
 
-    s.block_user("user").await.unwrap();
-    assert!(s.is_hidden("user").await.unwrap());
+    s.block_user(&pk("user")).await.unwrap();
+    assert!(s.is_hidden(&pk("user")).await.unwrap());
 }
 
 #[tokio::test]
 async fn moderation_remute_after_unmute() {
     let s = test_storage().await;
-    s.mute_user("user").await.unwrap();
-    s.unmute_user("user").await.unwrap();
-    s.mute_user("user").await.unwrap();
-    assert!(s.is_muted("user").await.unwrap());
+    s.mute_user(&pk("user")).await.unwrap();
+    s.unmute_user(&pk("user")).await.unwrap();
+    s.mute_user(&pk("user")).await.unwrap();
+    assert!(s.is_muted(&pk("user")).await.unwrap());
 }
 
 #[tokio::test]
 async fn moderation_bookmark_toggle() {
     let s = test_storage().await;
-    assert!(!s.is_bookmarked("p1").await.unwrap());
+    assert!(!s.is_bookmarked(&id("p1")).await.unwrap());
 
-    let is_now = s.toggle_bookmark("p1").await.unwrap();
+    let is_now = s.toggle_bookmark(&id("p1")).await.unwrap();
     assert!(is_now);
-    assert!(s.is_bookmarked("p1").await.unwrap());
+    assert!(s.is_bookmarked(&id("p1")).await.unwrap());
 
-    let is_now = s.toggle_bookmark("p1").await.unwrap();
+    let is_now = s.toggle_bookmark(&id("p1")).await.unwrap();
     assert!(!is_now);
-    assert!(!s.is_bookmarked("p1").await.unwrap());
+    assert!(!s.is_bookmarked(&id("p1")).await.unwrap());
 }
 
 // ── Notifications ─────────────────────────────────────────────────────────────
@@ -1297,12 +1517,18 @@ async fn moderation_bookmark_toggle() {
 #[tokio::test]
 async fn notification_insert_and_get() {
     let s = test_storage().await;
-    s.insert_notification("like", "actor_a", Some("p1"), None, 1000)
+    s.insert_notification("like", &pk("actor_a"), Some(&id("p1")), None, 1000)
         .await
         .unwrap();
-    s.insert_notification("reply", "actor_b", Some("p1"), Some("r1"), 2000)
-        .await
-        .unwrap();
+    s.insert_notification(
+        "reply",
+        &pk("actor_b"),
+        Some(&id("p1")),
+        Some(&id("r1")),
+        2000,
+    )
+    .await
+    .unwrap();
 
     let notifications = s.get_notifications(10, None).await.unwrap();
     assert_eq!(notifications.len(), 2);
@@ -1314,10 +1540,10 @@ async fn notification_insert_and_get() {
 async fn notification_deduplication() {
     let s = test_storage().await;
     // Same inputs produce same hash-based ID
-    s.insert_notification("like", "actor", Some("p1"), None, 1000)
+    s.insert_notification("like", &pk("actor"), Some(&id("p1")), None, 1000)
         .await
         .unwrap();
-    s.insert_notification("like", "actor", Some("p1"), None, 1000)
+    s.insert_notification("like", &pk("actor"), Some(&id("p1")), None, 1000)
         .await
         .unwrap();
     assert_eq!(s.get_unread_notification_count().await.unwrap(), 1);
@@ -1326,10 +1552,10 @@ async fn notification_deduplication() {
 #[tokio::test]
 async fn notification_mark_read() {
     let s = test_storage().await;
-    s.insert_notification("like", "a", Some("p1"), None, 1000)
+    s.insert_notification("like", &pk("a"), Some(&id("p1")), None, 1000)
         .await
         .unwrap();
-    s.insert_notification("reply", "b", Some("p1"), Some("r1"), 2000)
+    s.insert_notification("reply", &pk("b"), Some(&id("p1")), Some(&id("r1")), 2000)
         .await
         .unwrap();
 
@@ -1344,22 +1570,22 @@ async fn notification_mark_read() {
 #[tokio::test]
 async fn notification_excludes_muted_and_blocked() {
     let s = test_storage().await;
-    s.insert_notification("like", "good_actor", Some("p1"), None, 1000)
+    s.insert_notification("like", &pk("good_actor"), Some(&id("p1")), None, 1000)
         .await
         .unwrap();
-    s.insert_notification("like", "muted_actor", Some("p2"), None, 2000)
+    s.insert_notification("like", &pk("muted_actor"), Some(&id("p2")), None, 2000)
         .await
         .unwrap();
-    s.insert_notification("like", "blocked_actor", Some("p3"), None, 3000)
+    s.insert_notification("like", &pk("blocked_actor"), Some(&id("p3")), None, 3000)
         .await
         .unwrap();
 
-    s.mute_user("muted_actor").await.unwrap();
-    s.block_user("blocked_actor").await.unwrap();
+    s.mute_user(&pk("muted_actor")).await.unwrap();
+    s.block_user(&pk("blocked_actor")).await.unwrap();
 
     let notifications = s.get_notifications(10, None).await.unwrap();
     assert_eq!(notifications.len(), 1);
-    assert_eq!(notifications[0].actor, "good_actor");
+    assert_eq!(notifications[0].actor, pk("good_actor"));
 }
 
 #[tokio::test]
@@ -1368,8 +1594,8 @@ async fn notification_cursor_pagination() {
     for i in 1..=5 {
         s.insert_notification(
             "like",
-            &format!("actor_{i}"),
-            Some(&format!("p{i}")),
+            &pk(&format!("actor_{i}")),
+            Some(&id(&format!("p{i}"))),
             None,
             i * 1000,
         )
@@ -1382,7 +1608,7 @@ async fn notification_cursor_pagination() {
 
     let last = page1.last().unwrap();
     let page2 = s
-        .get_notifications(2, Some((last.timestamp, &last.id)))
+        .get_notifications(2, Some((last.timestamp, Some(&last.id))))
         .await
         .unwrap();
     assert_eq!(page2.len(), 2);
@@ -1393,15 +1619,21 @@ async fn notification_cursor_pagination() {
 async fn notification_cursor_returns_every_row_with_equal_timestamps() {
     let s = test_storage().await;
     for i in 0..5 {
-        s.insert_notification("like", &format!("actor_{i}"), Some("p1"), None, 1000)
-            .await
-            .unwrap();
+        s.insert_notification(
+            "like",
+            &pk(&format!("actor_{i}")),
+            Some(&id("p1")),
+            None,
+            1000,
+        )
+        .await
+        .unwrap();
     }
 
     let mut seen = std::collections::HashSet::new();
-    let mut cursor: Option<(u64, String)> = None;
+    let mut cursor: Option<(u64, Id)> = None;
     loop {
-        let before = cursor.as_ref().map(|(ts, id)| (*ts, id.as_str()));
+        let before = cursor.as_ref().map(|(ts, id)| (*ts, Some(id)));
         let page = s.get_notifications(2, before).await.unwrap();
         let Some(last) = page.last() else { break };
         cursor = Some((last.timestamp, last.id.clone()));
@@ -1417,14 +1649,20 @@ async fn notification_table_keeps_newest_rows_up_to_the_cap() {
     let s = test_storage().await;
     let cap = super::notifications::MAX_NOTIFICATIONS as u64;
     for i in 0..cap + 3 {
-        s.insert_notification("like", &format!("actor_{i}"), Some("p1"), None, 1000 + i)
-            .await
-            .unwrap();
+        s.insert_notification(
+            "like",
+            &pk(&format!("actor_{i}")),
+            Some(&id("p1")),
+            None,
+            1000 + i,
+        )
+        .await
+        .unwrap();
     }
     assert_eq!(s.get_unread_notification_count().await.unwrap() as u64, cap);
 
     let newest = s.get_notifications(1, None).await.unwrap();
-    assert_eq!(newest[0].actor, format!("actor_{}", cap + 2));
+    assert_eq!(newest[0].actor, pk(&format!("actor_{}", cap + 2)));
     // The three oldest rows were deleted.
     let oldest: i64 = sqlx::query_scalar("SELECT MIN(timestamp) FROM notifications")
         .fetch_one(&s.pool)
@@ -1437,19 +1675,19 @@ async fn notification_table_keeps_newest_rows_up_to_the_cap() {
 
 #[tokio::test]
 async fn messaging_conversation_id_is_symmetric() {
-    let id1 = Storage::conversation_id("alice", "bob");
-    let id2 = Storage::conversation_id("bob", "alice");
+    let id1 = Storage::conversation_id(&pk("alice"), &pk("bob"));
+    let id2 = Storage::conversation_id(&pk("bob"), &pk("alice"));
     assert_eq!(id1, id2);
 }
 
 #[tokio::test]
 async fn messaging_conversation_id_differs_per_peer_pair() {
-    let ab = Storage::conversation_id("a", "b");
-    assert_ne!(ab, Storage::conversation_id("a", "c"));
+    let ab = Storage::conversation_id(&pk("a"), &pk("b"));
+    assert_ne!(ab, Storage::conversation_id(&pk("a"), &pk("c")));
     // The two keys are hashed with a separator, so ("a", "bc") and ("ab", "c") differ.
     assert_ne!(
-        Storage::conversation_id("a", "bc"),
-        Storage::conversation_id("ab", "c")
+        Storage::conversation_id(&pk("a"), &pk("bc")),
+        Storage::conversation_id(&pk("ab"), &pk("c"))
     );
     assert_eq!(ab.len(), 64);
     assert!(ab.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -1458,14 +1696,14 @@ async fn messaging_conversation_id_differs_per_peer_pair() {
 /// Store an outgoing message from "me" with an outbox entry that is due at `next_attempt_at`.
 async fn send_message(
     s: &Storage,
-    id: &str,
-    to: &str,
+    id: &Id,
+    to: &Pubkey,
     content: &str,
     ts: u64,
     next_attempt_at: u64,
 ) {
-    let conv_id = Storage::conversation_id("me", to);
-    let msg = make_stored_message(id, &conv_id, "me", to, content, ts);
+    let conv_id = Storage::conversation_id(&pk("me"), to);
+    let msg = make_stored_message(id, &conv_id, &pk("me"), to, content, ts);
     s.insert_outgoing_dm(
         &msg,
         content,
@@ -1477,29 +1715,29 @@ async fn send_message(
 }
 
 /// Store a message received from `from`. Returns whether the message was inserted.
-async fn receive_message(s: &Storage, id: &str, from: &str, content: &str, ts: u64) -> bool {
-    let conv_id = Storage::conversation_id("me", from);
-    let msg = make_stored_message(id, &conv_id, from, "me", content, ts);
+async fn receive_message(s: &Storage, id: &Id, from: &Pubkey, content: &str, ts: u64) -> bool {
+    let conv_id = Storage::conversation_id(&pk("me"), from);
+    let msg = make_stored_message(id, &conv_id, from, &pk("me"), content, ts);
     s.receive_dm_message(from, &msg, content).await.unwrap() == ReceivedDm::Stored
 }
 
 #[tokio::test]
 async fn messaging_send_and_get_conversations() {
     let s = test_storage().await;
-    send_message(&s, "m1", "bob", "hello!", 1000, 0).await;
-    send_message(&s, "m2", "carol", "hey!", 2000, 0).await;
+    send_message(&s, &id("m1"), &pk("bob"), "hello!", 1000, 0).await;
+    send_message(&s, &id("m2"), &pk("carol"), "hey!", 2000, 0).await;
 
     let convos = s.get_conversations().await.unwrap();
     assert_eq!(convos.len(), 2);
-    assert_eq!(convos[0].peer_pubkey, "carol"); // newest first
+    assert_eq!(convos[0].peer_pubkey, pk("carol")); // newest first
     assert_eq!(convos[0].last_message_preview, "hey!");
 }
 
 #[tokio::test]
 async fn messaging_send_updates_preview() {
     let s = test_storage().await;
-    send_message(&s, "m1", "bob", "first message", 1000, 0).await;
-    send_message(&s, "m2", "bob", "second message", 2000, 0).await;
+    send_message(&s, &id("m1"), &pk("bob"), "first message", 1000, 0).await;
+    send_message(&s, &id("m2"), &pk("bob"), "second message", 2000, 0).await;
 
     let convos = s.get_conversations().await.unwrap();
     assert_eq!(convos.len(), 1);
@@ -1511,8 +1749,8 @@ async fn messaging_send_updates_preview() {
 #[tokio::test]
 async fn messaging_insert_and_get_messages() {
     let s = test_storage().await;
-    let conv_id = Storage::conversation_id("me", "bob");
-    send_message(&s, "m1", "bob", "hello", 1000, 0).await;
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
+    send_message(&s, &id("m1"), &pk("bob"), "hello", 1000, 0).await;
 
     let messages = s.get_dm_messages(&conv_id, 50, None, None).await.unwrap();
     assert_eq!(messages.len(), 1);
@@ -1524,15 +1762,23 @@ async fn messaging_insert_and_get_messages() {
 #[tokio::test]
 async fn messaging_mark_delivered_and_read() {
     let s = test_storage().await;
-    let conv_id = Storage::conversation_id("me", "bob");
-    send_message(&s, "m1", "bob", "hello", 1000, 0).await;
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
+    send_message(&s, &id("m1"), &pk("bob"), "hello", 1000, 0).await;
 
-    assert!(s.mark_dm_delivered(&conv_id, "me", "m1").await.unwrap());
+    assert!(
+        s.mark_dm_delivered(&conv_id, &pk("me"), &id("m1"))
+            .await
+            .unwrap()
+    );
     let messages = s.get_dm_messages(&conv_id, 50, None, None).await.unwrap();
     assert!(messages[0].delivered);
     assert!(!messages[0].read);
 
-    assert!(s.mark_dm_read_up_to(&conv_id, "me", "m1").await.unwrap());
+    assert!(
+        s.mark_dm_read_up_to(&conv_id, &pk("me"), &id("m1"))
+            .await
+            .unwrap()
+    );
     let messages = s.get_dm_messages(&conv_id, 50, None, None).await.unwrap();
     assert!(messages[0].read);
 }
@@ -1540,65 +1786,72 @@ async fn messaging_mark_delivered_and_read() {
 #[tokio::test]
 async fn read_receipt_covers_every_earlier_own_message() {
     let s = test_storage().await;
-    let conv_id = Storage::conversation_id("me", "bob");
-    send_message(&s, "m1", "bob", "one", 1000, 0).await;
-    send_message(&s, "m2", "bob", "two", 2000, 0).await;
-    send_message(&s, "m3", "bob", "three", 3000, 0).await;
-    assert!(receive_message(&s, "b1", "bob", "from bob", 1500).await);
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
+    send_message(&s, &id("m1"), &pk("bob"), "one", 1000, 0).await;
+    send_message(&s, &id("m2"), &pk("bob"), "two", 2000, 0).await;
+    send_message(&s, &id("m3"), &pk("bob"), "three", 3000, 0).await;
+    assert!(receive_message(&s, &id("b1"), &pk("bob"), "from bob", 1500).await);
 
-    assert!(s.mark_dm_read_up_to(&conv_id, "me", "m2").await.unwrap());
+    assert!(
+        s.mark_dm_read_up_to(&conv_id, &pk("me"), &id("m2"))
+            .await
+            .unwrap()
+    );
     let messages = s.get_dm_messages(&conv_id, 50, None, None).await.unwrap();
-    let read = |id: &str| messages.iter().find(|m| m.id == id).unwrap().read;
-    assert!(read("m1") && read("m2"));
-    assert!(!read("m3"));
+    let read = |id: &Id| messages.iter().find(|m| m.id == id).unwrap().read;
+    assert!(read(&id("m1")) && read(&id("m2")));
+    assert!(!read(&id("m3")));
     // A message of the peer is not changed by a receipt for the local user's messages.
-    assert!(!read("b1"));
+    assert!(!read(&id("b1")));
     // A receipt naming a message of another sender changes nothing.
-    assert!(!s.mark_dm_read_up_to(&conv_id, "me", "b1").await.unwrap());
+    assert!(
+        !s.mark_dm_read_up_to(&conv_id, &pk("me"), &id("b1"))
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
 async fn messaging_unread_count() {
     let s = test_storage().await;
-    send_message(&s, "m0", "bob", "msg1", 1000, 0).await;
+    send_message(&s, &id("m0"), &pk("bob"), "msg1", 1000, 0).await;
     assert_eq!(total_unread_count(&s).await, 0);
 
     // Simulate receiving: use receive_dm_message_atomically which increments unread
-    assert!(receive_message(&s, "m1", "bob", "hello", 2000).await);
+    assert!(receive_message(&s, &id("m1"), &pk("bob"), "hello", 2000).await);
     assert_eq!(total_unread_count(&s).await, 1);
 
-    s.mark_conversation_read("bob", "me").await.unwrap();
+    s.mark_conversation_read(&pk("bob"), &pk("me"))
+        .await
+        .unwrap();
     assert_eq!(total_unread_count(&s).await, 0);
 
     // The received message is read; the own message keeps its flag until a receipt.
-    let conv_id = Storage::conversation_id("me", "bob");
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
     let messages = s.get_dm_messages(&conv_id, 50, None, None).await.unwrap();
-    let read = |id: &str| messages.iter().find(|m| m.id == id).unwrap().read;
-    assert!(read("m1"));
-    assert!(!read("m0"));
+    let read = |id: &Id| messages.iter().find(|m| m.id == id).unwrap().read;
+    assert!(read(&id("m1")));
+    assert!(!read(&id("m0")));
 }
 
 #[tokio::test]
 async fn messaging_outbox() {
     let s = test_storage().await;
-    send_message(&s, "msg1", "peer_a", "one", 1000, 0).await;
-    send_message(&s, "msg2", "peer_b", "two", 2000, 0).await;
+    send_message(&s, &id("msg1"), &pk("peer_a"), "one", 1000, 0).await;
+    send_message(&s, &id("msg2"), &pk("peer_b"), "two", 2000, 0).await;
 
     let entries = s.get_due_outbox_entries(5000, false, 10).await.unwrap();
     assert_eq!(
         entries,
-        vec![
-            ("msg1".to_string(), "peer_a".to_string(), 0),
-            ("msg2".to_string(), "peer_b".to_string(), 0),
-        ]
+        vec![(id("msg1"), pk("peer_a"), 0), (id("msg2"), pk("peer_b"), 0),]
     ); // oldest first
     assert_eq!(
-        s.get_outbox_payload("msg1").await.unwrap().as_deref(),
-        Some(r#"{"payload":"msg1"}"#)
+        s.get_outbox_payload(&id("msg1")).await.unwrap().as_deref(),
+        Some(format!(r#"{{"payload":"{}"}}"#, id("msg1")).as_str())
     );
 
-    s.remove_outbox_message("msg1").await.unwrap();
-    assert!(s.get_outbox_payload("msg1").await.unwrap().is_none());
+    s.remove_outbox_message(&id("msg1")).await.unwrap();
+    assert!(s.get_outbox_payload(&id("msg1")).await.unwrap().is_none());
     assert_eq!(
         s.get_due_outbox_entries(5000, false, 10)
             .await
@@ -1611,12 +1864,12 @@ async fn messaging_outbox() {
 #[tokio::test]
 async fn messaging_message_pagination() {
     let s = test_storage().await;
-    let conv_id = Storage::conversation_id("me", "bob");
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
     for i in 1..=5 {
         send_message(
             &s,
-            &format!("m{i}"),
-            "bob",
+            &id(&format!("m{i}")),
+            &pk("bob"),
             &format!("msg {i}"),
             i * 1000,
             0,
@@ -1627,38 +1880,38 @@ async fn messaging_message_pagination() {
     let page1 = s.get_dm_messages(&conv_id, 2, None, None).await.unwrap();
     assert_eq!(page1.len(), 2);
     // Messages are returned in ASC order after reversal
-    assert_eq!(page1[0].id, "m4");
-    assert_eq!(page1[1].id, "m5");
+    assert_eq!(page1[0].id, id("m4"));
+    assert_eq!(page1[1].id, id("m5"));
 
     let page2 = s
         .get_dm_messages(&conv_id, 2, Some(page1[0].timestamp), None)
         .await
         .unwrap();
     assert_eq!(page2.len(), 2);
-    assert_eq!(page2[0].id, "m2");
-    assert_eq!(page2[1].id, "m3");
+    assert_eq!(page2[0].id, id("m2"));
+    assert_eq!(page2[1].id, id("m3"));
 }
 
 #[tokio::test]
 async fn messaging_pagination_cursor_separates_equal_timestamps() {
     let s = test_storage().await;
-    let conv_id = Storage::conversation_id("me", "bob");
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
     // Five messages with the same timestamp, one older and one newer.
-    send_message(&s, "old", "bob", "old", 500, 0).await;
-    for id in ["a", "b", "c", "d", "e"] {
-        send_message(&s, id, "bob", id, 1000, 0).await;
+    send_message(&s, &id("old"), &pk("bob"), "old", 500, 0).await;
+    for name in ["a", "b", "c", "d", "e"] {
+        send_message(&s, &id(name), &pk("bob"), name, 1000, 0).await;
     }
-    send_message(&s, "new", "bob", "new", 2000, 0).await;
+    send_message(&s, &id("new"), &pk("bob"), "new", 2000, 0).await;
 
-    let mut seen: Vec<String> = Vec::new();
-    let mut cursor: Option<(u64, String)> = None;
+    let mut seen: Vec<Id> = Vec::new();
+    let mut cursor: Option<(u64, Id)> = None;
     loop {
         let page = s
             .get_dm_messages(
                 &conv_id,
                 2,
                 cursor.as_ref().map(|c| c.0),
-                cursor.as_ref().map(|c| c.1.as_str()),
+                cursor.as_ref().map(|c| &c.1),
             )
             .await
             .unwrap();
@@ -1667,7 +1920,7 @@ async fn messaging_pagination_cursor_separates_equal_timestamps() {
         // Each page is ascending; collect newest first.
         seen.extend(page.iter().rev().map(|m| m.id.clone()));
     }
-    assert_eq!(seen, ["new", "e", "d", "c", "b", "a", "old"]);
+    assert_eq!(seen, ["new", "e", "d", "c", "b", "a", "old"].map(id));
 
     // A timestamp-only cursor skips every message with that timestamp.
     let page = s
@@ -1675,19 +1928,20 @@ async fn messaging_pagination_cursor_separates_equal_timestamps() {
         .await
         .unwrap();
     assert_eq!(page.len(), 1);
-    assert_eq!(page[0].id, "old");
+    assert_eq!(page[0].id, id("old"));
 }
 
 #[tokio::test]
 async fn messaging_duplicate_message_id_changes_nothing() {
     let s = test_storage().await;
-    let conv_id = Storage::conversation_id("me", "bob");
-    assert!(receive_message(&s, "m1", "bob", "original", 2000).await);
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
+    assert!(receive_message(&s, &id("m1"), &pk("bob"), "original", 2000).await);
 
     // Same id again with other content and a later timestamp.
-    let duplicate = make_stored_message("m1", &conv_id, "bob", "me", "replaced", 9000);
+    let duplicate =
+        make_stored_message(&id("m1"), &conv_id, &pk("bob"), &pk("me"), "replaced", 9000);
     let inserted = s
-        .receive_dm_message("bob", &duplicate, "replaced")
+        .receive_dm_message(&pk("bob"), &duplicate, "replaced")
         .await
         .unwrap();
     assert_eq!(inserted, ReceivedDm::Duplicate);
@@ -1702,10 +1956,17 @@ async fn messaging_duplicate_message_id_changes_nothing() {
     assert_eq!(messages[0].content, "original");
 
     // An id that exists in another conversation creates no conversation row.
-    let carol_conv = Storage::conversation_id("me", "carol");
-    let other = make_stored_message("m1", &carol_conv, "carol", "me", "mine now", 9500);
+    let carol_conv = Storage::conversation_id(&pk("me"), &pk("carol"));
+    let other = make_stored_message(
+        &id("m1"),
+        &carol_conv,
+        &pk("carol"),
+        &pk("me"),
+        "mine now",
+        9500,
+    );
     assert_eq!(
-        s.receive_dm_message("carol", &other, "mine now")
+        s.receive_dm_message(&pk("carol"), &other, "mine now")
             .await
             .unwrap(),
         ReceivedDm::Duplicate
@@ -1716,25 +1977,38 @@ async fn messaging_duplicate_message_id_changes_nothing() {
 #[tokio::test]
 async fn synced_messages_count_as_unread_only_if_incoming_and_unread() {
     let s = test_storage().await;
-    let conv_id = Storage::conversation_id("me", "bob");
-    let incoming = make_stored_message("m1", &conv_id, "bob", "me", "in", 1000);
-    let mut read_incoming = make_stored_message("m2", &conv_id, "bob", "me", "read", 2000);
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
+    let incoming = make_stored_message(&id("m1"), &conv_id, &pk("bob"), &pk("me"), "in", 1000);
+    let mut read_incoming =
+        make_stored_message(&id("m2"), &conv_id, &pk("bob"), &pk("me"), "read", 2000);
     read_incoming.read = true;
-    let outgoing = make_stored_message("m3", &conv_id, "me", "bob", "out", 3000);
+    let outgoing = make_stored_message(&id("m3"), &conv_id, &pk("me"), &pk("bob"), "out", 3000);
 
-    assert!(s.import_synced_dm("bob", &incoming, true).await.unwrap());
     assert!(
-        s.import_synced_dm("bob", &read_incoming, true)
+        s.import_synced_dm(&pk("bob"), &incoming, true)
             .await
             .unwrap()
     );
-    assert!(s.import_synced_dm("bob", &outgoing, false).await.unwrap());
+    assert!(
+        s.import_synced_dm(&pk("bob"), &read_incoming, true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        s.import_synced_dm(&pk("bob"), &outgoing, false)
+            .await
+            .unwrap()
+    );
     // A known id is skipped.
-    assert!(!s.import_synced_dm("bob", &incoming, true).await.unwrap());
+    assert!(
+        !s.import_synced_dm(&pk("bob"), &incoming, true)
+            .await
+            .unwrap()
+    );
 
     let convos = s.get_conversations().await.unwrap();
     assert_eq!(convos.len(), 1);
-    assert_eq!(convos[0].peer_pubkey, "bob");
+    assert_eq!(convos[0].peer_pubkey, pk("bob"));
     assert_eq!(convos[0].unread_count, 1);
     assert_eq!(convos[0].last_message_preview, "out");
     assert_eq!(convos[0].last_message_at, 3000);
@@ -1743,33 +2017,36 @@ async fn synced_messages_count_as_unread_only_if_incoming_and_unread() {
 #[tokio::test]
 async fn newest_dm_ids_and_lookup_by_id() {
     let s = test_storage().await;
-    for (id, ts) in [("m1", 1000), ("m2", 3000), ("m3", 2000)] {
-        assert!(receive_message(&s, id, "bob", id, ts).await);
+    for (name, ts) in [("m1", 1000), ("m2", 3000), ("m3", 2000)] {
+        assert!(receive_message(&s, &id(name), &pk("bob"), name, ts).await);
     }
     assert_eq!(
         s.get_newest_dm_ids(10).await.unwrap(),
-        vec!["m2", "m3", "m1"]
+        vec![id("m2"), id("m3"), id("m1")]
     );
-    assert_eq!(s.get_newest_dm_ids(2).await.unwrap(), vec!["m2", "m3"]);
+    assert_eq!(
+        s.get_newest_dm_ids(2).await.unwrap(),
+        vec![id("m2"), id("m3")]
+    );
 
-    let ids = ["m2".to_string(), "missing".to_string(), "m1".to_string()];
-    let found: Vec<String> = s
+    let ids = [id("m2"), id("missing"), id("m1")];
+    let found: Vec<Id> = s
         .get_dm_messages_by_ids(&ids)
         .await
         .unwrap()
         .into_iter()
         .map(|m| m.id)
         .collect();
-    assert_eq!(found, vec!["m1", "m2"]);
+    assert_eq!(found, vec![id("m1"), id("m2")]);
     assert!(s.get_dm_messages_by_ids(&[]).await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn messaging_older_message_keeps_newer_preview() {
     let s = test_storage().await;
-    assert!(receive_message(&s, "m2", "bob", "newer", 5000).await);
+    assert!(receive_message(&s, &id("m2"), &pk("bob"), "newer", 5000).await);
     // A message queued by the sender earlier arrives later.
-    assert!(receive_message(&s, "m1", "bob", "older", 1000).await);
+    assert!(receive_message(&s, &id("m1"), &pk("bob"), "older", 1000).await);
 
     let convos = s.get_conversations().await.unwrap();
     assert_eq!(convos[0].last_message_preview, "newer");
@@ -1780,37 +2057,37 @@ async fn messaging_older_message_keeps_newer_preview() {
 #[tokio::test]
 async fn messaging_receipts_are_scoped_to_conversation_and_sender() {
     let s = test_storage().await;
-    let bob_conv = Storage::conversation_id("me", "bob");
-    let carol_conv = Storage::conversation_id("me", "carol");
-    send_message(&s, "to_bob", "bob", "for bob", 1000, 0).await;
-    send_message(&s, "to_carol", "carol", "for carol", 1100, 0).await;
-    assert!(receive_message(&s, "from_bob", "bob", "hi", 1200).await);
+    let bob_conv = Storage::conversation_id(&pk("me"), &pk("bob"));
+    let carol_conv = Storage::conversation_id(&pk("me"), &pk("carol"));
+    send_message(&s, &id("to_bob"), &pk("bob"), "for bob", 1000, 0).await;
+    send_message(&s, &id("to_carol"), &pk("carol"), "for carol", 1100, 0).await;
+    assert!(receive_message(&s, &id("from_bob"), &pk("bob"), "hi", 1200).await);
 
     // Bob names a message of the conversation with Carol.
     assert!(
-        !s.mark_dm_delivered(&bob_conv, "me", "to_carol")
+        !s.mark_dm_delivered(&bob_conv, &pk("me"), &id("to_carol"))
             .await
             .unwrap()
     );
     assert!(
-        !s.mark_dm_read_up_to(&bob_conv, "me", "to_carol")
+        !s.mark_dm_read_up_to(&bob_conv, &pk("me"), &id("to_carol"))
             .await
             .unwrap()
     );
     // Bob names a message he sent himself.
     assert!(
-        !s.mark_dm_delivered(&bob_conv, "me", "from_bob")
+        !s.mark_dm_delivered(&bob_conv, &pk("me"), &id("from_bob"))
             .await
             .unwrap()
     );
     assert!(
-        !s.mark_dm_read_up_to(&bob_conv, "me", "from_bob")
+        !s.mark_dm_read_up_to(&bob_conv, &pk("me"), &id("from_bob"))
             .await
             .unwrap()
     );
     // Unknown id.
     assert!(
-        !s.mark_dm_delivered(&bob_conv, "me", "nothing")
+        !s.mark_dm_delivered(&bob_conv, &pk("me"), &id("nothing"))
             .await
             .unwrap()
     );
@@ -1820,32 +2097,45 @@ async fn messaging_receipts_are_scoped_to_conversation_and_sender() {
         .await
         .unwrap();
     assert!(!carol_msgs[0].delivered && !carol_msgs[0].read);
-    assert!(s.get_outbox_payload("to_carol").await.unwrap().is_some());
+    assert!(
+        s.get_outbox_payload(&id("to_carol"))
+            .await
+            .unwrap()
+            .is_some()
+    );
     let bob_msgs = s.get_dm_messages(&bob_conv, 50, None, None).await.unwrap();
-    let from_bob = bob_msgs.iter().find(|m| m.id == "from_bob").unwrap();
+    let from_bob = bob_msgs.iter().find(|m| m.id == id("from_bob")).unwrap();
     assert!(!from_bob.read);
 
     // The message the local user sent to Bob is updated, and its outbox entry removed.
     assert!(
-        s.mark_dm_delivered(&bob_conv, "me", "to_bob")
+        s.mark_dm_delivered(&bob_conv, &pk("me"), &id("to_bob"))
             .await
             .unwrap()
     );
     assert!(
-        s.mark_dm_read_up_to(&bob_conv, "me", "to_bob")
+        s.mark_dm_read_up_to(&bob_conv, &pk("me"), &id("to_bob"))
             .await
             .unwrap()
     );
     let bob_msgs = s.get_dm_messages(&bob_conv, 50, None, None).await.unwrap();
-    let to_bob = bob_msgs.iter().find(|m| m.id == "to_bob").unwrap();
+    let to_bob = bob_msgs.iter().find(|m| m.id == id("to_bob")).unwrap();
     assert!(to_bob.delivered && to_bob.read);
-    assert!(s.get_outbox_payload("to_bob").await.unwrap().is_none());
+    assert!(s.get_outbox_payload(&id("to_bob")).await.unwrap().is_none());
 }
 
 #[tokio::test]
 async fn messaging_outbox_new_entry_is_not_due_before_its_time() {
     let s = test_storage().await;
-    send_message(&s, "m1", "bob", "first attempt running", 1000, 60_000).await;
+    send_message(
+        &s,
+        &id("m1"),
+        &pk("bob"),
+        "first attempt running",
+        1000,
+        60_000,
+    )
+    .await;
 
     assert!(
         s.get_due_outbox_entries(59_999, false, 10)
@@ -1860,7 +2150,7 @@ async fn messaging_outbox_new_entry_is_not_due_before_its_time() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(s.make_peer_outbox_due("bob", 2000).await.unwrap(), 0);
+    assert_eq!(s.make_peer_outbox_due(&pk("bob"), 2000).await.unwrap(), 0);
     assert_eq!(
         s.get_due_outbox_entries(60_000, false, 10)
             .await
@@ -1873,47 +2163,51 @@ async fn messaging_outbox_new_entry_is_not_due_before_its_time() {
 #[tokio::test]
 async fn messaging_outbox_failure_sets_attempts_and_delays_the_peer() {
     let s = test_storage().await;
-    send_message(&s, "b1", "bob", "1", 1000, 0).await;
-    send_message(&s, "b2", "bob", "2", 2000, 0).await;
-    send_message(&s, "c1", "carol", "3", 3000, 0).await;
+    send_message(&s, &id("b1"), &pk("bob"), "1", 1000, 0).await;
+    send_message(&s, &id("b2"), &pk("bob"), "2", 2000, 0).await;
+    send_message(&s, &id("c1"), &pk("carol"), "3", 3000, 0).await;
 
-    s.record_outbox_failure("b1", "bob", 50_000).await.unwrap();
+    s.record_outbox_failure(&id("b1"), &pk("bob"), 50_000)
+        .await
+        .unwrap();
 
     // Both entries for bob wait until 50_000; carol's entry is unaffected.
     let due = s.get_due_outbox_entries(10_000, false, 10).await.unwrap();
-    assert_eq!(due, vec![("c1".to_string(), "carol".to_string(), 0)]);
+    assert_eq!(due, vec![(id("c1"), pk("carol"), 0)]);
     let due = s.get_due_outbox_entries(50_000, false, 10).await.unwrap();
     assert_eq!(
         due,
         vec![
-            ("b1".to_string(), "bob".to_string(), 1),
-            ("b2".to_string(), "bob".to_string(), 0),
-            ("c1".to_string(), "carol".to_string(), 0),
+            (id("b1"), pk("bob"), 1),
+            (id("b2"), pk("bob"), 0),
+            (id("c1"), pk("carol"), 0),
         ]
     );
 
     // A later time of another entry is not moved earlier.
-    s.record_outbox_failure("b2", "bob", 20_000).await.unwrap();
+    s.record_outbox_failure(&id("b2"), &pk("bob"), 20_000)
+        .await
+        .unwrap();
     let due = s.get_due_outbox_entries(20_000, false, 10).await.unwrap();
     assert_eq!(
-        due.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(),
-        ["b2", "c1"]
+        due.iter().map(|e| e.0.clone()).collect::<Vec<_>>(),
+        ["b2", "c1"].map(id)
     );
 
     // A forced pass includes entries with a failed attempt regardless of their time.
     let forced = s.get_due_outbox_entries(10_000, true, 10).await.unwrap();
     assert_eq!(
-        forced.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(),
-        ["b1", "b2", "c1"]
+        forced.iter().map(|e| e.0.clone()).collect::<Vec<_>>(),
+        ["b1", "b2", "c1"].map(id)
     );
     // The limit applies after ordering by age.
     let limited = s.get_due_outbox_entries(10_000, true, 1).await.unwrap();
     assert_eq!(limited.len(), 1);
-    assert_eq!(limited[0].0, "b1");
+    assert_eq!(limited[0].0, id("b1"));
 
     // After the peer was seen, its failed entries are due at once.
-    assert_eq!(s.make_peer_outbox_due("bob", 10_000).await.unwrap(), 2);
-    assert_eq!(s.make_peer_outbox_due("bob", 10_000).await.unwrap(), 0);
+    assert_eq!(s.make_peer_outbox_due(&pk("bob"), 10_000).await.unwrap(), 2);
+    assert_eq!(s.make_peer_outbox_due(&pk("bob"), 10_000).await.unwrap(), 0);
     let due = s.get_due_outbox_entries(10_000, false, 10).await.unwrap();
     assert_eq!(due.len(), 3);
 }
@@ -1921,16 +2215,16 @@ async fn messaging_outbox_failure_sets_attempts_and_delays_the_peer() {
 #[tokio::test]
 async fn messaging_outbox_expiry() {
     let s = test_storage().await;
-    send_message(&s, "old", "bob", "old", 1000, 0).await;
-    send_message(&s, "new", "bob", "new", 9000, 0).await;
+    send_message(&s, &id("old"), &pk("bob"), "old", 1000, 0).await;
+    send_message(&s, &id("new"), &pk("bob"), "new", 9000, 0).await;
 
     assert_eq!(s.delete_expired_outbox(1000).await.unwrap(), 0);
     assert_eq!(s.delete_expired_outbox(5000).await.unwrap(), 1);
-    assert!(s.get_outbox_payload("old").await.unwrap().is_none());
-    assert!(s.get_outbox_payload("new").await.unwrap().is_some());
+    assert!(s.get_outbox_payload(&id("old")).await.unwrap().is_none());
+    assert!(s.get_outbox_payload(&id("new")).await.unwrap().is_some());
 
     // The message row stays; only the queued copy is discarded.
-    let conv_id = Storage::conversation_id("me", "bob");
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
     assert_eq!(
         s.get_dm_messages(&conv_id, 50, None, None)
             .await
@@ -1945,17 +2239,20 @@ async fn messaging_outbox_expiry() {
 #[tokio::test]
 async fn peer_identity_cache_and_retrieve() {
     let s = test_storage().await;
-    let response = make_identity("master_pk", &["transport_1", "transport_2"], 1);
+    let response = make_identity(&pk("master_pk"), &["transport_1", "transport_2"], 1);
     s.cache_peer_identity(&response).await.unwrap();
 
-    let ids = s.get_peer_transport_node_ids("master_pk").await.unwrap();
-    assert_eq!(ids, vec!["transport_1", "transport_2"]);
+    let ids = s
+        .get_peer_transport_node_ids(&pk("master_pk"))
+        .await
+        .unwrap();
+    assert_eq!(ids, vec![pk("transport_1"), pk("transport_2")]);
 }
 
 #[tokio::test]
 async fn peer_announcement_keeps_device_list_unless_version_increases() {
     let s = test_storage().await;
-    let v10 = make_identity("master_pk", &["transport_1"], 10);
+    let v10 = make_identity(&pk("master_pk"), &["transport_1"], 10);
     assert_eq!(
         s.cache_peer_announcement(&v10.announcement, None)
             .await
@@ -1965,7 +2262,7 @@ async fn peer_announcement_keeps_device_list_unless_version_increases() {
 
     // Equal and lower versions do not change the NodeIds.
     for version in [10, 5] {
-        let old = make_identity("master_pk", &["old_device"], version);
+        let old = make_identity(&pk("master_pk"), &["old_device"], version);
         assert_eq!(
             s.cache_peer_announcement(&old.announcement, None)
                 .await
@@ -1974,11 +2271,13 @@ async fn peer_announcement_keeps_device_list_unless_version_increases() {
         );
     }
     assert_eq!(
-        s.get_peer_transport_node_ids("master_pk").await.unwrap(),
-        vec!["transport_1"]
+        s.get_peer_transport_node_ids(&pk("master_pk"))
+            .await
+            .unwrap(),
+        vec![pk("transport_1")]
     );
 
-    let v11 = make_identity("master_pk", &["transport_2"], 11);
+    let v11 = make_identity(&pk("master_pk"), &["transport_2"], 11);
     assert_eq!(
         s.cache_peer_announcement(&v11.announcement, None)
             .await
@@ -1986,8 +2285,10 @@ async fn peer_announcement_keeps_device_list_unless_version_increases() {
         AnnouncementOutcome::Stored
     );
     assert_eq!(
-        s.get_peer_transport_node_ids("master_pk").await.unwrap(),
-        vec!["transport_2"]
+        s.get_peer_transport_node_ids(&pk("master_pk"))
+            .await
+            .unwrap(),
+        vec![pk("transport_2")]
     );
 }
 
@@ -1997,7 +2298,7 @@ async fn peer_announcement_ahead_of_the_clock_never_displaces_a_current_list() {
     let cache = |version: u64, node: &'static str| {
         let s = &s;
         async move {
-            let identity = make_identity("master_pk", &[node], version);
+            let identity = make_identity(&pk("master_pk"), &[node], version);
             s.cache_peer_announcement(&identity.announcement, None)
                 .await
                 .unwrap()
@@ -2011,8 +2312,10 @@ async fn peer_announcement_ahead_of_the_clock_never_displaces_a_current_list() {
         AnnouncementOutcome::Stored
     );
     assert_eq!(
-        s.get_peer_transport_node_ids("master_pk").await.unwrap(),
-        vec!["fast"]
+        s.get_peer_transport_node_ids(&pk("master_pk"))
+            .await
+            .unwrap(),
+        vec![pk("fast")]
     );
     // A current list replaces it although its version is lower.
     assert_eq!(cache(now, "current").await, AnnouncementOutcome::Stored);
@@ -2026,8 +2329,10 @@ async fn peer_announcement_ahead_of_the_clock_never_displaces_a_current_list() {
         AnnouncementOutcome::NotNewer
     );
     assert_eq!(
-        s.get_peer_transport_node_ids("master_pk").await.unwrap(),
-        vec!["current"]
+        s.get_peer_transport_node_ids(&pk("master_pk"))
+            .await
+            .unwrap(),
+        vec![pk("current")]
     );
 }
 
@@ -2036,20 +2341,24 @@ async fn profile_is_replaced_only_by_equal_or_newer_version() {
     let s = test_storage().await;
     let mut newer = make_profile("newer");
     newer.updated_at = 20;
-    assert!(s.save_profile("pk", &newer).await.unwrap());
+    assert!(s.save_profile(&pk("pk"), &newer).await.unwrap());
 
     let mut older = make_profile("older");
     older.updated_at = 10;
-    assert!(!s.save_profile("pk", &older).await.unwrap());
+    assert!(!s.save_profile(&pk("pk"), &older).await.unwrap());
     assert_eq!(
-        s.get_profile("pk").await.unwrap().unwrap().display_name,
+        s.get_profile(&pk("pk"))
+            .await
+            .unwrap()
+            .unwrap()
+            .display_name,
         "newer"
     );
 
     let mut newest = make_profile("newest");
     newest.updated_at = 30;
-    assert!(s.save_profile("pk", &newest).await.unwrap());
-    let stored = s.get_profile("pk").await.unwrap().unwrap();
+    assert!(s.save_profile(&pk("pk"), &newest).await.unwrap());
+    let stored = s.get_profile(&pk("pk")).await.unwrap().unwrap();
     assert_eq!(stored.display_name, "newest");
     assert_eq!(stored.updated_at, 30);
 }
@@ -2057,19 +2366,19 @@ async fn profile_is_replaced_only_by_equal_or_newer_version() {
 #[tokio::test]
 async fn peer_identity_reverse_lookups() {
     let s = test_storage().await;
-    let response = make_identity("master_pk", &["transport_node_1"], 1);
+    let response = make_identity(&pk("master_pk"), &["transport_node_1"], 1);
     s.cache_peer_identity(&response).await.unwrap();
 
     // Transport NodeId -> master pubkey
     let master = s
-        .get_master_pubkey_for_transport("transport_node_1")
+        .get_master_pubkey_for_transport(&pk("transport_node_1"))
         .await
         .unwrap();
-    assert_eq!(master, "master_pk");
+    assert_eq!(master, pk("master_pk"));
 
     // Non-existent lookup
     assert!(
-        s.get_master_pubkey_for_transport("nonexistent")
+        s.get_master_pubkey_for_transport(&pk("nonexistent"))
             .await
             .is_none()
     );
@@ -2079,7 +2388,7 @@ async fn peer_identity_reverse_lookups() {
 async fn peer_identity_empty_returns() {
     let s = test_storage().await;
     assert!(
-        s.get_peer_transport_node_ids("nope")
+        s.get_peer_transport_node_ids(&pk("nope"))
             .await
             .unwrap()
             .is_empty()
@@ -2091,27 +2400,27 @@ async fn peer_transport_lookup_maps_only_the_delivering_device() {
     let s = test_storage().await;
     let lookup = |node: &'static str| {
         let s = &s;
-        async move { s.get_master_pubkey_for_transport(node).await }
+        async move { s.get_master_pubkey_for_transport(&pk(node)).await }
     };
     // node_1 delivers a list of node_1 and node_2: only node_1 is mapped.
-    let v1 = make_identity("master_a", &["node_1", "node_2"], 1);
+    let v1 = make_identity(&pk("master_a"), &["node_1", "node_2"], 1);
     s.cache_peer_identity(&v1).await.unwrap();
-    assert_eq!(lookup("node_1").await.as_deref(), Some("master_a"));
+    assert_eq!(lookup("node_1").await, Some(pk("master_a")));
     assert!(lookup("node_2").await.is_none());
 
     // node_2 delivers the cached version: mapped.
     let mut from_node_2 = v1.clone();
-    from_node_2.node_id = "node_2".to_string();
+    from_node_2.node_id = pk("node_2");
     s.cache_peer_identity(&from_node_2).await.unwrap();
-    assert_eq!(lookup("node_2").await.as_deref(), Some("master_a"));
+    assert_eq!(lookup("node_2").await, Some(pk("master_a")));
 
     // A newer list without node_1 removes its mapping and keeps node_2.
-    let mut v2 = make_identity("master_a", &["node_2", "node_3"], 2);
-    v2.node_id = "node_3".to_string();
+    let mut v2 = make_identity(&pk("master_a"), &["node_2", "node_3"], 2);
+    v2.node_id = pk("node_3");
     s.cache_peer_identity(&v2).await.unwrap();
     assert!(lookup("node_1").await.is_none());
-    assert_eq!(lookup("node_2").await.as_deref(), Some("master_a"));
-    assert_eq!(lookup("node_3").await.as_deref(), Some("master_a"));
+    assert_eq!(lookup("node_2").await, Some(pk("master_a")));
+    assert_eq!(lookup("node_3").await, Some(pk("master_a")));
 
     // node_1 delivers the older list again; the cached list does not contain it.
     s.cache_peer_identity(&v1).await.unwrap();
@@ -2121,36 +2430,38 @@ async fn peer_transport_lookup_maps_only_the_delivering_device() {
 #[tokio::test]
 async fn device_list_of_another_master_does_not_take_over_a_node() {
     let s = test_storage().await;
-    let a = make_identity("master_a", &["node_1"], 1);
+    let a = make_identity(&pk("master_a"), &["node_1"], 1);
     s.cache_peer_identity(&a).await.unwrap();
 
     // master_b names node_1 in a newer list, delivered by its own device or by gossip.
-    let b = make_identity("master_b", &["node_9", "node_1"], 5);
+    let b = make_identity(&pk("master_b"), &["node_9", "node_1"], 5);
     s.cache_peer_identity(&b).await.unwrap();
     s.cache_peer_announcement(&b.announcement, None)
         .await
         .unwrap();
     assert_eq!(
-        s.get_master_pubkey_for_transport("node_1").await.as_deref(),
-        Some("master_a")
+        s.get_master_pubkey_for_transport(&pk("node_1")).await,
+        Some(pk("master_a"))
     );
     assert_eq!(
-        s.get_master_pubkey_for_transport("node_9").await.as_deref(),
-        Some("master_b")
+        s.get_master_pubkey_for_transport(&pk("node_9")).await,
+        Some(pk("master_b"))
     );
     // The forward list of master_b still names both NodeIds.
     assert_eq!(
-        s.get_peer_transport_node_ids("master_b").await.unwrap(),
-        vec!["node_9", "node_1"]
+        s.get_peer_transport_node_ids(&pk("master_b"))
+            .await
+            .unwrap(),
+        vec![pk("node_9"), pk("node_1")]
     );
 
     // node_1 delivers the list of master_b itself: the device moved to master_b.
     let mut from_node_1 = b;
-    from_node_1.node_id = "node_1".to_string();
+    from_node_1.node_id = pk("node_1");
     s.cache_peer_identity(&from_node_1).await.unwrap();
     assert_eq!(
-        s.get_master_pubkey_for_transport("node_1").await.as_deref(),
-        Some("master_b")
+        s.get_master_pubkey_for_transport(&pk("node_1")).await,
+        Some(pk("master_b"))
     );
 }
 
@@ -2160,20 +2471,20 @@ async fn device_list_of_another_master_does_not_take_over_a_node() {
 async fn follow_request_insert_and_list() {
     let s = test_storage().await;
     let outcome = s
-        .record_follow_request("requester_a", 1000, 1001, 9999)
+        .record_follow_request(&pk("requester_a"), 1000, 1001, 9999)
         .await
         .unwrap();
     assert_eq!(outcome, FollowRequestOutcome::NewPending);
 
     let requests = s.get_follow_requests(1001).await.unwrap();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].pubkey, "requester_a");
+    assert_eq!(requests[0].pubkey, pk("requester_a"));
     assert_eq!(requests[0].status, "pending");
     assert_eq!(pending_follow_request_count(&s, 1001).await, 1);
 
     // A repeated request leaves the row unchanged.
     let outcome = s
-        .record_follow_request("requester_a", 2000, 2001, 19999)
+        .record_follow_request(&pk("requester_a"), 2000, 2001, 19999)
         .await
         .unwrap();
     assert_eq!(outcome, FollowRequestOutcome::StillPending);
@@ -2186,61 +2497,73 @@ async fn follow_request_insert_and_list() {
 #[tokio::test]
 async fn follow_request_approve() {
     let s = test_storage().await;
-    s.record_follow_request("r1", 1000, 1001, 9999)
+    s.record_follow_request(&pk("r1"), 1000, 1001, 9999)
         .await
         .unwrap();
-    assert!(!s.is_approved_follower("r1").await.unwrap());
-    assert!(!s.is_follower("me", "r1").await.unwrap());
+    assert!(!s.is_approved_follower(&pk("r1")).await.unwrap());
+    assert!(!s.is_follower(&pk("me"), &pk("r1")).await.unwrap());
 
-    assert!(s.approve_follow_request("me", "r1", 1002).await.unwrap());
-    assert!(s.is_approved_follower("r1").await.unwrap());
+    assert!(
+        s.approve_follow_request(&pk("me"), &pk("r1"), 1002)
+            .await
+            .unwrap()
+    );
+    assert!(s.is_approved_follower(&pk("r1")).await.unwrap());
     // The follower row is written in the same transaction.
-    assert!(s.is_follower("me", "r1").await.unwrap());
+    assert!(s.is_follower(&pk("me"), &pk("r1")).await.unwrap());
     assert_eq!(pending_follow_request_count(&s, 1002).await, 0);
 
     // Approving again reports that no pending request exists.
-    assert!(!s.approve_follow_request("me", "r1", 1003).await.unwrap());
+    assert!(
+        !s.approve_follow_request(&pk("me"), &pk("r1"), 1003)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
 async fn follow_request_deny() {
     let s = test_storage().await;
-    s.record_follow_request("r1", 1000, 1001, 9999)
+    s.record_follow_request(&pk("r1"), 1000, 1001, 9999)
         .await
         .unwrap();
 
-    assert!(s.deny_follow_request("r1", 1002).await.unwrap());
-    assert!(!s.is_approved_follower("r1").await.unwrap());
+    assert!(s.deny_follow_request(&pk("r1"), 1002).await.unwrap());
+    assert!(!s.is_approved_follower(&pk("r1")).await.unwrap());
     assert_eq!(pending_follow_request_count(&s, 1002).await, 0);
 }
 
 #[tokio::test]
 async fn follow_request_denied_stays_denied_until_expiry() {
     let s = test_storage().await;
-    s.record_follow_request("r1", 1000, 1001, 9999)
+    s.record_follow_request(&pk("r1"), 1000, 1001, 9999)
         .await
         .unwrap();
-    assert!(s.deny_follow_request("r1", 1002).await.unwrap());
+    assert!(s.deny_follow_request(&pk("r1"), 1002).await.unwrap());
 
     // A repeated request does not return the row to pending.
     let outcome = s
-        .record_follow_request("r1", 2000, 2001, 19999)
+        .record_follow_request(&pk("r1"), 2000, 2001, 19999)
         .await
         .unwrap();
     assert_eq!(outcome, FollowRequestOutcome::Denied);
     assert_eq!(pending_follow_request_count(&s, 2001).await, 0);
-    assert!(!s.approve_follow_request("me", "r1", 2002).await.unwrap());
+    assert!(
+        !s.approve_follow_request(&pk("me"), &pk("r1"), 2002)
+            .await
+            .unwrap()
+    );
     assert_eq!(
-        s.approve_follower_directly("me", "r1", 2000, 2003, 19999)
+        s.approve_follower_directly(&pk("me"), &pk("r1"), 2000, 2003, 19999)
             .await
             .unwrap(),
         DirectApproval::Denied
     );
-    assert!(!s.is_approved_follower("r1").await.unwrap());
+    assert!(!s.is_approved_follower(&pk("r1")).await.unwrap());
 
     // After the denial expired the row is deleted and a new request is pending.
     let outcome = s
-        .record_follow_request("r1", 10_000, 10_000, 20_000)
+        .record_follow_request(&pk("r1"), 10_000, 10_000, 20_000)
         .await
         .unwrap();
     assert_eq!(outcome, FollowRequestOutcome::NewPending);
@@ -2249,42 +2572,48 @@ async fn follow_request_denied_stays_denied_until_expiry() {
 #[tokio::test]
 async fn follow_request_skip_if_approved() {
     let s = test_storage().await;
-    s.record_follow_request("r1", 1000, 1001, 9999)
+    s.record_follow_request(&pk("r1"), 1000, 1001, 9999)
         .await
         .unwrap();
-    s.approve_follow_request("me", "r1", 1002).await.unwrap();
+    s.approve_follow_request(&pk("me"), &pk("r1"), 1002)
+        .await
+        .unwrap();
 
     let outcome = s
-        .record_follow_request("r1", 2000, 2001, 9999)
+        .record_follow_request(&pk("r1"), 2000, 2001, 9999)
         .await
         .unwrap();
     assert_eq!(outcome, FollowRequestOutcome::Approved);
 
     // An approved row does not expire.
     let outcome = s
-        .record_follow_request("r1", 50_000, 50_000, 60_000)
+        .record_follow_request(&pk("r1"), 50_000, 50_000, 60_000)
         .await
         .unwrap();
     assert_eq!(outcome, FollowRequestOutcome::Approved);
-    assert!(s.is_approved_follower("r1").await.unwrap());
+    assert!(s.is_approved_follower(&pk("r1")).await.unwrap());
     assert_eq!(s.get_follow_requests(50_000).await.unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn follow_request_expired_pending_is_not_listed_or_approvable() {
     let s = test_storage().await;
-    s.record_follow_request("r1", 1000, 1001, 5000)
+    s.record_follow_request(&pk("r1"), 1000, 1001, 5000)
         .await
         .unwrap();
 
     assert_eq!(pending_follow_request_count(&s, 5000).await, 0);
     assert!(s.get_follow_requests(5000).await.unwrap().is_empty());
-    assert!(!s.approve_follow_request("me", "r1", 5000).await.unwrap());
-    assert!(!s.deny_follow_request("r1", 5000).await.unwrap());
-    assert!(!s.is_approved_follower("r1").await.unwrap());
+    assert!(
+        !s.approve_follow_request(&pk("me"), &pk("r1"), 5000)
+            .await
+            .unwrap()
+    );
+    assert!(!s.deny_follow_request(&pk("r1"), 5000).await.unwrap());
+    assert!(!s.is_approved_follower(&pk("r1")).await.unwrap());
 
     // The next request from anyone deletes the expired row.
-    s.record_follow_request("r2", 6000, 6000, 9000)
+    s.record_follow_request(&pk("r2"), 6000, 6000, 9000)
         .await
         .unwrap();
     let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM follow_requests")
@@ -2300,13 +2629,13 @@ async fn follow_request_pending_rows_are_capped_by_removing_the_oldest() {
     let max = crate::constants::MAX_PENDING_FOLLOW_REQUESTS;
     for i in 0..max {
         let outcome = s
-            .record_follow_request(&format!("requester_{i}"), 1, 1000 + i, 90_000)
+            .record_follow_request(&pk(&format!("requester_{i}")), 1, 1000 + i, 90_000)
             .await
             .unwrap();
         assert_eq!(outcome, FollowRequestOutcome::NewPending);
     }
     let outcome = s
-        .record_follow_request("one_more", 1, 1000 + max, 90_000)
+        .record_follow_request(&pk("one_more"), 1, 1000 + max, 90_000)
         .await
         .unwrap();
     assert_eq!(outcome, FollowRequestOutcome::NewPending);
@@ -2316,28 +2645,28 @@ async fn follow_request_pending_rows_are_capped_by_removing_the_oldest() {
     );
     // The oldest request was removed; the others are answered from their rows.
     let outcome = s
-        .record_follow_request("requester_1", 1, 1000 + max, 90_000)
+        .record_follow_request(&pk("requester_1"), 1, 1000 + max, 90_000)
         .await
         .unwrap();
     assert_eq!(outcome, FollowRequestOutcome::StillPending);
     let requests = s.get_follow_requests(1000 + max).await.unwrap();
-    assert!(!requests.iter().any(|r| r.pubkey == "requester_0"));
+    assert!(!requests.iter().any(|r| r.pubkey == pk("requester_0")));
 }
 
 #[tokio::test]
 async fn pending_requests_of_followed_users_are_approved() {
     let s = test_storage().await;
     // Requests stored on this device; follows merged from another one.
-    for pubkey in ["ann", "bob", "cat"] {
-        s.record_follow_request(pubkey, 1, 1000, 90_000)
+    for name in ["ann", "bob", "cat"] {
+        s.record_follow_request(&pk(name), 1, 1000, 90_000)
             .await
             .unwrap();
     }
-    for pubkey in ["ann", "cat"] {
+    for name in ["ann", "cat"] {
         s.follow(
-            "me",
+            &pk("me"),
             &SocialGraphEntry {
-                pubkey: pubkey.to_string(),
+                pubkey: pk(name),
                 followed_at: 1,
                 first_seen: 0,
                 last_seen: 0,
@@ -2347,26 +2676,31 @@ async fn pending_requests_of_followed_users_are_approved() {
         .await
         .unwrap();
     }
-    s.unfollow("me", "cat").await.unwrap();
+    s.unfollow(&pk("me"), &pk("cat")).await.unwrap();
 
     let approved = s
-        .approve_pending_requests_of_followed("me", 2000)
+        .approve_pending_requests_of_followed(&pk("me"), 2000)
         .await
         .unwrap();
-    assert_eq!(approved, vec!["ann".to_string()]);
-    assert!(s.is_approved_follower("ann").await.unwrap());
-    assert!(s.is_follower("me", "ann").await.unwrap());
+    assert_eq!(approved, vec![pk("ann")]);
+    assert!(s.is_approved_follower(&pk("ann")).await.unwrap());
+    assert!(s.is_follower(&pk("me"), &pk("ann")).await.unwrap());
     assert!(
-        !s.is_approved_follower("bob").await.unwrap(),
+        !s.is_approved_follower(&pk("bob")).await.unwrap(),
         "not followed"
     );
-    assert!(!s.is_approved_follower("cat").await.unwrap(), "unfollowed");
+    assert!(
+        !s.is_approved_follower(&pk("cat")).await.unwrap(),
+        "unfollowed"
+    );
     // An expired request is not approved.
-    s.record_follow_request("dan", 1, 1000, 1500).await.unwrap();
+    s.record_follow_request(&pk("dan"), 1, 1000, 1500)
+        .await
+        .unwrap();
     s.follow(
-        "me",
+        &pk("me"),
         &SocialGraphEntry {
-            pubkey: "dan".to_string(),
+            pubkey: pk("dan"),
             followed_at: 1,
             first_seen: 0,
             last_seen: 0,
@@ -2376,7 +2710,7 @@ async fn pending_requests_of_followed_users_are_approved() {
     .await
     .unwrap();
     assert!(
-        s.approve_pending_requests_of_followed("me", 2000)
+        s.approve_pending_requests_of_followed(&pk("me"), 2000)
             .await
             .unwrap()
             .is_empty()
@@ -2387,38 +2721,38 @@ async fn pending_requests_of_followed_users_are_approved() {
 async fn follow_request_direct_approval_writes_request_and_follower() {
     let s = test_storage().await;
     assert_eq!(
-        s.approve_follower_directly("me", "r1", 1000, 1001, 9999)
+        s.approve_follower_directly(&pk("me"), &pk("r1"), 1000, 1001, 9999)
             .await
             .unwrap(),
         DirectApproval::New
     );
-    assert!(s.is_approved_follower("r1").await.unwrap());
-    assert!(s.is_follower("me", "r1").await.unwrap());
+    assert!(s.is_approved_follower(&pk("r1")).await.unwrap());
+    assert!(s.is_follower(&pk("me"), &pk("r1")).await.unwrap());
     // A second request of the same follower.
     assert_eq!(
-        s.approve_follower_directly("me", "r1", 2000, 2001, 9999)
+        s.approve_follower_directly(&pk("me"), &pk("r1"), 2000, 2001, 9999)
             .await
             .unwrap(),
         DirectApproval::Repeated
     );
 
     // A pending row is approved by the same call.
-    s.record_follow_request("r2", 1000, 1001, 9999)
+    s.record_follow_request(&pk("r2"), 1000, 1001, 9999)
         .await
         .unwrap();
     assert_eq!(
-        s.approve_follower_directly("me", "r2", 1000, 1002, 9999)
+        s.approve_follower_directly(&pk("me"), &pk("r2"), 1000, 1002, 9999)
             .await
             .unwrap(),
         DirectApproval::New
     );
-    assert!(s.is_approved_follower("r2").await.unwrap());
+    assert!(s.is_approved_follower(&pk("r2")).await.unwrap());
 }
 
 #[tokio::test]
 async fn follow_request_deny_nonexistent() {
     let s = test_storage().await;
-    assert!(!s.deny_follow_request("nobody", 1000).await.unwrap());
+    assert!(!s.deny_follow_request(&pk("nobody"), 1000).await.unwrap());
 }
 
 // ── Servers ──────────────────────────────────────────────────────────────────
@@ -2428,17 +2762,17 @@ async fn server_add_get_and_remove() {
     let s = test_storage().await;
     assert!(s.get_server("https://a.test").await.unwrap().is_none());
 
-    s.add_server("https://a.test", "A", "first", "node_a")
+    s.add_server("https://a.test", "A", "first", &pk("node_a"))
         .await
         .unwrap();
-    s.add_server("https://b.test", "B", "second", "")
+    s.add_server("https://b.test", "B", "second", &pk(""))
         .await
         .unwrap();
 
     let a = s.get_server("https://a.test").await.unwrap().unwrap();
     assert_eq!(a.name, "A");
     assert_eq!(a.description, "first");
-    assert_eq!(a.node_id, "node_a");
+    assert_eq!(a.node_id, pk("node_a"));
     assert_eq!(a.registered_at, None);
     assert_eq!(a.visibility, "public");
     assert_eq!(s.get_servers().await.unwrap().len(), 2);
@@ -2452,7 +2786,7 @@ async fn server_add_get_and_remove() {
 async fn servers_receive_the_profile_until_they_accept_it_and_after_the_refresh_interval() {
     let s = test_storage().await;
     for url in ["https://a.test", "https://b.test", "https://c.test"] {
-        s.add_server(url, "", "", "").await.unwrap();
+        s.add_server(url, "", "", &pk("")).await.unwrap();
     }
     s.mark_server_registered("https://a.test", "public")
         .await
@@ -2495,7 +2829,9 @@ async fn servers_receive_the_profile_until_they_accept_it_and_after_the_refresh_
 #[tokio::test]
 async fn server_registration_state() {
     let s = test_storage().await;
-    s.add_server("https://a.test", "A", "", "").await.unwrap();
+    s.add_server("https://a.test", "A", "", &pk(""))
+        .await
+        .unwrap();
     let server = || async { s.get_server("https://a.test").await.unwrap().unwrap() };
     assert!(server().await.registered_at.is_none());
 
@@ -2507,7 +2843,7 @@ async fn server_registration_state() {
     assert!(registered.registered_at.is_some());
 
     // Adding the same URL again replaces the description and keeps the registration.
-    s.add_server("https://a.test", "A2", "new", "node")
+    s.add_server("https://a.test", "A2", "new", &pk("node"))
         .await
         .unwrap();
     let a = s.get_server("https://a.test").await.unwrap().unwrap();
@@ -2522,7 +2858,9 @@ async fn server_registration_state() {
 #[tokio::test]
 async fn server_updates_fail_for_unknown_url() {
     let s = test_storage().await;
-    s.add_server("https://a.test", "A", "", "").await.unwrap();
+    s.add_server("https://a.test", "A", "", &pk(""))
+        .await
+        .unwrap();
 
     // A URL that differs from the stored one (here by a trailing slash) matches no row.
     assert!(
@@ -2532,7 +2870,7 @@ async fn server_updates_fail_for_unknown_url() {
     );
     assert!(s.mark_server_unregistered("https://b.test").await.is_err());
     assert!(
-        s.update_server_info("https://b.test", "B", "", "")
+        s.update_server_info("https://b.test", "B", "", &pk(""))
             .await
             .is_err()
     );
@@ -2581,7 +2919,7 @@ async fn preference_bool_and_share_defaults() {
 #[tokio::test]
 async fn storage_open_uses_the_path_literally() {
     // `?` and `#` are URL delimiters; the file must be created under this exact name.
-    let dir = std::env::temp_dir().join(format!("proscenium-test-{}", crate::util::generate_id()));
+    let dir = std::env::temp_dir().join(format!("proscenium-test-{}", Id::random()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("so?cial#1.db");
 
@@ -2686,11 +3024,11 @@ async fn wipe_all_data_leaves_no_message_text_in_the_database_files() {
     let marker = "wipe-marker-5f0c1d9e";
     {
         let s = Storage::open(&db).await.unwrap();
-        let conv_id = Storage::conversation_id("me", "bob");
+        let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
         for i in 0..50 {
-            let id = format!("m{i}");
+            let id = id(&format!("m{i}"));
             s.insert_outgoing_dm(
-                &make_stored_message(&id, &conv_id, "me", "bob", marker, 1000 + i),
+                &make_stored_message(&id, &conv_id, &pk("me"), &pk("bob"), marker, 1000 + i),
                 marker,
                 "{}",
                 0,
@@ -2714,23 +3052,35 @@ async fn wipe_all_data_leaves_no_message_text_in_the_database_files() {
 #[tokio::test]
 async fn wipe_all_data_empties_every_table_in_one_transaction() {
     let s = test_storage().await;
-    s.save_profile("me", &make_profile("Me")).await.unwrap();
-    s.insert_post(&make_post("p1", "me", 1000)).await.unwrap();
-    s.save_interaction(&make_interaction("i1", "me", "p1", "me", 1000))
+    s.save_profile(&pk("me"), &make_profile("Me"))
         .await
         .unwrap();
-    s.insert_notification("like", "a", Some("p1"), None, 1000)
+    s.insert_post(&make_post(&id("p1"), &pk("me"), 1000))
         .await
         .unwrap();
-    s.toggle_bookmark("p1").await.unwrap();
-    s.mute_user("someone").await.unwrap();
-    s.add_server("https://a.test", "A", "", "").await.unwrap();
+    s.save_interaction(&make_interaction(
+        &id("i1"),
+        &pk("me"),
+        &id("p1"),
+        &pk("me"),
+        1000,
+    ))
+    .await
+    .unwrap();
+    s.insert_notification("like", &pk("a"), Some(&id("p1")), None, 1000)
+        .await
+        .unwrap();
+    s.toggle_bookmark(&id("p1")).await.unwrap();
+    s.mute_user(&pk("someone")).await.unwrap();
+    s.add_server("https://a.test", "A", "", &pk(""))
+        .await
+        .unwrap();
     s.set_preference("k", "v").await.unwrap();
-    follow(&s, "me", "friend").await;
+    follow(&s, &pk("me"), &pk("friend")).await;
     // `dm_messages` has a foreign key to `dm_conversations`; this also fills `dm_outbox`.
-    let conv_id = Storage::conversation_id("me", "bob");
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
     s.insert_outgoing_dm(
-        &make_stored_message("m1", &conv_id, "me", "bob", "hello", 1000),
+        &make_stored_message(&id("m1"), &conv_id, &pk("me"), &pk("bob"), "hello", 1000),
         "hello",
         "{}",
         0,
@@ -2764,20 +3114,22 @@ async fn wipe_all_data_empties_every_table_in_one_transaction() {
 #[tokio::test]
 async fn wipe_data_keep_devices_keeps_devices_own_profile_and_sharing_settings() {
     let s = test_storage().await;
-    s.upsert_linked_device("self", "Linux", true, 1)
+    s.upsert_linked_device(&pk("self"), "Linux", true, 1)
         .await
         .unwrap();
-    s.upsert_linked_device("phone", "Android", false, 2)
+    s.upsert_linked_device(&pk("phone"), "Android", false, 2)
         .await
         .unwrap();
-    s.upsert_linked_device("old", "Linux", false, 3)
+    s.upsert_linked_device(&pk("old"), "Linux", false, 3)
         .await
         .unwrap();
-    assert!(s.remove_linked_device("old", 4).await.unwrap());
-    s.record_pending_link("tablet", 5).await.unwrap();
+    assert!(s.remove_linked_device(&pk("old"), 4).await.unwrap());
+    s.record_pending_link(&pk("tablet"), 5).await.unwrap();
     s.record_own_announcement_version(1_000).await.unwrap();
-    s.save_profile("me", &make_profile("Me")).await.unwrap();
-    s.save_profile("friend", &make_profile("Friend"))
+    s.save_profile(&pk("me"), &make_profile("Me"))
+        .await
+        .unwrap();
+    s.save_profile(&pk("friend"), &make_profile("Friend"))
         .await
         .unwrap();
     s.set_bool_preference(crate::preferences::SHARE_FOLLOWS, false)
@@ -2789,12 +3141,14 @@ async fn wipe_data_keep_devices_keeps_devices_own_profile_and_sharing_settings()
     s.set_preference(crate::preferences::ACCENT_COLOR, "red")
         .await
         .unwrap();
-    s.insert_post(&make_post("p1", "me", 1000)).await.unwrap();
-    follow(&s, "me", "friend").await;
+    s.insert_post(&make_post(&id("p1"), &pk("me"), 1000))
+        .await
+        .unwrap();
+    follow(&s, &pk("me"), &pk("friend")).await;
 
-    s.wipe_data_keep_devices("me").await.unwrap();
+    s.wipe_data_keep_devices(&pk("me")).await.unwrap();
 
-    let node_ids: Vec<String> = s
+    let node_ids: Vec<Pubkey> = s
         .get_linked_devices()
         .await
         .unwrap()
@@ -2802,15 +3156,19 @@ async fn wipe_data_keep_devices_keeps_devices_own_profile_and_sharing_settings()
         .map(|d| d.node_id)
         .collect();
     assert_eq!(node_ids.len(), 2);
-    assert!(node_ids.contains(&"phone".to_string()));
-    assert!(s.is_removed_device("old").await.unwrap());
-    assert!(s.take_pending_link("tablet", 6).await.unwrap());
+    assert!(node_ids.contains(&pk("phone")));
+    assert!(s.is_removed_device(&pk("old")).await.unwrap());
+    assert!(s.take_pending_link(&pk("tablet"), 6).await.unwrap());
     assert_eq!(s.get_own_announcement_version().await.unwrap(), 1_000);
     assert_eq!(
-        s.get_profile("me").await.unwrap().unwrap().display_name,
+        s.get_profile(&pk("me"))
+            .await
+            .unwrap()
+            .unwrap()
+            .display_name,
         "Me"
     );
-    assert!(s.get_profile("friend").await.unwrap().is_none());
+    assert!(s.get_profile(&pk("friend")).await.unwrap().is_none());
     assert!(!crate::preferences::get_share_follows(&s).await);
     assert!(!crate::preferences::get_share_followers(&s).await);
     assert!(
@@ -2819,39 +3177,34 @@ async fn wipe_data_keep_devices_keeps_devices_own_profile_and_sharing_settings()
             .unwrap()
             .is_none()
     );
-    assert_eq!(s.count_posts_by_author("me").await.unwrap(), 0);
-    assert!(s.get_follows("me").await.unwrap().is_empty());
+    assert_eq!(s.count_posts_by_author(&pk("me")).await.unwrap(), 0);
+    assert!(s.get_follows(&pk("me")).await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn count_followers_matches_get_followers() {
     let s = test_storage().await;
-    assert_eq!(s.count_followers("me").await.unwrap(), 0);
-    s.upsert_follower("me", "f1", 1000).await.unwrap();
-    s.upsert_follower("me", "f2", 2000).await.unwrap();
-    s.upsert_follower("other", "f3", 3000).await.unwrap();
+    assert_eq!(s.count_followers(&pk("me")).await.unwrap(), 0);
+    s.upsert_follower(&pk("me"), &pk("f1"), 1000).await.unwrap();
+    s.upsert_follower(&pk("me"), &pk("f2"), 2000).await.unwrap();
+    s.upsert_follower(&pk("other"), &pk("f3"), 3000)
+        .await
+        .unwrap();
     // A follow by the local user is not a follower row.
-    follow(&s, "me", "f4").await;
+    follow(&s, &pk("me"), &pk("f4")).await;
 
     assert_eq!(
-        s.count_followers("me").await.unwrap() as usize,
-        s.get_followers("me").await.unwrap().len()
+        s.count_followers(&pk("me")).await.unwrap() as usize,
+        s.get_followers(&pk("me")).await.unwrap().len()
     );
-    assert_eq!(s.count_followers("me").await.unwrap(), 2);
+    assert_eq!(s.count_followers(&pk("me")).await.unwrap(), 2);
 }
 
 // -- Linked devices, device sync, link bundle --
 
-/// Canonical public key string derived from a one-byte seed.
-fn pubkey(seed: u8) -> String {
-    iroh::SecretKey::from_bytes(&[seed; 32])
-        .public()
-        .to_string()
-}
-
-fn follow_entry(pubkey: &str, state: &str, last_changed_at: u64) -> FollowEntry {
+fn follow_entry(pubkey: &Pubkey, state: &str, last_changed_at: u64) -> FollowEntry {
     FollowEntry {
-        pubkey: pubkey.to_string(),
+        pubkey: pubkey.clone(),
         followed_at: 1,
         state: state.to_string(),
         last_changed_at,
@@ -2859,13 +3212,13 @@ fn follow_entry(pubkey: &str, state: &str, last_changed_at: u64) -> FollowEntry 
 }
 
 fn moderation_entry(
-    pubkey: &str,
+    pubkey: &Pubkey,
     kind: &str,
     state: &str,
     last_changed_at: u64,
 ) -> ModerationEntry {
     ModerationEntry {
-        pubkey: pubkey.to_string(),
+        pubkey: pubkey.clone(),
         kind: kind.to_string(),
         created_at: 1,
         state: state.to_string(),
@@ -2873,18 +3226,18 @@ fn moderation_entry(
     }
 }
 
-fn bookmark_entry(post_id: &str, state: &str, last_changed_at: u64) -> BookmarkEntry {
+fn bookmark_entry(post_id: &Id, state: &str, last_changed_at: u64) -> BookmarkEntry {
     BookmarkEntry {
-        post_id: post_id.to_string(),
+        post_id: post_id.clone(),
         created_at: 1,
         state: state.to_string(),
         last_changed_at,
     }
 }
 
-fn device_entry(node_id: &str, name: &str) -> DeviceEntry {
+fn device_entry(node_id: &Pubkey, name: &str) -> DeviceEntry {
     DeviceEntry {
-        node_id: node_id.to_string(),
+        node_id: node_id.clone(),
         device_name: name.to_string(),
         added_at: 1,
     }
@@ -2895,11 +3248,11 @@ fn device_entry(node_id: &str, name: &str) -> DeviceEntry {
 fn signed_announcement(master_seed: u8, node_seed: u8, version: u64) -> LinkedDevicesAnnouncement {
     let master = iroh::SecretKey::from_bytes(&[master_seed; 32]);
     let mut announcement = LinkedDevicesAnnouncement {
-        master_pubkey: master.public().to_string(),
-        devices: vec![device_entry(&pubkey(node_seed), "device")],
+        master_pubkey: Pubkey::from(master.public()),
+        devices: vec![device_entry(&seeded_pk(node_seed), "device")],
         removed: vec![],
         version,
-        signature: String::new(),
+        signature: Signature::default(),
     };
     sign_linked_devices_announcement(&mut announcement, &master);
     announcement
@@ -2908,7 +3261,7 @@ fn signed_announcement(master_seed: u8, node_seed: u8, version: u64) -> LinkedDe
 #[tokio::test]
 async fn linked_devices_insert_missing_keeps_existing_rows() {
     let s = test_storage().await;
-    let (own, other, third) = (pubkey(1), pubkey(2), pubkey(3));
+    let (own, other, third) = (seeded_pk(1), seeded_pk(2), seeded_pk(3));
     s.upsert_linked_device(&own, "Linux", true, 10)
         .await
         .unwrap();
@@ -2951,7 +3304,7 @@ async fn linked_devices_insert_missing_keeps_existing_rows() {
     let mut expected = vec![other.clone(), third];
     expected.sort();
     assert_eq!(others, expected);
-    for (node_id, is_other) in [(&own, false), (&other, true), (&pubkey(4), false)] {
+    for (node_id, is_other) in [(&own, false), (&other, true), (&seeded_pk(4), false)] {
         assert_eq!(s.is_other_device(node_id).await.unwrap(), is_other);
     }
 }
@@ -2959,7 +3312,7 @@ async fn linked_devices_insert_missing_keeps_existing_rows() {
 #[tokio::test]
 async fn removed_device_is_not_stored_again() {
     let s = test_storage().await;
-    let (own, other) = (pubkey(1), pubkey(2));
+    let (own, other) = (seeded_pk(1), seeded_pk(2));
     s.upsert_linked_device(&own, "Linux", true, 1)
         .await
         .unwrap();
@@ -2969,7 +3322,7 @@ async fn removed_device_is_not_stored_again() {
 
     // Only another stored device can be removed.
     assert!(!s.remove_linked_device(&own, 5).await.unwrap());
-    assert!(!s.remove_linked_device(&pubkey(3), 5).await.unwrap());
+    assert!(!s.remove_linked_device(&seeded_pk(3), 5).await.unwrap());
     assert!(s.get_removed_device_ids().await.unwrap().is_empty());
 
     assert!(s.remove_linked_device(&other, 5).await.unwrap());
@@ -2992,7 +3345,7 @@ async fn removed_device_is_not_stored_again() {
 #[tokio::test]
 async fn merged_removals_delete_rows_and_detect_the_local_device() {
     let s = test_storage().await;
-    let (own, other, third) = (pubkey(1), pubkey(2), pubkey(3));
+    let (own, other, third) = (seeded_pk(1), seeded_pk(2), seeded_pk(3));
     s.upsert_linked_device(&own, "Linux", true, 1)
         .await
         .unwrap();
@@ -3010,7 +3363,7 @@ async fn merged_removals_delete_rows_and_detect_the_local_device() {
     assert!(!s.is_other_device(&other).await.unwrap());
 
     // A list that removes the local device stores nothing.
-    let fourth = pubkey(4);
+    let fourth = seeded_pk(4);
     let merged = s
         .merge_removed_devices(&[fourth.clone(), own.clone()], &own)
         .await
@@ -3023,14 +3376,14 @@ async fn merged_removals_delete_rows_and_detect_the_local_device() {
 #[tokio::test]
 async fn removed_devices_keep_the_newest_records() {
     let s = test_storage().await;
-    let own = pubkey(1);
+    let own = seeded_pk(1);
     s.upsert_linked_device(&own, "Linux", true, 1)
         .await
         .unwrap();
     // More removals than the device list carries: all stay recorded.
     let count = MAX_REMOVED_DEVICES as u8 + 3;
     for i in 0..count {
-        let node_id = pubkey(10 + i);
+        let node_id = seeded_pk(10 + i);
         s.insert_missing_linked_devices(&[device_entry(&node_id, "d")], 0)
             .await
             .unwrap();
@@ -3041,15 +3394,15 @@ async fn removed_devices_keep_the_newest_records() {
         );
     }
     let ids = s.get_removed_device_ids().await.unwrap();
-    let expected: Vec<String> = (0..count)
+    let expected: Vec<Pubkey> = (0..count)
         .rev()
         .take(MAX_REMOVED_DEVICES)
-        .map(|i| pubkey(10 + i))
+        .map(|i| seeded_pk(10 + i))
         .collect();
     assert_eq!(ids, expected);
-    assert!(s.is_removed_device(&pubkey(10)).await.unwrap());
+    assert!(s.is_removed_device(&seeded_pk(10)).await.unwrap());
     let inserted = s
-        .insert_missing_linked_devices(&[device_entry(&pubkey(10), "d")], 0)
+        .insert_missing_linked_devices(&[device_entry(&seeded_pk(10), "d")], 0)
         .await
         .unwrap();
     assert_eq!(inserted, 0);
@@ -3061,17 +3414,17 @@ async fn has_identity_data_detects_own_device_row_or_profile() {
     assert!(!s.has_identity_data().await.unwrap());
 
     // A row of another device alone does not count.
-    s.upsert_linked_device(&pubkey(2), "Android", false, 1)
+    s.upsert_linked_device(&seeded_pk(2), "Android", false, 1)
         .await
         .unwrap();
     assert!(!s.has_identity_data().await.unwrap());
-    s.upsert_linked_device(&pubkey(1), "Linux", true, 1)
+    s.upsert_linked_device(&seeded_pk(1), "Linux", true, 1)
         .await
         .unwrap();
     assert!(s.has_identity_data().await.unwrap());
 
     let s = test_storage().await;
-    s.save_profile(&pubkey(1), &make_profile("me"))
+    s.save_profile(&seeded_pk(1), &make_profile("me"))
         .await
         .unwrap();
     assert!(s.has_identity_data().await.unwrap());
@@ -3080,12 +3433,12 @@ async fn has_identity_data_detects_own_device_row_or_profile() {
 #[tokio::test]
 async fn bookmark_removal_is_kept_as_a_row() {
     let s = test_storage().await;
-    let post_id = "ab".repeat(16);
+    let post_id = Id::from([0xab; 16]);
     assert!(s.toggle_bookmark(&post_id).await.unwrap());
     assert!(!s.toggle_bookmark(&post_id).await.unwrap());
     assert!(!s.is_bookmarked(&post_id).await.unwrap());
 
-    let lww = s.load_lww_state(&pubkey(1)).await.unwrap();
+    let lww = s.load_lww_state(&seeded_pk(1)).await.unwrap();
     assert_eq!(lww.bookmarks.len(), 1);
     assert_eq!(lww.bookmarks[0].state, "removed");
     assert!(lww.bookmarks[0].last_changed_at > 0);
@@ -3093,7 +3446,7 @@ async fn bookmark_removal_is_kept_as_a_row() {
     // Toggling again reuses the row.
     assert!(s.toggle_bookmark(&post_id).await.unwrap());
     assert!(s.is_bookmarked(&post_id).await.unwrap());
-    let lww = s.load_lww_state(&pubkey(1)).await.unwrap();
+    let lww = s.load_lww_state(&seeded_pk(1)).await.unwrap();
     assert_eq!(lww.bookmarks.len(), 1);
     assert_eq!(lww.bookmarks[0].state, "active");
 }
@@ -3102,8 +3455,8 @@ async fn bookmark_removal_is_kept_as_a_row() {
 async fn device_sync_does_not_undo_a_bookmark_removal() {
     let a = test_storage().await;
     let b = test_storage().await;
-    let me = pubkey(1);
-    let post_id = "cd".repeat(16);
+    let me = seeded_pk(1);
+    let post_id = Id::from([0xcd; 16]);
 
     // Both devices hold the bookmark; device A then removes it.
     assert_eq!(
@@ -3134,9 +3487,9 @@ async fn device_sync_does_not_undo_a_bookmark_removal() {
     );
 }
 
-fn request_entry(pubkey: &str, status: &str, decided_at: u64) -> FollowRequestEntry {
+fn request_entry(pubkey: &Pubkey, status: &str, decided_at: u64) -> FollowRequestEntry {
     FollowRequestEntry {
-        pubkey: pubkey.to_string(),
+        pubkey: pubkey.clone(),
         timestamp: 1,
         status: status.to_string(),
         created_at: 1,
@@ -3145,7 +3498,7 @@ fn request_entry(pubkey: &str, status: &str, decided_at: u64) -> FollowRequestEn
     }
 }
 
-async fn request_status(s: &Storage, requester: &str) -> Option<String> {
+async fn request_status(s: &Storage, requester: &Pubkey) -> Option<String> {
     s.get_follow_requests(now_millis())
         .await
         .unwrap()
@@ -3157,7 +3510,7 @@ async fn request_status(s: &Storage, requester: &str) -> Option<String> {
 #[tokio::test]
 async fn merged_pending_requests_keep_the_pending_limit() {
     let s = test_storage().await;
-    let me = pubkey(1);
+    let me = seeded_pk(1);
     let limit = crate::constants::MAX_PENDING_FOLLOW_REQUESTS as usize;
     // More pending rows than the limit, as a sibling device holding evicted rows sends.
     let entries: Vec<FollowRequestEntry> = (0..limit + 20)
@@ -3167,7 +3520,7 @@ async fn merged_pending_requests_keep_the_pending_limit() {
                 seed[..8].copy_from_slice(&(i as u64).to_le_bytes());
                 seed
             });
-            let mut entry = request_entry(&key.public().to_string(), "pending", 0);
+            let mut entry = request_entry(&Pubkey::from(key.public()), "pending", 0);
             entry.created_at = 1_000 + i as u64;
             entry
         })
@@ -3183,7 +3536,7 @@ async fn merged_pending_requests_keep_the_pending_limit() {
 #[tokio::test]
 async fn merged_follow_request_keeps_the_later_decision() {
     let s = test_storage().await;
-    let (me, requester) = (pubkey(1), pubkey(2));
+    let (me, requester) = (seeded_pk(1), seeded_pk(2));
 
     // A pending request is copied; an approval replaces it and records the follower.
     let merged = s
@@ -3192,8 +3545,8 @@ async fn merged_follow_request_keeps_the_later_decision() {
         .unwrap();
     assert_eq!(merged, 1);
     assert_eq!(
-        request_status(&s, &requester).await.as_deref(),
-        Some("pending")
+        request_status(&s, &requester).await,
+        Some("pending".to_string())
     );
     s.merge_follow_requests(&me, &[request_entry(&requester, "approved", 100)])
         .await
@@ -3209,26 +3562,25 @@ async fn merged_follow_request_keeps_the_later_decision() {
         assert_eq!(s.merge_follow_requests(&me, &[entry]).await.unwrap(), 0);
     }
     assert_eq!(
-        request_status(&s, &requester).await.as_deref(),
-        Some("approved")
+        request_status(&s, &requester).await,
+        Some("approved".to_string())
     );
     s.merge_follow_requests(&me, &[request_entry(&requester, "denied", 200)])
         .await
         .unwrap();
     assert_eq!(
-        request_status(&s, &requester).await.as_deref(),
-        Some("denied")
+        request_status(&s, &requester).await,
+        Some("denied".to_string())
     );
     // The merged denial removed the follower record.
     assert!(!s.is_follower(&me, &requester).await.unwrap());
 
-    // Invalid, own and expired entries are skipped.
-    let mut expired = request_entry(&pubkey(3), "pending", 0);
+    // Own, unknown and expired entries are skipped.
+    let mut expired = request_entry(&seeded_pk(3), "pending", 0);
     expired.expires_at = 1;
     let skipped = [
-        request_entry("not-a-pubkey", "approved", 1),
         request_entry(&me, "approved", 1),
-        request_entry(&pubkey(4), "unknown", 1),
+        request_entry(&seeded_pk(4), "unknown", 1),
         expired,
     ];
     assert_eq!(s.merge_follow_requests(&me, &skipped).await.unwrap(), 0);
@@ -3237,7 +3589,7 @@ async fn merged_follow_request_keeps_the_later_decision() {
 #[tokio::test]
 async fn merge_follows_lww_newer_row_wins() {
     let s = test_storage().await;
-    let (me, followee) = (pubkey(1), pubkey(2));
+    let (me, followee) = (seeded_pk(1), seeded_pk(2));
 
     assert_eq!(
         s.merge_follows_lww(&me, &[follow_entry(&followee, "active", 100)])
@@ -3277,15 +3629,14 @@ async fn merge_follows_lww_newer_row_wins() {
 #[tokio::test]
 async fn merge_follows_lww_skips_invalid_entries_and_limits_timestamps() {
     let s = test_storage().await;
-    let (me, followee) = (pubkey(1), pubkey(2));
+    let (me, followee) = (seeded_pk(1), seeded_pk(2));
 
     let merged = s
         .merge_follows_lww(
             &me,
             &[
-                follow_entry("not-a-pubkey", "active", 100),
                 follow_entry(&me, "active", 100),
-                follow_entry(&pubkey(3), "pending", 100),
+                follow_entry(&seeded_pk(3), "pending", 100),
             ],
         )
         .await
@@ -3310,14 +3661,13 @@ async fn merge_follows_lww_skips_invalid_entries_and_limits_timestamps() {
 #[tokio::test]
 async fn merge_moderation_lww_newer_row_wins() {
     let s = test_storage().await;
-    let target = pubkey(2);
+    let target = seeded_pk(2);
 
     let merged = s
         .merge_moderation_lww(&[
             moderation_entry(&target, "mute", "active", 100),
             moderation_entry(&target, "block", "active", 100),
             moderation_entry(&target, "ban", "active", 100),
-            moderation_entry("not-a-pubkey", "mute", "active", 100),
         ])
         .await
         .unwrap();
@@ -3338,31 +3688,9 @@ async fn merge_moderation_lww_newer_row_wins() {
 }
 
 #[tokio::test]
-async fn lww_state_leaves_out_rows_that_a_merge_would_skip() {
-    let s = test_storage().await;
-    let me = pubkey(1);
-    // Rows written by local commands with keys that are not canonical.
-    s.mute_user("bad_user").await.unwrap();
-    s.toggle_bookmark("p1").await.unwrap();
-    let entry = SocialGraphEntry {
-        pubkey: "alice".to_string(),
-        followed_at: 1,
-        first_seen: 0,
-        last_seen: 0,
-        is_online: false,
-    };
-    s.follow(&me, &entry).await.unwrap();
-
-    let lww = s.load_lww_state(&me).await.unwrap();
-    assert!(lww.follows.is_empty());
-    assert!(lww.moderation.is_empty());
-    assert!(lww.bookmarks.is_empty());
-}
-
-#[tokio::test]
 async fn stale_device_lists_of_unrelated_users_are_pruned() {
     let s = test_storage().await;
-    let me = pubkey(1);
+    let me = seeded_pk(1);
     let followed = signed_announcement(20, 21, 5);
     let messaged = signed_announcement(30, 31, 5);
     let stranger = signed_announcement(40, 41, 5);
@@ -3376,7 +3704,14 @@ async fn stale_device_lists_of_unrelated_users_are_pruned() {
         .unwrap();
     let conv_id = Storage::conversation_id(&me, &messaged.master_pubkey);
     s.insert_outgoing_dm(
-        &make_stored_message("m1", &conv_id, &me, &messaged.master_pubkey, "hi", 1000),
+        &make_stored_message(
+            &id("m1"),
+            &conv_id,
+            &me,
+            &messaged.master_pubkey,
+            "hi",
+            1000,
+        ),
         "hi",
         "{}",
         0,
@@ -3394,7 +3729,7 @@ async fn stale_device_lists_of_unrelated_users_are_pruned() {
             .is_empty()
     );
     assert!(
-        s.get_master_pubkey_for_transport(&pubkey(41))
+        s.get_master_pubkey_for_transport(&seeded_pk(41))
             .await
             .is_none()
     );
@@ -3412,7 +3747,7 @@ async fn stale_device_lists_of_unrelated_users_are_pruned() {
 #[tokio::test]
 async fn followed_peer_announcements_are_exported_for_active_follows() {
     let s = test_storage().await;
-    let me = pubkey(1);
+    let me = seeded_pk(1);
     let followed = signed_announcement(20, 21, 5);
     let unfollowed = signed_announcement(30, 31, 5);
     let stranger = signed_announcement(40, 41, 5);
@@ -3438,14 +3773,14 @@ async fn followed_peer_announcements_are_exported_for_active_follows() {
 #[tokio::test]
 async fn link_bundle_import_stores_rows_under_the_bundle_identity() {
     let s = test_storage().await;
-    let me = pubkey(1);
-    let (existing_node, own_node) = (pubkey(10), pubkey(11));
+    let me = seeded_pk(1);
+    let (existing_node, own_node) = (seeded_pk(10), seeded_pk(11));
     let followed = signed_announcement(20, 21, 5);
     let not_followed = signed_announcement(30, 31, 5);
     let mut forged = signed_announcement(40, 41, 5);
-    forged.devices[0].node_id = pubkey(42);
-    let bookmarked = "ab".repeat(16);
-    let unbookmarked = "cd".repeat(16);
+    forged.devices[0].node_id = seeded_pk(42);
+    let bookmarked = Id::from([0xab; 16]);
+    let unbookmarked = Id::from([0xcd; 16]);
 
     // A Private profile last changed on a device whose clock is far ahead.
     let mut profile = make_profile("me");
@@ -3458,12 +3793,12 @@ async fn link_bundle_import_stores_rows_under_the_bundle_identity() {
         follows: vec![
             follow_entry(&followed.master_pubkey, "active", 100),
             follow_entry(&forged.master_pubkey, "active", 100),
-            follow_entry(&pubkey(50), "removed", 100),
+            follow_entry(&seeded_pk(50), "removed", 100),
         ],
         moderation: vec![
-            moderation_entry(&pubkey(60), "block", "active", 100),
-            moderation_entry(&pubkey(61), "mute", "active", 100),
-            moderation_entry(&pubkey(62), "mute", "removed", 100),
+            moderation_entry(&seeded_pk(60), "block", "active", 100),
+            moderation_entry(&seeded_pk(61), "mute", "active", 100),
+            moderation_entry(&seeded_pk(62), "mute", "removed", 100),
         ],
         bookmarks: vec![
             bookmark_entry(&bookmarked, "active", 100),
@@ -3497,7 +3832,7 @@ async fn link_bundle_import_stores_rows_under_the_bundle_identity() {
     );
     assert!(s.has_identity_data().await.unwrap());
 
-    let follows: Vec<String> = s
+    let follows: Vec<Pubkey> = s
         .get_follows(&me)
         .await
         .unwrap()
@@ -3506,11 +3841,11 @@ async fn link_bundle_import_stores_rows_under_the_bundle_identity() {
         .collect();
     assert_eq!(follows.len(), 2);
     assert!(follows.contains(&followed.master_pubkey));
-    assert!(!follows.contains(&pubkey(50)));
+    assert!(!follows.contains(&seeded_pk(50)));
 
-    assert!(s.is_blocked(&pubkey(60)).await.unwrap());
-    assert!(s.is_muted(&pubkey(61)).await.unwrap());
-    assert!(!s.is_muted(&pubkey(62)).await.unwrap());
+    assert!(s.is_blocked(&seeded_pk(60)).await.unwrap());
+    assert!(s.is_muted(&seeded_pk(61)).await.unwrap());
+    assert!(!s.is_muted(&seeded_pk(62)).await.unwrap());
 
     assert!(s.is_bookmarked(&bookmarked).await.unwrap());
     assert!(!s.is_bookmarked(&unbookmarked).await.unwrap());
@@ -3520,7 +3855,7 @@ async fn link_bundle_import_stores_rows_under_the_bundle_identity() {
         s.get_peer_transport_node_ids(&followed.master_pubkey)
             .await
             .unwrap(),
-        vec![pubkey(21)]
+        vec![seeded_pk(21)]
     );
     // Not followed: not stored. Followed but the signature does not verify: not stored.
     for master in [&not_followed.master_pubkey, &forged.master_pubkey] {
@@ -3542,15 +3877,19 @@ async fn link_bundle_import_stores_rows_under_the_bundle_identity() {
 async fn viewed_author_content_is_bounded() {
     use super::viewed_authors::{MAX_VIEWED_AUTHOR_ITEMS, MAX_VIEWED_AUTHORS};
     let s = test_storage().await;
-    let me = pubkey(1);
+    let me = seeded_pk(1);
 
     // Posts of one viewed author beyond the per-author limit: the oldest are deleted.
-    let author = pubkey(2);
+    let author = seeded_pk(2);
     let total = MAX_VIEWED_AUTHOR_ITEMS as u64 + 5;
     for i in 0..total {
-        s.insert_post(&make_post(&format!("{i:032x}"), &author, 1_000 + i))
-            .await
-            .unwrap();
+        s.insert_post(&make_post(
+            &Id::from(u128::from(i).to_be_bytes()),
+            &author,
+            1_000 + i,
+        ))
+        .await
+        .unwrap();
     }
     assert_eq!(s.trim_author_content(&author).await.unwrap(), 5);
     assert_eq!(
@@ -3562,14 +3901,14 @@ async fn viewed_author_content_is_bounded() {
     let mut dropped = Vec::new();
     for i in 0..=MAX_VIEWED_AUTHORS as u64 {
         dropped.extend(
-            s.record_viewed_author(&format!("author{i:03}"), 100 + i)
+            s.record_viewed_author(&pk(&format!("author{i:03}")), 100 + i)
                 .await
                 .unwrap(),
         );
     }
-    assert_eq!(dropped, vec!["author000".to_string()]);
+    assert_eq!(dropped, vec![pk("author000")]);
     let old = s.take_viewed_authors_before(102).await.unwrap();
-    assert_eq!(old, vec!["author001".to_string()]);
+    assert_eq!(old, vec![pk("author001")]);
 
     // Content of a followed author is kept.
     s.follow(
@@ -3618,7 +3957,7 @@ async fn evicted_requester_leaves_no_cached_identity() {
     let followed = signed_announcement(210, 211, 5);
     s.cache_peer_announcement(&followed, None).await.unwrap();
     s.merge_follows_lww(
-        &pubkey(1),
+        &seeded_pk(1),
         &[follow_entry(&followed.master_pubkey, "active", 100)],
     )
     .await
@@ -3633,7 +3972,7 @@ async fn evicted_requester_leaves_no_cached_identity() {
             seed[..8].copy_from_slice(&i.to_le_bytes());
             seed
         });
-        s.record_follow_request(&key.public().to_string(), 1, 10 + i, u64::MAX)
+        s.record_follow_request(&Pubkey::from(key.public()), 1, 10 + i, u64::MAX)
             .await
             .unwrap();
     }
@@ -3661,29 +4000,31 @@ async fn evicted_requester_leaves_no_cached_identity() {
 async fn messages_from_strangers_are_bounded() {
     use super::messaging::{MAX_STRANGER_CONVERSATIONS, MAX_STRANGER_MESSAGES};
     let s = test_storage().await;
-    let id = |n: u64| format!("{n:032x}");
+    let id = |n: u64| Id::from(u128::from(n).to_be_bytes());
 
     // A stranger's messages beyond the limit are refused.
     for n in 0..MAX_STRANGER_MESSAGES as u64 {
-        assert!(receive_message(&s, &id(n), "bob", "hi", 1_000 + n).await);
+        assert!(receive_message(&s, &id(n), &pk("bob"), "hi", 1_000 + n).await);
     }
-    let conv_id = Storage::conversation_id("me", "bob");
-    let extra = make_stored_message(&id(999), &conv_id, "bob", "me", "hi", 2_000);
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
+    let extra = make_stored_message(&id(999), &conv_id, &pk("bob"), &pk("me"), "hi", 2_000);
     assert_eq!(
-        s.receive_dm_message("bob", &extra, "hi").await.unwrap(),
+        s.receive_dm_message(&pk("bob"), &extra, "hi")
+            .await
+            .unwrap(),
         ReceivedDm::Refused
     );
-    assert!(s.is_stranger("me", "bob").await.unwrap());
+    assert!(s.is_stranger(&pk("me"), &pk("bob")).await.unwrap());
     // After a reply of the local user, the peer is no stranger.
-    send_message(&s, &id(1_000), "bob", "hello", 3_000, 0).await;
-    assert!(!s.is_stranger("me", "bob").await.unwrap());
-    assert!(receive_message(&s, &id(1_001), "bob", "hi", 4_000).await);
+    send_message(&s, &id(1_000), &pk("bob"), "hello", 3_000, 0).await;
+    assert!(!s.is_stranger(&pk("me"), &pk("bob")).await.unwrap());
+    assert!(receive_message(&s, &id(1_001), &pk("bob"), "hi", 4_000).await);
 
     // A followed peer is no stranger either.
     s.follow(
-        "me",
+        &pk("me"),
         &SocialGraphEntry {
-            pubkey: "dave".to_string(),
+            pubkey: pk("dave"),
             followed_at: 1,
             first_seen: 0,
             last_seen: 0,
@@ -3692,72 +4033,76 @@ async fn messages_from_strangers_are_bounded() {
     )
     .await
     .unwrap();
-    assert!(!s.is_stranger("me", "dave").await.unwrap());
-    assert!(receive_message(&s, &id(2_000), "dave", "hi", 1).await);
+    assert!(!s.is_stranger(&pk("me"), &pk("dave")).await.unwrap());
+    assert!(receive_message(&s, &id(2_000), &pk("dave"), "hi", 1).await);
 
     // An approved follower is no stranger; a pending request is no approval.
-    s.record_follow_request("erin", 1, 1, 1_000_000)
+    s.record_follow_request(&pk("erin"), 1, 1, 1_000_000)
         .await
         .unwrap();
-    assert!(s.is_stranger("me", "erin").await.unwrap());
-    assert!(s.approve_follow_request("me", "erin", 2).await.unwrap());
-    assert!(!s.is_stranger("me", "erin").await.unwrap());
-    assert!(receive_message(&s, &id(3_000), "erin", "hi", 2).await);
+    assert!(s.is_stranger(&pk("me"), &pk("erin")).await.unwrap());
+    assert!(
+        s.approve_follow_request(&pk("me"), &pk("erin"), 2)
+            .await
+            .unwrap()
+    );
+    assert!(!s.is_stranger(&pk("me"), &pk("erin")).await.unwrap());
+    assert!(receive_message(&s, &id(3_000), &pk("erin"), "hi", 2).await);
 
     // Stranger conversations beyond the limit evict the one with the oldest message. The
     // conversation of the approved follower is older than all of them and stays.
     for n in 0..=MAX_STRANGER_CONVERSATIONS as u64 {
-        let peer = format!("stranger{n:03}");
+        let peer = pk(&format!("stranger{n:03}"));
         assert!(receive_message(&s, &id(10_000 + n), &peer, "hi", 10_000 + n).await);
     }
-    let peers: Vec<String> = s
+    let peers: Vec<Pubkey> = s
         .get_conversations()
         .await
         .unwrap()
         .into_iter()
         .map(|c| c.peer_pubkey)
         .collect();
-    assert!(!peers.contains(&"stranger000".to_string()));
-    assert!(peers.contains(&"stranger001".to_string()));
-    assert!(peers.contains(&"bob".to_string()));
-    assert!(peers.contains(&"dave".to_string()));
-    assert!(peers.contains(&"erin".to_string()));
+    assert!(!peers.contains(&pk("stranger000")));
+    assert!(peers.contains(&pk("stranger001")));
+    assert!(peers.contains(&pk("bob")));
+    assert!(peers.contains(&pk("dave")));
+    assert!(peers.contains(&pk("erin")));
     assert_eq!(peers.len(), MAX_STRANGER_CONVERSATIONS as usize + 3);
 }
 
 #[tokio::test]
 async fn devices_learned_by_device_sync_sort_after_stored_devices() {
     let s = test_storage().await;
-    s.upsert_linked_device("self", "Linux", true, 100)
+    s.upsert_linked_device(&pk("self"), "Linux", true, 100)
         .await
         .unwrap();
-    s.upsert_linked_device("phone", "Android", false, 200)
+    s.upsert_linked_device(&pk("phone"), "Android", false, 200)
         .await
         .unwrap();
     // Another own device names a device with an early `added_at`.
     let early = protocol::DeviceEntry {
-        node_id: "late".to_string(),
+        node_id: pk("late"),
         device_name: "x".to_string(),
         added_at: 0,
     };
     s.insert_missing_linked_devices(&[early], 1_000)
         .await
         .unwrap();
-    let order: Vec<String> = s
+    let order: Vec<Pubkey> = s
         .get_linked_devices()
         .await
         .unwrap()
         .into_iter()
         .map(|d| d.node_id)
         .collect();
-    assert_eq!(order, ["self", "phone", "late"]);
+    assert_eq!(order, ["self", "phone", "late"].map(pk));
 }
 
 #[tokio::test]
 async fn pending_link_is_taken_once() {
     let s = test_storage().await;
-    s.record_pending_link("new", 1_000).await.unwrap();
-    assert!(!s.take_pending_link("other", 2_000).await.unwrap());
-    assert!(s.take_pending_link("new", 2_000).await.unwrap());
-    assert!(!s.take_pending_link("new", 2_000).await.unwrap());
+    s.record_pending_link(&pk("new"), 1_000).await.unwrap();
+    assert!(!s.take_pending_link(&pk("other"), 2_000).await.unwrap());
+    assert!(s.take_pending_link(&pk("new"), 2_000).await.unwrap());
+    assert!(!s.take_pending_link(&pk("new"), 2_000).await.unwrap());
 }

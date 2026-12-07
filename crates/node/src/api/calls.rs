@@ -1,18 +1,19 @@
 use crate::audio::android::{self, CommAudioDevice};
 use crate::error::CmdResult;
 use crate::state::AppState;
+use protocol::{Id, Pubkey};
 use std::sync::Arc;
 
-pub async fn start_call(state: &Arc<AppState>, peer_pubkey: String) -> CmdResult<String> {
+pub async fn start_call(state: &Arc<AppState>, peer_pubkey: Pubkey) -> CmdResult<Id> {
     let call_id = state.call().start_call(&peer_pubkey).await?;
     Ok(call_id)
 }
 
-pub async fn accept_call(state: &Arc<AppState>, call_id: String) -> CmdResult<()> {
+pub async fn accept_call(state: &Arc<AppState>, call_id: Id) -> CmdResult<()> {
     state.call().accept_call(&call_id).await
 }
 
-pub async fn reject_call(state: &Arc<AppState>, call_id: String) -> CmdResult<()> {
+pub async fn reject_call(state: &Arc<AppState>, call_id: Id) -> CmdResult<()> {
     state.call().reject_call(&call_id).await
 }
 

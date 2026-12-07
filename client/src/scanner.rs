@@ -395,6 +395,7 @@ impl Render for Scanner {
 pub mod tests {
     use super::*;
     use crate::qr::QrMatrix;
+    use protocol::test_util::*;
     use std::cell::RefCell;
 
     /// A frame of `width` x `height` whose Y plane is `luma(x, y)`, its rows `padding`
@@ -484,7 +485,7 @@ pub mod tests {
 
     #[test]
     fn a_code_reads_from_the_luma_of_a_padded_frame() {
-        let link = crate::qr::profile_link(&"ab".repeat(32), Some(&"cd".repeat(32)));
+        let link = crate::qr::profile_link(&pk("user"), Some(&pk("device")));
         assert_eq!(decode(&code_frame(&link, 4, (500, 150))), Some(link));
         assert_eq!(decode(&frame(1280, 720, 64, |_, _| 128, (128, 128))), None);
     }

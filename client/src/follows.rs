@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use node::api::{self, FollowOutcome};
 use node::error::CmdResult;
-use protocol::{FollowRequestEntry, SocialGraphEntry, is_valid_pubkey, short_id};
+use protocol::{FollowRequestEntry, Pubkey, SocialGraphEntry, short_id};
 use std::collections::HashSet;
 use std::future::Future;
 use std::time::Duration;
@@ -69,8 +69,8 @@ pub struct FollowsView {
     follows: Vec<SocialGraphEntry>,
     followers: Vec<SocialGraphEntry>,
     requests: Vec<FollowRequestEntry>,
-    muted: Vec<String>,
-    blocked: Vec<String>,
+    muted: Vec<Pubkey>,
+    blocked: Vec<Pubkey>,
     open_sections: HashSet<&'static str>,
     input: Entity<InputState>,
     adding: bool,
@@ -78,7 +78,7 @@ pub struct FollowsView {
     scan: Option<Subscription>,
     notice: Option<Notice>,
     /// The pubkey last copied, shown as "Copied!" for a moment.
-    copied: Option<String>,
+    copied: Option<Pubkey>,
     _copied_reset: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -103,10 +103,10 @@ fn grouped(key: &str) -> String {
 }
 
 /// Each user once, in the order first listed: a device can list a user twice.
-fn dedupe<T>(list: Vec<T>, key: impl Fn(&T) -> &str) -> Vec<T> {
+fn dedupe<T>(list: Vec<T>, key: impl Fn(&T) -> &Pubkey) -> Vec<T> {
     let mut seen = HashSet::new();
     list.into_iter()
-        .filter(|item| seen.insert(key(item).to_string()))
+        .filter(|item| seen.insert(key(item).clone()))
         .collect()
 }
 
@@ -184,7 +184,7 @@ impl FollowsView {
         .detach();
     }
 
-    fn load_profiles(&self, pubkeys: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
+    fn load_profiles(&self, pubkeys: impl IntoIterator<Item = Pubkey>, cx: &mut Context<Self>) {
         self.cache
             .update(cx, |cache, cx| cache.load_profiles(pubkeys, cx));
     }
@@ -269,11 +269,11 @@ impl FollowsView {
         if node_id.is_empty() || self.adding {
             return;
         }
-        if !is_valid_pubkey(&node_id) {
+        let Ok(node_id) = node_id.parse() else {
             self.show("A Node ID is 64 hex digits", true);
             cx.notify();
             return;
-        }
+        };
         self.follow_node(node_id, None, true, window, cx);
     }
 
@@ -282,8 +282,8 @@ impl FollowsView {
     /// once followed.
     fn follow_node(
         &mut self,
-        node_id: String,
-        expected: Option<String>,
+        node_id: Pubkey,
+        expected: Option<Pubkey>,
         from_input: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -383,9 +383,7 @@ impl FollowsView {
         cx.spawn_in(window, async move |this, cx| {
             let node_id = device.await.ok().flatten();
             let _ = this.update_in(cx, |this, window, cx| match node_id {
-                Some(node_id) if is_valid_pubkey(&node_id) => {
-                    this.confirm_scanned(pubkey, node_id, window, cx)
-                }
+                Some(node_id) => this.confirm_scanned(pubkey, node_id, window, cx),
                 _ => {
                     this.show("The code does not contain a Node ID for this user", true);
                     cx.notify();
@@ -398,8 +396,8 @@ impl FollowsView {
     /// Follow the scanned user through `node_id` once the user confirms their key.
     fn confirm_scanned(
         &mut self,
-        pubkey: String,
-        node_id: String,
+        pubkey: Pubkey,
+        node_id: Pubkey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -412,7 +410,7 @@ impl FollowsView {
             .map(|profile| profile.display_name.trim().to_string())
             .filter(|name| !name.is_empty());
         // In groups, which are easier to compare, and which a narrow prompt can wrap.
-        let key = grouped(&pubkey);
+        let key = grouped(&pubkey.to_string());
         let detail = match name {
             Some(name) => format!("{name}\n{key}\n\n{HINT}"),
             None => format!("{key}\n\n{HINT}"),
@@ -436,7 +434,7 @@ impl FollowsView {
     }
 
     /// Unfollow `pubkey` once the user confirms; their posts leave storage and the feed.
-    fn unfollow(&mut self, pubkey: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn unfollow(&mut self, pubkey: Pubkey, window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Unfollow this user?",
@@ -467,7 +465,7 @@ impl FollowsView {
     }
 
     /// Approve or deny the request of `pubkey`.
-    fn decide(&mut self, pubkey: String, approve: bool, cx: &mut Context<Self>) {
+    fn decide(&mut self, pubkey: Pubkey, approve: bool, cx: &mut Context<Self>) {
         self.notice = None;
         let decide = Node::global(cx).call(move |state| async move {
             if approve {
@@ -496,7 +494,7 @@ impl FollowsView {
     }
 
     /// Unmute or unblock `pubkey`; their posts return to the feed.
-    fn lift(&mut self, pubkey: String, section: Section, cx: &mut Context<Self>) {
+    fn lift(&mut self, pubkey: Pubkey, section: Section, cx: &mut Context<Self>) {
         self.notice = None;
         let lift = Node::global(cx).call(move |state| async move {
             match section {
@@ -523,8 +521,8 @@ impl FollowsView {
         .detach();
     }
 
-    fn copy(&mut self, pubkey: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(pubkey.clone()));
+    fn copy(&mut self, pubkey: Pubkey, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(pubkey.to_string()));
         self.copied = Some(pubkey);
         self._copied_reset = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(2)).await;
@@ -545,7 +543,7 @@ impl FollowsView {
     fn person(
         &self,
         list: &str,
-        pubkey: &str,
+        pubkey: &Pubkey,
         online: Option<bool>,
         actions: Vec<AnyElement>,
         cx: &Context<Self>,
@@ -554,7 +552,7 @@ impl FollowsView {
         let cache = self.cache.read(cx);
         let name = cache.display_name(pubkey);
         let short = short_id(pubkey).to_string();
-        let target = pubkey.to_string();
+        let target = pubkey.clone();
         h_flex()
             .id(SharedString::from(format!("{list}-{pubkey}")))
             .test_support()
@@ -613,9 +611,9 @@ impl FollowsView {
             .into_any_element()
     }
 
-    fn copy_button(&self, list: &str, pubkey: &str, cx: &mut Context<Self>) -> AnyElement {
-        let copied = self.copied.as_deref() == Some(pubkey);
-        let target = pubkey.to_string();
+    fn copy_button(&self, list: &str, pubkey: &Pubkey, cx: &mut Context<Self>) -> AnyElement {
+        let copied = self.copied.as_ref() == Some(pubkey);
+        let target = pubkey.clone();
         Button::new(SharedString::from(format!("{list}-copy-{pubkey}")))
             .label(if copied { "Copied!" } else { "Copy key" })
             .small()
@@ -895,6 +893,7 @@ mod tests {
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
+    use protocol::test_util::*;
 
     fn act(
         window: AnyWindowHandle,
@@ -952,7 +951,10 @@ mod tests {
         click(window, "follow-node", cx);
         assert_eq!(notice(&view, cx), "A Node ID is 64 hex digits");
 
-        set(&format!("  {}  ", peer.node_id().to_uppercase()), cx);
+        set(
+            &format!("  {}  ", peer.node_id().to_string().to_uppercase()),
+            cx,
+        );
         click(window, "follow-node", cx);
         wait_until(cx, |cx| shows(window, &format!("following-{bea}"), cx));
         assert_eq!(notice(&view, cx), "Followed");
@@ -960,7 +962,7 @@ mod tests {
 
         click(window, &format!("following-copy-{bea}"), cx);
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied, Some(bea.clone()));
+        assert_eq!(copied, Some(bea.to_string()));
 
         // The muted user is listed under every tab until unmuted.
         assert!(!shows(window, &format!("muted-{other}"), cx));
@@ -1044,7 +1046,7 @@ mod tests {
         show(&scan(cx), &link);
         let (message, detail) = prompt(cx);
         assert_eq!(message, "Follow the user with this public key?");
-        assert!(detail.contains(&grouped(&bea)), "{detail}");
+        assert!(detail.contains(&grouped(&bea.to_string())), "{detail}");
         assert_eq!(grouped("0123456789abcdefg"), "01234567 89abcdef g");
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
@@ -1056,7 +1058,7 @@ mod tests {
         assert_eq!(notice(&view, cx), "Followed");
 
         // A code without a device, for a user the node knows no device of.
-        let stranger = "ab".repeat(32);
+        let stranger = pk("stranger");
         show(&scan(cx), &crate::qr::profile_link(&stranger, None));
         wait_until(cx, |cx| {
             view.read_with(cx, |view, _| {

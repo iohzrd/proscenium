@@ -1,7 +1,8 @@
+use crate::ids::Pubkey;
 use crate::signing::compute_post_id;
 use crate::types::{Interaction, MediaAttachment, Post, Profile};
-use iroh::PublicKey;
 use std::collections::HashSet;
+use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_POST_CONTENT_LEN: usize = 10_000;
@@ -10,9 +11,6 @@ pub const MAX_TIMESTAMP_DRIFT_MS: u64 = 5 * 60 * 1000;
 pub const MAX_BLOB_SIZE: usize = 50 * 1024 * 1024;
 pub const MAX_DISPLAY_NAME_LEN: usize = 200;
 pub const MAX_BIO_LEN: usize = 2_000;
-/// Length of post, interaction and message ids (lowercase hex digits).
-pub const ID_HEX_LEN: usize = 32;
-pub const MAX_BLOB_HASH_LEN: usize = 128;
 pub const MAX_BLOB_TICKET_LEN: usize = 2_048;
 pub const MAX_MIME_TYPE_LEN: usize = 127;
 pub const MAX_FILENAME_LEN: usize = 255;
@@ -25,9 +23,9 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> &str {
     }
 }
 
-/// Return the first 8 characters of an ID string, or the whole string if shorter.
-pub fn short_id(id: &str) -> &str {
-    truncate_chars(id, 8)
+/// The first 8 characters of the string form of `id`, or all of it if shorter: for logs.
+pub fn short_id(id: &(impl fmt::Display + ?Sized)) -> String {
+    truncate_chars(&id.to_string(), 8).to_string()
 }
 
 /// Milliseconds since the Unix epoch; 0 if the system clock is before the epoch.
@@ -38,39 +36,12 @@ pub fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// True if `s` is exactly `ID_HEX_LEN` lowercase hex digits.
-pub fn is_valid_id(s: &str) -> bool {
-    s.len() == ID_HEX_LEN && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// True if `s` is the canonical string form of an Ed25519 public key.
-/// Rejects alternate encodings of the same key, so string equality equals key equality.
-pub fn is_valid_pubkey(s: &str) -> bool {
-    parse_pubkey(s).is_ok()
-}
-
-/// Parse `s` as an Ed25519 public key. Returns an error unless `s` is the canonical
-/// string form of the key (see `is_valid_pubkey`).
-pub fn parse_pubkey(s: &str) -> Result<PublicKey, String> {
-    let key: PublicKey = s.parse().map_err(|e| format!("invalid pubkey: {e}"))?;
-    if key.to_string() != s {
-        return Err("pubkey is not in canonical form".to_string());
-    }
-    Ok(key)
-}
-
 /// True if `timestamp` is at most `MAX_TIMESTAMP_DRIFT_MS` away from the local clock.
 pub fn is_recent_timestamp(timestamp: u64) -> bool {
     timestamp.abs_diff(now_millis()) <= MAX_TIMESTAMP_DRIFT_MS
 }
 
 pub fn validate_media_attachment(media: &MediaAttachment) -> Result<(), String> {
-    if media.hash.is_empty() || media.hash.len() > MAX_BLOB_HASH_LEN {
-        return Err(format!(
-            "media hash length {} out of range (1..={MAX_BLOB_HASH_LEN})",
-            media.hash.len()
-        ));
-    }
     if media.ticket.is_empty() || media.ticket.len() > MAX_BLOB_TICKET_LEN {
         return Err(format!(
             "media ticket length {} out of range (1..={MAX_BLOB_TICKET_LEN})",
@@ -109,7 +80,7 @@ pub fn validate_media_list(media: &[MediaAttachment]) -> Result<(), String> {
     let mut seen = HashSet::with_capacity(media.len());
     for item in media {
         validate_media_attachment(item)?;
-        if !seen.insert(item.hash.as_str()) {
+        if !seen.insert(&item.hash) {
             return Err(format!("duplicate media hash {}", short_id(&item.hash)));
         }
     }
@@ -143,15 +114,6 @@ pub fn validate_profile_fields(profile: &Profile) -> Result<(), String> {
         ));
     }
     if profile
-        .avatar_hash
-        .as_ref()
-        .is_some_and(|h| h.len() > MAX_BLOB_HASH_LEN)
-    {
-        return Err(format!(
-            "avatar hash too long (max {MAX_BLOB_HASH_LEN} bytes)"
-        ));
-    }
-    if profile
         .avatar_ticket
         .as_ref()
         .is_some_and(|t| t.len() > MAX_BLOB_TICKET_LEN)
@@ -164,18 +126,6 @@ pub fn validate_profile_fields(profile: &Profile) -> Result<(), String> {
 }
 
 pub fn validate_interaction(interaction: &Interaction) -> Result<(), String> {
-    if !is_valid_id(&interaction.id) {
-        return Err("invalid interaction id".to_string());
-    }
-    if !is_valid_pubkey(&interaction.author) {
-        return Err("invalid interaction author".to_string());
-    }
-    if !is_valid_id(&interaction.target_post_id) {
-        return Err("invalid interaction target post id".to_string());
-    }
-    if !is_valid_pubkey(&interaction.target_author) {
-        return Err("invalid interaction target author".to_string());
-    }
     let now = now_millis();
     if interaction.timestamp > now + MAX_TIMESTAMP_DRIFT_MS {
         return Err(format!(
@@ -187,9 +137,6 @@ pub fn validate_interaction(interaction: &Interaction) -> Result<(), String> {
 }
 
 pub fn validate_post(post: &Post) -> Result<(), String> {
-    if !is_valid_pubkey(&post.author) {
-        return Err("invalid post author".to_string());
-    }
     if post.content.len() > MAX_POST_CONTENT_LEN {
         return Err(format!(
             "post content too long: {} bytes (max {})",
@@ -198,25 +145,11 @@ pub fn validate_post(post: &Post) -> Result<(), String> {
         ));
     }
     validate_media_list(&post.media)?;
-    if post.reply_to.as_deref().is_some_and(|id| !is_valid_id(id)) {
-        return Err("invalid reply_to id".to_string());
+    if post.reply_to.is_some() != post.reply_to_author.is_some() {
+        return Err("reply_to and reply_to_author must be set together".to_string());
     }
-    if post
-        .reply_to_author
-        .as_deref()
-        .is_some_and(|pk| !is_valid_pubkey(pk))
-    {
-        return Err("invalid reply_to_author".to_string());
-    }
-    if post.quote_of.as_deref().is_some_and(|id| !is_valid_id(id)) {
-        return Err("invalid quote_of id".to_string());
-    }
-    if post
-        .quote_of_author
-        .as_deref()
-        .is_some_and(|pk| !is_valid_pubkey(pk))
-    {
-        return Err("invalid quote_of_author".to_string());
+    if post.quote_of.is_some() != post.quote_of_author.is_some() {
+        return Err("quote_of and quote_of_author must be set together".to_string());
     }
     let now = now_millis();
     if post.timestamp > now + MAX_TIMESTAMP_DRIFT_MS {
@@ -232,9 +165,9 @@ pub fn validate_post(post: &Post) -> Result<(), String> {
     Ok(())
 }
 
-/// Extract all valid pubkey mentions from post content.
-/// Mentions use the format @{pubkey} where pubkey is a valid iroh public key hex string.
-pub fn parse_mentions(content: &str) -> Vec<String> {
+/// The pubkeys mentioned in post content, each once, in order of first mention.
+/// A mention is `@` followed by the hex form of a public key.
+pub fn parse_mentions(content: &str) -> Vec<Pubkey> {
     let mut mentions = Vec::new();
     let bytes = content.as_bytes();
     let mut i = 0;
@@ -246,11 +179,11 @@ pub fn parse_mentions(content: &str) -> Vec<String> {
                 end += 1;
             }
             let len = end - start;
-            if len >= 52 {
-                let candidate = content[start..end].to_lowercase();
-                if candidate.parse::<PublicKey>().is_ok() && !mentions.contains(&candidate) {
-                    mentions.push(candidate);
-                }
+            if len == 2 * Pubkey::LEN
+                && let Ok(pubkey) = content[start..end].to_lowercase().parse::<Pubkey>()
+                && !mentions.contains(&pubkey)
+            {
+                mentions.push(pubkey);
             }
             i = end;
         } else {
@@ -275,14 +208,14 @@ mod tests {
     }
 
     #[test]
-    fn id_and_pubkey_format_checks() {
-        assert!(is_valid_id(&"0".repeat(32)));
-        assert!(!is_valid_id(&"0".repeat(31)));
-        assert!(!is_valid_id(&"G".repeat(32)));
-        assert!(!is_valid_id(&"A".repeat(32)));
-        let key = iroh::SecretKey::from_bytes(&[7u8; 32]).public().to_string();
-        assert!(is_valid_pubkey(&key));
-        assert!(!is_valid_pubkey(&key.to_uppercase()));
-        assert!(!is_valid_pubkey("aaaaaaa\u{20ac}"));
+    fn mentions_are_hex_keys_in_order_without_repeats() {
+        let key = |seed: u8| Pubkey::from(iroh::SecretKey::from_bytes(&[seed; 32]).public());
+        let (a, b) = (key(1), key(2));
+        let content = format!(
+            "hi @{a} and @{} and @{a}, not @{}x",
+            b.to_string().to_uppercase(),
+            &a.to_string()[..60]
+        );
+        assert_eq!(parse_mentions(&content), vec![a, b]);
     }
 }

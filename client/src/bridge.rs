@@ -3,6 +3,7 @@ use gpui_kit::{App, Global};
 use node::AppState;
 use node::error::{AppError, CmdResult};
 use node::host::{AppEvent, ConfirmRequest, Frontend};
+use protocol::Pubkey;
 use std::future::Future;
 use std::sync::Arc;
 use tokio::runtime::Handle;
@@ -46,13 +47,13 @@ impl Frontend for GpuiFrontend {
 pub struct Node {
     state: Arc<AppState>,
     runtime: Handle,
-    pubkey: String,
+    pubkey: Pubkey,
 }
 
 impl Global for Node {}
 
 impl Node {
-    pub fn new(state: Arc<AppState>, runtime: Handle, pubkey: String) -> Self {
+    pub fn new(state: Arc<AppState>, runtime: Handle, pubkey: Pubkey) -> Self {
         Self {
             state,
             runtime,
@@ -65,7 +66,7 @@ impl Node {
     }
 
     /// The local user's master pubkey.
-    pub fn pubkey(&self) -> &str {
+    pub fn pubkey(&self) -> &Pubkey {
         &self.pubkey
     }
 

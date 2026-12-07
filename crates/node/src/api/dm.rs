@@ -3,9 +3,7 @@ use crate::error::{AppError, CmdResult};
 use crate::state::AppState;
 use crate::storage::Storage;
 use crate::types::ConversationMeta;
-use protocol::{
-    DmPayload, MediaAttachment, StoredMessage, is_valid_id, is_valid_pubkey, now_millis, short_id,
-};
+use protocol::{DmPayload, Id, MediaAttachment, Pubkey, StoredMessage, now_millis, short_id};
 use std::sync::Arc;
 
 /// Maximum number of messages `get_dm_messages` returns per call.
@@ -20,15 +18,12 @@ const MAX_DM_PAGE_LIMIT: usize = 200;
 /// invalid or exceed the size limits.
 pub async fn send_dm(
     state: &Arc<AppState>,
-    to: String,
+    to: Pubkey,
     content: String,
     media: Option<Vec<MediaAttachment>>,
-    reply_to: Option<String>,
+    reply_to: Option<Id>,
 ) -> CmdResult<StoredMessage> {
     let my_id = state.identity.read().await.master_pubkey.clone();
-    if !is_valid_pubkey(&to) {
-        return Err(AppError::Other("invalid recipient pubkey".into()));
-    }
     if to == my_id {
         return Err(AppError::Other("cannot send a message to yourself".into()));
     }
@@ -38,7 +33,7 @@ pub async fn send_dm(
     }
 
     let mut stored = StoredMessage {
-        id: crate::util::generate_id(),
+        id: Id::random(),
         conversation_id: Storage::conversation_id(&my_id, &to),
         from_pubkey: my_id,
         to_pubkey: to,
@@ -73,17 +68,17 @@ pub async fn get_conversations(state: &Arc<AppState>) -> CmdResult<Vec<Conversat
 /// returned.
 pub async fn get_dm_messages(
     state: &Arc<AppState>,
-    peer_pubkey: String,
+    peer_pubkey: Pubkey,
     limit: Option<usize>,
     before: Option<u64>,
-    before_id: Option<String>,
+    before_id: Option<Id>,
 ) -> CmdResult<Vec<StoredMessage>> {
     let my_id = state.identity.read().await.master_pubkey.clone();
     let conv_id = Storage::conversation_id(&my_id, &peer_pubkey);
     let limit = limit.unwrap_or(DEFAULT_DM_LIMIT).min(MAX_DM_PAGE_LIMIT);
     let msgs = state
         .storage
-        .get_dm_messages(&conv_id, limit, before, before_id.as_deref())
+        .get_dm_messages(&conv_id, limit, before, before_id.as_ref())
         .await?;
     log::info!(
         "[dm-cmd] get_dm_messages: peer={}, conv={}, {} messages",
@@ -94,7 +89,7 @@ pub async fn get_dm_messages(
     Ok(msgs)
 }
 
-pub async fn mark_dm_read(state: &Arc<AppState>, peer_pubkey: String) -> CmdResult<()> {
+pub async fn mark_dm_read(state: &Arc<AppState>, peer_pubkey: Pubkey) -> CmdResult<()> {
     let my_id = state.identity.read().await.master_pubkey.clone();
     state
         .storage
@@ -105,20 +100,14 @@ pub async fn mark_dm_read(state: &Arc<AppState>, peer_pubkey: String) -> CmdResu
 
 pub async fn send_dm_signal(
     state: &Arc<AppState>,
-    to: String,
+    to: Pubkey,
     signal_type: String,
-    message_id: Option<String>,
+    message_id: Option<Id>,
 ) -> CmdResult<()> {
-    if !is_valid_pubkey(&to) {
-        return Err(AppError::Other("invalid recipient pubkey".into()));
-    }
     let payload = match signal_type.as_str() {
         "typing" => DmPayload::Typing,
         "read" => {
             let id = message_id.ok_or("message_id required for read signal")?;
-            if !is_valid_id(&id) {
-                return Err(AppError::Other("invalid message_id".into()));
-            }
             DmPayload::Read { message_id: id }
         }
         other => return Err(format!("unknown signal type: {other}").into()),

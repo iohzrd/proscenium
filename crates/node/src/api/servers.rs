@@ -5,8 +5,8 @@ use crate::types::ServerEntry;
 use protocol::{
     Post, PostSearchResponse, PostsResponse, ProfileUpdateRequest, REGISTRATION_ACTION_UNREGISTER,
     RegistrationPayload, RegistrationRequest, ServerInfo, ServerUser, TrendingResponse,
-    UserListResponse, UserSearchResponse, Visibility, is_valid_pubkey, now_millis,
-    sign_profile_update, sign_registration, truncate_chars, validate_post, verify_post_signature,
+    UserListResponse, UserSearchResponse, Visibility, now_millis, sign_profile_update,
+    sign_registration, truncate_chars, validate_post, verify_post_signature,
 };
 use reqwest::Url;
 use serde::de::DeserializeOwned;
@@ -139,15 +139,11 @@ async fn get_json<T: DeserializeOwned>(
     })
 }
 
-/// Truncate the text fields of a server's self-description and clear a `node_id` that is
-/// not a public key.
+/// Truncate the text fields of a server's self-description.
 fn bound_server_info(mut info: ServerInfo) -> ServerInfo {
     info.name = truncate_chars(&info.name, MAX_SERVER_NAME_CHARS).to_string();
     info.description = truncate_chars(&info.description, MAX_SERVER_DESCRIPTION_CHARS).to_string();
     info.version = truncate_chars(&info.version, MAX_SERVER_VERSION_CHARS).to_string();
-    if !is_valid_pubkey(&info.node_id) {
-        info.node_id.clear();
-    }
     info
 }
 
@@ -162,23 +158,12 @@ async fn fetch_server_info(http_client: &reqwest::Client, url: &str) -> CmdResul
     Ok(bound_server_info(info))
 }
 
-/// Drop users whose `pubkey` is not a public key or repeats an earlier entry, and clear a
-/// `transport_node_id` that is not a public key.
+/// Drop users whose `pubkey` repeats an earlier entry.
 fn check_server_users(users: Vec<ServerUser>) -> Vec<ServerUser> {
     let mut seen = HashSet::new();
     users
         .into_iter()
-        .filter(|user| is_valid_pubkey(&user.pubkey) && seen.insert(user.pubkey.clone()))
-        .map(|mut user| {
-            if user
-                .transport_node_id
-                .as_deref()
-                .is_some_and(|id| !is_valid_pubkey(id))
-            {
-                user.transport_node_id = None;
-            }
-            user
-        })
+        .filter(|user| seen.insert(user.pubkey.clone()))
         .collect()
 }
 
@@ -553,6 +538,7 @@ pub(crate) async fn sync_profile_to_server(
 mod tests {
     use super::*;
     use iroh::SecretKey;
+    use protocol::test_util::*;
 
     #[test]
     fn server_url_is_normalized() {
@@ -601,12 +587,12 @@ mod tests {
 
     fn signed_server_post(key: &SecretKey, content: &str) -> Post {
         let mut post = Post {
-            id: String::new(),
-            author: key.public().to_string(),
+            id: Id::default(),
+            author: Pubkey::from(key.public()),
             content: content.to_string(),
             timestamp: now_millis(),
             media: vec![protocol::MediaAttachment {
-                hash: "h".to_string(),
+                hash: BlobHash::default(),
                 ticket: "t".to_string(),
                 mime_type: "image/png".to_string(),
                 filename: "a.png".to_string(),
@@ -616,7 +602,7 @@ mod tests {
             reply_to_author: None,
             quote_of: None,
             quote_of_author: None,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         protocol::sign_post(&mut post, key);
         post
@@ -650,7 +636,7 @@ mod tests {
 
         // Author replaced by another identity.
         let mut reattributed = signed_server_post(&key, "hello");
-        reattributed.author = SecretKey::from_bytes(&[5u8; 32]).public().to_string();
+        reattributed.author = Pubkey::from(SecretKey::from_bytes(&[5u8; 32]).public());
         assert!(!is_verified_post(&reattributed));
 
         // Attachments the server left out.
@@ -735,7 +721,7 @@ mod tests {
         assert!(!err.contains("script"), "{err}");
 
         let info = serde_json::json!({
-            "name": "n".repeat(500), "description": "d", "version": "1", "node_id": "x",
+            "name": "n".repeat(500), "description": "d", "version": "1", "node_id": seeded_pk(1),
             "registered_users": 1, "total_posts": 2, "uptime_seconds": 3,
             "registration_open": true, "retention_days": 0,
         });
@@ -743,8 +729,7 @@ mod tests {
             serve_canned_response(http_response("200 OK", true, info.to_string().as_bytes())).await;
         let info = fetch_server_info(&client, &url).await.unwrap();
         assert_eq!(info.name.chars().count(), MAX_SERVER_NAME_CHARS);
-        // "x" is not a public key.
-        assert_eq!(info.node_id, "");
+        assert_eq!(info.node_id, seeded_pk(1));
     }
 
     #[tokio::test]
@@ -786,10 +771,10 @@ mod tests {
     }
 
     #[test]
-    fn server_users_with_invalid_keys_are_dropped() {
-        let key = SecretKey::from_bytes(&[3u8; 32]).public().to_string();
-        let user = |pubkey: &str, node: Option<&str>| ServerUser {
-            pubkey: pubkey.to_string(),
+    fn server_users_with_repeated_keys_are_dropped() {
+        let key = Pubkey::from(SecretKey::from_bytes(&[3u8; 32]).public());
+        let user = |pubkey: &Pubkey, node: Option<Pubkey>| ServerUser {
+            pubkey: pubkey.clone(),
             display_name: None,
             bio: None,
             avatar_hash: None,
@@ -797,16 +782,17 @@ mod tests {
             registered_at: 0,
             post_count: 0,
             latest_post_at: None,
-            transport_node_id: node.map(str::to_string),
+            transport_node_id: node,
         };
         let checked = check_server_users(vec![
-            user(&key, Some("not a key")),
-            user("not a key", None),
+            user(&key, Some(seeded_pk(4))),
+            user(&seeded_pk(5), None),
             user(&key, None),
         ]);
-        assert_eq!(checked.len(), 1);
+        assert_eq!(checked.len(), 2);
         assert_eq!(checked[0].pubkey, key);
-        assert_eq!(checked[0].transport_node_id, None);
+        assert_eq!(checked[0].transport_node_id, Some(seeded_pk(4)));
+        assert_eq!(checked[1].pubkey, seeded_pk(5));
     }
 
     /// Answer the requests on an ephemeral local port with `responses` in order, one per
@@ -868,13 +854,13 @@ mod tests {
             avatar_ticket: None,
             visibility: Visibility::Public,
             updated_at: 1_000,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         storage
             .save_profile(&master_pubkey, &profile)
             .await
             .unwrap();
-        storage.add_server(url, "", "", "").await.unwrap();
+        storage.add_server(url, "", "", &pk("")).await.unwrap();
         storage.mark_server_registered(url, "public").await.unwrap();
         // The profile is signed when it is sent, one millisecond newer.
         (storage, identity, 1_001)

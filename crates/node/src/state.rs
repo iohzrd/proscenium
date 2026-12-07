@@ -7,6 +7,7 @@ use crate::stage::StageHandler;
 use crate::storage::Storage;
 use iroh::{Endpoint, SecretKey, protocol::Router};
 use iroh_blobs::{BlobsProtocol, store::fs::FsStore};
+use protocol::Pubkey;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -16,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 /// Commands sent to the peer sync task to trigger on-demand syncs.
 pub enum SyncCommand {
     /// Sync a specific peer immediately (e.g. after following).
-    SyncPeer(String),
+    SyncPeer(Pubkey),
     /// Sync all followed peers immediately (e.g. app foreground, manual refresh).
     SyncAll,
 }
@@ -30,19 +31,19 @@ pub struct Identity {
     /// `to_bytes` returns a copy for the recovery phrase and the link bundle.
     pub master_key: SecretKey,
     /// Master public key string (the user ID).
-    pub master_pubkey: String,
+    pub master_pubkey: Pubkey,
     /// Secret key of this device's iroh endpoint, generated at random for each device.
     pub transport_key: SecretKey,
     /// Transport NodeId string (the public key of `transport_key`).
-    pub transport_node_id: String,
+    pub transport_node_id: Pubkey,
 }
 
 impl Identity {
     pub fn new(master_key: SecretKey, transport_key: SecretKey) -> Self {
         Self {
-            master_pubkey: master_key.public().to_string(),
+            master_pubkey: Pubkey::from(master_key.public()),
             master_key,
-            transport_node_id: transport_key.public().to_string(),
+            transport_node_id: Pubkey::from(transport_key.public()),
             transport_key,
         }
     }

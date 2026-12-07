@@ -3,8 +3,8 @@ use super::{CLOSE_BANNED, CLOSE_NORMAL, Outcome};
 use crate::error::AppError;
 use crate::types::StageEvent;
 use protocol::{
-    MAX_STAGE_CHAT_CHARS, MAX_STAGE_REACTION_CHARS, StageControl, StageRole, is_valid_pubkey,
-    now_millis, short_id, truncate_chars,
+    MAX_STAGE_CHAT_CHARS, MAX_STAGE_REACTION_CHARS, Pubkey, StageControl, StageRole, now_millis,
+    short_id, truncate_chars,
 };
 use std::sync::atomic::Ordering;
 
@@ -131,11 +131,8 @@ impl ActiveStage {
     pub(super) async fn moderate(
         &mut self,
         action: Moderation,
-        target: String,
+        target: Pubkey,
     ) -> Result<(), AppError> {
-        if !is_valid_pubkey(&target) {
-            return Err(AppError::Other("invalid participant pubkey".into()));
-        }
         if !self.roles.may_moderate(&self.my_pubkey, &target, action) {
             return Err(AppError::Other(format!(
                 "cannot {}: not permitted",
@@ -168,7 +165,7 @@ impl ActiveStage {
     pub(super) async fn apply_moderation(
         &mut self,
         action: Moderation,
-        target: &str,
+        target: &Pubkey,
     ) -> Result<Outcome, AppError> {
         let is_host = self.host.is_some();
         match action {
@@ -233,7 +230,7 @@ impl ActiveStage {
                     self.participants.get(target).is_some_and(|p| p.self_muted)
                 };
                 self.emit(StageEvent::MuteChanged {
-                    pubkey: target.to_string(),
+                    pubkey: target.clone(),
                     self_muted,
                     host_muted: true,
                 });
@@ -267,10 +264,10 @@ impl ActiveStage {
     /// `RoleChanged` event. For the local user the role is applied with
     /// `sync_local_role` and reported as a state snapshot, because `my_role` does not
     /// change when a promotion is not acted on.
-    fn emit_role_change(&mut self, target: &str, role: StageRole) {
+    fn emit_role_change(&mut self, target: &Pubkey, role: StageRole) {
         if target != self.my_pubkey {
             self.emit(StageEvent::RoleChanged {
-                pubkey: target.to_string(),
+                pubkey: target.clone(),
                 role,
             });
         } else if !self.sync_local_role() {
@@ -280,7 +277,7 @@ impl ActiveStage {
 
     /// Remove a participant: its entry, its topology slot, its relay and its audio
     /// connections to this node. Emits `ParticipantLeft` if the entry existed.
-    pub(super) async fn remove_participant(&mut self, pubkey: &str, close_code: u32) {
+    pub(super) async fn remove_participant(&mut self, pubkey: &Pubkey, close_code: u32) {
         self.close_connections_of(pubkey, close_code, b"removed");
         self.remove_relay_of(pubkey).await;
         if let Some(host) = self.host.as_mut() {
@@ -288,7 +285,7 @@ impl ActiveStage {
         }
         if self.participants.remove(pubkey).is_some() {
             self.emit(StageEvent::ParticipantLeft {
-                pubkey: pubkey.to_string(),
+                pubkey: pubkey.clone(),
             });
         }
     }
@@ -302,7 +299,7 @@ impl ActiveStage {
         let now = now_millis();
         let expiry_ms = u64::try_from(super::control::PRESENCE_EXPIRY.as_millis()).unwrap_or(0);
         let cutoff = now.saturating_sub(expiry_ms);
-        let expired: Vec<String> = self
+        let expired: Vec<Pubkey> = self
             .participants
             .values()
             .filter(|p| p.last_seen_ms < cutoff && p.pubkey != self.my_pubkey)
@@ -325,7 +322,7 @@ impl ActiveStage {
         let participants = &self.participants;
         let host_pubkey = &self.roles.host_pubkey;
         self.senders.prune(now, |sender| {
-            sender == host_pubkey || participants.contains_key(sender)
+            *sender == *host_pubkey || participants.contains_key(sender)
         });
     }
 }

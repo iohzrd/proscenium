@@ -20,7 +20,7 @@ use gpui_kit::{
 use node::api;
 use node::error::CmdResult;
 use node::types::Notification;
-use protocol::Post;
+use protocol::{Id, Post};
 use std::collections::{HashMap, HashSet};
 
 const PAGE_SIZE: usize = 30;
@@ -53,32 +53,29 @@ fn label(kind: &str) -> &'static str {
 
 /// The post a notification shows: the liked post for a like, otherwise the post that
 /// mentions, replies or quotes.
-fn shown_post(notification: &Notification) -> Option<&str> {
+fn shown_post(notification: &Notification) -> Option<&Id> {
     match notification.kind.as_str() {
-        "like" => notification.target_post_id.as_deref(),
-        _ => notification.post_id.as_deref(),
+        "like" => notification.target_post_id.as_ref(),
+        _ => notification.post_id.as_ref(),
     }
 }
 
 /// Notifications, newest first, and the posts they show.
 type Page = (Vec<Notification>, Vec<Post>);
 
-/// The key of the loading entry; notification ids are never empty.
-const MORE: &str = "";
-
 pub struct ActivityView {
     cache: Entity<Cache>,
     /// Every loaded notification, newest first.
     notifications: Vec<Notification>,
     /// The posts the notifications show, `None` when storage does not have one.
-    posts: HashMap<String, Option<Post>>,
+    posts: HashMap<Id, Option<Post>>,
     filter: Option<&'static str>,
     /// One entry for each shown notification, and one at the end while older ones can be
     /// loaded: rendering it asks for the next page.
     list: ListState,
-    /// The ids of the shown notifications in the order of `list`, then `MORE` for the
+    /// The ids of the shown notifications in the order of `list`, then `None` for the
     /// loading entry.
-    entries: Vec<String>,
+    entries: Vec<Option<Id>>,
     /// The first page arrived.
     loaded: bool,
     error: Option<SharedString>,
@@ -150,7 +147,7 @@ impl ActivityView {
     }
 
     /// The user deleted their post `id`.
-    pub fn post_deleted(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn post_deleted(&mut self, id: &Id, cx: &mut Context<Self>) {
         if let Some(post) = self.posts.get_mut(id) {
             *post = None;
             cx.notify();
@@ -252,11 +249,11 @@ impl ActivityView {
     /// that are not loaded yet or were not stored when last looked up.
     fn fetch(
         &self,
-        before: Option<(u64, String)>,
+        before: Option<(u64, Id)>,
         limit: usize,
         cx: &App,
     ) -> impl Future<Output = CmdResult<Page>> + use<> {
-        let known: HashSet<String> = self
+        let known: HashSet<Id> = self
             .posts
             .iter()
             .filter(|(_, post)| post.is_some())
@@ -266,14 +263,14 @@ impl ActivityView {
             let (before, before_id) = before.unzip();
             let notifications =
                 api::get_notifications(&state, Some(limit), before, before_id).await?;
-            let ids: HashSet<&str> = notifications
+            let ids: HashSet<&Id> = notifications
                 .iter()
                 .filter_map(shown_post)
                 .filter(|id| !known.contains(*id))
                 .collect();
             let mut posts = Vec::new();
             for id in ids {
-                match api::get_post(&state, id.to_string()).await {
+                match api::get_post(&state, id.clone()).await {
                     Ok(Some(post)) => posts.push(post),
                     Ok(None) => {}
                     Err(e) => log::warn!("loading post {id}: {e}"),
@@ -288,7 +285,7 @@ impl ActivityView {
     fn take_page(&mut self, (notifications, posts): Page, cx: &mut Context<Self>) {
         for notification in &notifications {
             if let Some(id) = shown_post(notification) {
-                self.posts.entry(id.to_string()).or_insert(None);
+                self.posts.entry(id.clone()).or_insert(None);
             }
         }
         load_related(&posts, &self.cache, cx);
@@ -310,15 +307,13 @@ impl ActivityView {
         if every {
             self.exhausted = true;
         }
-        let ids: HashSet<&str> = fresh.iter().map(|n| n.id.as_str()).collect();
+        let ids: HashSet<&Id> = fresh.iter().map(|n| &n.id).collect();
         let last = fresh.last().map(|n| (n.timestamp, n.id.clone()));
         let rest: Vec<Notification> = match last.filter(|_| !every) {
             Some(last) => self
                 .notifications
                 .drain(..)
-                .filter(|n| {
-                    !ids.contains(n.id.as_str()) && (n.timestamp, &n.id) < (last.0, &last.1)
-                })
+                .filter(|n| !ids.contains(&n.id) && (n.timestamp, &n.id) < (last.0, &last.1))
                 .collect(),
             None => Vec::new(),
         };
@@ -353,7 +348,7 @@ impl ActivityView {
                 }
                 match result {
                     Ok(page) => {
-                        let known: HashSet<String> =
+                        let known: HashSet<Id> =
                             this.notifications.iter().map(|n| n.id.clone()).collect();
                         let count = page.0.len();
                         let added: Vec<Notification> = page
@@ -397,9 +392,9 @@ impl ActivityView {
     /// entries at the start and the end keep their place and measurements; with
     /// `restart` the list starts again at its top.
     fn update_list(&mut self, restart: bool) {
-        let mut entries: Vec<String> = self.filtered().map(|n| n.id.clone()).collect();
+        let mut entries: Vec<Option<Id>> = self.filtered().map(|n| Some(n.id.clone())).collect();
         if self.has_more() {
-            entries.push(MORE.to_string());
+            entries.push(None);
         }
         if restart {
             self.list.reset(entries.len());
@@ -429,8 +424,8 @@ impl ActivityView {
         let Some(notification) = self
             .entries
             .get(ix)
-            .filter(|id| *id != MORE)
-            .and_then(|id| self.notifications.iter().find(|n| n.id == *id))
+            .and_then(Option::as_ref)
+            .and_then(|id| self.notifications.iter().find(|n| n.id == id))
         else {
             // The loading entry is in layout: ask for the next page.
             let view = cx.weak_entity();
@@ -453,7 +448,7 @@ impl ActivityView {
         };
         let theme = cx.theme();
         let cache = self.cache.read(cx);
-        let own = Node::global(cx).pubkey().to_string();
+        let own = Node::global(cx).pubkey().clone();
         let nid = &notification.id;
         let name = if notification.actor == own {
             SharedString::from("You")
@@ -678,7 +673,7 @@ impl Render for ActivityView {
                 .children(hint.map(|hint| div().text_sm().child(hint)))
                 .into_any_element()
         } else {
-            let empty = (self.entries.first().map(String::as_str) == Some(MORE)).then(|| {
+            let empty = (self.entries.first() == Some(&None)).then(|| {
                 let (text, _) = self.empty_text();
                 div()
                     .id("notifications-empty")
@@ -880,7 +875,7 @@ mod tests {
         click(window, &format!("actor-{}", like.id), cx);
         wait_until(cx, |cx| shows(window, "profile-name", cx));
         app.read_with(cx, |app, cx| {
-            let shown = app.profile().map(|p| p.read(cx).pubkey().to_string());
+            let shown = app.profile().map(|p| p.read(cx).pubkey().clone());
             assert_eq!(shown, Some(bea));
         });
     }

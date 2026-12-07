@@ -3,8 +3,9 @@ use crate::state::SharedIdentity;
 use crate::storage::Storage;
 use protocol::{
     DeviceEntry, IdentityResponse, LinkedDevicesAnnouncement, MAX_DEVICE_NAME_LEN,
-    MAX_LINKED_DEVICES, MAX_TIMESTAMP_DRIFT_MS, now_millis, sign_linked_devices_announcement,
-    sign_profile, truncate_chars, verify_linked_devices_announcement, verify_profile_signature,
+    MAX_LINKED_DEVICES, MAX_TIMESTAMP_DRIFT_MS, Pubkey, Signature, now_millis,
+    sign_linked_devices_announcement, sign_profile, truncate_chars,
+    verify_linked_devices_announcement, verify_profile_signature,
 };
 
 /// Name of the local device: the name of the operating system it runs on.
@@ -24,8 +25,8 @@ pub fn local_device_name() -> String {
 /// signed by `master_pubkey`, and lists the device `node_id`.
 pub fn verify_lists_device(
     announcement: &LinkedDevicesAnnouncement,
-    master_pubkey: &str,
-    node_id: &str,
+    master_pubkey: &Pubkey,
+    node_id: &Pubkey,
 ) -> Result<(), AppError> {
     if announcement.master_pubkey != master_pubkey {
         return Err("device list of another identity".into());
@@ -92,7 +93,7 @@ pub async fn build_own_announcement(
         devices,
         removed,
         version,
-        signature: String::new(),
+        signature: Signature::default(),
     };
     sign_linked_devices_announcement(&mut announcement, &id.master_key);
     drop(id);
@@ -136,10 +137,11 @@ mod tests {
     use super::*;
     use crate::state::Identity;
     use iroh::SecretKey;
+    use protocol::test_util::*;
     use std::sync::Arc;
 
-    fn node_id(seed: u8) -> String {
-        SecretKey::from_bytes(&[seed; 32]).public().to_string()
+    fn node_id(seed: u8) -> Pubkey {
+        seeded_pk(seed)
     }
 
     fn shared_identity(master: [u8; 32], transport_seed: u8) -> SharedIdentity {
@@ -184,7 +186,7 @@ mod tests {
         let master_pubkey = identity.read().await.master_pubkey.clone();
         verify_lists_device(&announcement, &master_pubkey, &own).unwrap();
 
-        let ids: Vec<String> = announcement
+        let ids: Vec<Pubkey> = announcement
             .devices
             .iter()
             .map(|d| d.node_id.clone())

@@ -10,8 +10,8 @@ use super::{CLOSE_BANNED, CLOSE_FULL, CLOSE_NORMAL, CLOSE_REJECTED, CLOSE_REPLAC
 use crate::audio::PCM_CHANNEL_CAPACITY;
 use crate::error::AppError;
 use protocol::{
-    MAX_RELAY_ASSIGNMENT_LISTENERS, MAX_STAGE_SPEAKERS, StageControl, StageRole, now_millis,
-    short_id,
+    MAX_RELAY_ASSIGNMENT_LISTENERS, MAX_STAGE_SPEAKERS, Pubkey, StageControl, StageRole,
+    now_millis, short_id,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ const ROOM_STATE_INTERVAL_MS: u64 = 10_000;
 pub(super) fn has_audio_connection(
     serving: Option<&MixedStreamServer>,
     host: Option<&HostState>,
-    master_pubkey: &str,
+    master_pubkey: &Pubkey,
 ) -> bool {
     let listening =
         serving.is_some_and(|s| s.conns.values().any(|c| c.master_pubkey == master_pubkey));
@@ -147,7 +147,7 @@ impl ActiveStage {
             return;
         }
 
-        let replaced: Vec<String> = host
+        let replaced: Vec<Pubkey> = host
             .speaker_conns
             .iter()
             .filter(|(id, c)| **id == node_id || c.master_pubkey == master_pubkey)
@@ -219,7 +219,7 @@ impl ActiveStage {
 
     /// Remove the entry of a listener connection whose stream ended. `conn_id` must
     /// match, so the end of a replaced connection does not remove its replacement.
-    pub(super) fn listener_conn_closed(&mut self, node_id: &str, conn_id: u64) {
+    pub(super) fn listener_conn_closed(&mut self, node_id: &Pubkey, conn_id: u64) {
         if let Some(server) = self.serving.as_mut()
             && server
                 .conns
@@ -233,7 +233,7 @@ impl ActiveStage {
 
     /// Remove the entry of a speaker connection whose receive loop ended and close the
     /// connection. `conn_id` must match.
-    pub(super) fn speaker_conn_closed(&mut self, node_id: &str, conn_id: u64) {
+    pub(super) fn speaker_conn_closed(&mut self, node_id: &Pubkey, conn_id: u64) {
         if let Some(host) = self.host.as_mut()
             && host
                 .speaker_conns
@@ -250,7 +250,7 @@ impl ActiveStage {
     /// Close every audio connection of `master_pubkey` with the given close code.
     pub(super) fn close_connections_of(
         &mut self,
-        master_pubkey: &str,
+        master_pubkey: &Pubkey,
         code: u32,
         reason: &'static [u8],
     ) {
@@ -263,7 +263,7 @@ impl ActiveStage {
     /// Host only: close the speaker connections of `master_pubkey`.
     pub(super) fn close_speaker_connections_of(
         &mut self,
-        master_pubkey: &str,
+        master_pubkey: &Pubkey,
         code: u32,
         reason: &'static [u8],
     ) {
@@ -280,7 +280,7 @@ impl ActiveStage {
     }
 
     /// True if `master_pubkey` has an audio connection to this node.
-    pub(super) fn has_connection(&self, master_pubkey: &str) -> bool {
+    pub(super) fn has_connection(&self, master_pubkey: &Pubkey) -> bool {
         has_audio_connection(self.serving.as_ref(), self.host.as_ref(), master_pubkey)
     }
 
@@ -288,8 +288,8 @@ impl ActiveStage {
 
     /// Record that the listener pipeline stopped using relay `node_id`.
     /// Later assignments to that relay are ignored.
-    pub(super) fn upstream_failed(&mut self, node_id: String) {
-        if self.listener_upstream_id.as_deref() == Some(node_id.as_str()) {
+    pub(super) fn upstream_failed(&mut self, node_id: Pubkey) {
+        if self.listener_upstream_id.as_ref() == Some(&node_id) {
             self.listener_upstream_id = Some(self.host_node_id.clone());
         }
         self.failed_upstreams.insert(node_id);
@@ -359,7 +359,7 @@ impl ActiveStage {
     /// speaking role or without a speaker connection is ignored. An identity has at most
     /// one relay: a relay it registered under another NodeId is removed first, so
     /// `remove_relay_of` removes every relay of a banned or demoted identity.
-    pub(super) async fn handle_relay_volunteer(&mut self, actor: &str, capacity: u32) {
+    pub(super) async fn handle_relay_volunteer(&mut self, actor: &Pubkey, capacity: u32) {
         if !matches!(
             self.roles.role_of(actor),
             StageRole::Speaker | StageRole::CoHost
@@ -402,13 +402,13 @@ impl ActiveStage {
             return;
         }
         host.relay_owners
-            .insert(actor.to_string(), relay_node_id.clone());
+            .insert(actor.clone(), relay_node_id.clone());
         log::info!(
             "[stage-host] relay {} registered (capacity {capacity})",
             short_id(&relay_node_id)
         );
 
-        let unassigned: Vec<String> = self
+        let unassigned: Vec<Pubkey> = self
             .participants
             .keys()
             .filter(|pk| {
@@ -423,8 +423,8 @@ impl ActiveStage {
 
     /// Host only: assign each listener to a source. Returns the assigned listeners
     /// grouped by source; a listener no source has capacity for is omitted.
-    fn assign_listeners(&mut self, listeners: Vec<String>) -> HashMap<String, Vec<String>> {
-        let mut by_source: HashMap<String, Vec<String>> = HashMap::new();
+    fn assign_listeners(&mut self, listeners: Vec<Pubkey>) -> HashMap<Pubkey, Vec<Pubkey>> {
+        let mut by_source: HashMap<Pubkey, Vec<Pubkey>> = HashMap::new();
         if let Some(host) = self.host.as_mut() {
             for pubkey in listeners {
                 if let Some(source) = host.topology.assign_listener(&pubkey) {
@@ -437,7 +437,7 @@ impl ActiveStage {
 
     /// Host only: broadcast one `RelayAssignment` per source and per
     /// `MAX_RELAY_ASSIGNMENT_LISTENERS` listeners.
-    async fn broadcast_assignments(&self, assignments: HashMap<String, Vec<String>>) {
+    async fn broadcast_assignments(&self, assignments: HashMap<Pubkey, Vec<Pubkey>>) {
         for (source_node_id, listeners) in assignments {
             for chunk in listeners.chunks(MAX_RELAY_ASSIGNMENT_LISTENERS) {
                 self.broadcast(StageControl::RelayAssignment {
@@ -451,9 +451,9 @@ impl ActiveStage {
 
     /// Host only: assign a new listener to a source. Broadcasts the assignment if the
     /// source is a relay; a listener dials the host without being told.
-    pub(super) async fn assign_new_listener(&mut self, pubkey: &str) {
+    pub(super) async fn assign_new_listener(&mut self, pubkey: &Pubkey) {
         let host_node_id = self.host_node_id.clone();
-        let mut assignments = self.assign_listeners(vec![pubkey.to_string()]);
+        let mut assignments = self.assign_listeners(vec![pubkey.clone()]);
         assignments.remove(&host_node_id);
         self.broadcast_assignments(assignments).await;
     }
@@ -461,7 +461,7 @@ impl ActiveStage {
     /// Host only: remove the relay of `master_pubkey`, if it registered one, and assign
     /// its listeners to the remaining sources. Listeners moved to the host are told too,
     /// because they are connected to the removed relay.
-    pub(super) async fn remove_relay_of(&mut self, master_pubkey: &str) {
+    pub(super) async fn remove_relay_of(&mut self, master_pubkey: &Pubkey) {
         let Some(host) = self.host.as_mut() else {
             return;
         };

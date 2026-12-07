@@ -1,7 +1,7 @@
 use crate::error::CmdResult;
 use crate::peer::PeerHandler;
 use crate::state::AppState;
-use protocol::{DeviceEntry, LinkQrPayload, now_millis, parse_pubkey, short_id};
+use protocol::{DeviceEntry, LinkQrPayload, Pubkey, now_millis, short_id};
 use std::sync::Arc;
 
 /// Start a device-link session on this device. The returned payload is shown as a QR
@@ -88,8 +88,7 @@ pub async fn get_linked_devices(state: &Arc<AppState>) -> CmdResult<Vec<DeviceEn
 ///
 /// Asks the user to confirm (`Frontend::confirm`) and returns the error `"cancelled"` if
 /// it is declined.
-pub async fn remove_linked_device(state: &Arc<AppState>, node_id: String) -> CmdResult<()> {
-    let node_id = parse_pubkey(&node_id)?.to_string();
+pub async fn remove_linked_device(state: &Arc<AppState>, node_id: Pubkey) -> CmdResult<()> {
     if node_id == state.identity.read().await.transport_node_id {
         return Err("This device cannot remove itself. Delete all data on it instead.".into());
     }

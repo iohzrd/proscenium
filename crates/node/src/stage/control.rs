@@ -4,9 +4,9 @@ use futures_lite::StreamExt;
 use iroh::{EndpointId, SecretKey};
 use iroh_gossip::{Event, Gossip, GossipReceiver, GossipSender};
 use protocol::{
-    SignedStageControl, StageControl, VerifiedPresence, is_recent_timestamp, now_millis, short_id,
-    sign_stage_control, stage_control_topic, validate_stage_control, verify_presence,
-    verify_stage_control,
+    Id, Pubkey, SignedStageControl, StageControl, VerifiedPresence, is_recent_timestamp,
+    now_millis, short_id, sign_stage_control, stage_control_topic, validate_stage_control,
+    verify_presence, verify_stage_control,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,16 +24,16 @@ const PRESENCE_MIN_SPACING: std::time::Duration = std::time::Duration::from_secs
 
 /// Signs this node's control messages for one stage with the master key.
 pub struct ControlSigner {
-    stage_id: String,
+    stage_id: Id,
     master_key: SecretKey,
-    node_id: String,
+    node_id: Pubkey,
     /// Timestamp of the last signed message. Receivers require timestamps of one signer
     /// to increase, so two messages never carry the same value.
     last_timestamp: AtomicU64,
 }
 
 impl ControlSigner {
-    pub fn new(stage_id: String, master_key: SecretKey, node_id: String) -> Self {
+    pub fn new(stage_id: Id, master_key: SecretKey, node_id: Pubkey) -> Self {
         Self {
             stage_id,
             master_key,
@@ -81,7 +81,7 @@ pub struct VerifiedControl {
 /// window.
 pub fn verify_control(
     signed: SignedStageControl,
-    stage_id: &str,
+    stage_id: &Id,
 ) -> Result<VerifiedControl, String> {
     if signed.stage_id != stage_id {
         return Err("message for another stage".to_string());
@@ -105,7 +105,7 @@ pub fn verify_control(
 /// wrong clock can still connect.
 pub fn verify_hello(
     signed: &SignedStageControl,
-    stage_id: &str,
+    stage_id: &Id,
 ) -> Result<VerifiedPresence, String> {
     if signed.stage_id != stage_id {
         return Err("hello for another stage".to_string());
@@ -131,7 +131,7 @@ impl ControlPlane {
     /// is empty.
     pub async fn start(
         gossip: &Gossip,
-        stage_id: &str,
+        stage_id: &Id,
         initial_peers: Vec<EndpointId>,
         signer: Arc<ControlSigner>,
         // Deliver verified incoming control messages back to the StageActor.
@@ -147,7 +147,7 @@ impl ControlPlane {
 
         // Spawn receive task
         let recv_cancel = cancel.child_token();
-        let sid = stage_id.to_string();
+        let sid = stage_id.clone();
         let recv_neighbor_up = neighbor_up.clone();
         tokio::spawn(async move {
             receive_loop(receiver, ctrl_tx, recv_neighbor_up, recv_cancel, &sid).await;
@@ -176,7 +176,7 @@ impl ControlPlane {
     }
 
     async fn broadcast_signed(&self, signed: &SignedStageControl) -> Result<(), AppError> {
-        let payload = serde_json::to_vec(signed)?;
+        let payload = protocol::to_wire(signed)?;
         if payload.len() >= protocol::GOSSIP_MAX_MESSAGE_SIZE {
             return Err(AppError::Other(format!(
                 "control message too large: {} bytes",
@@ -199,7 +199,7 @@ async fn receive_loop(
     ctrl_tx: mpsc::Sender<VerifiedControl>,
     neighbor_up: Arc<Notify>,
     cancel: CancellationToken,
-    stage_id: &str,
+    stage_id: &Id,
 ) {
     loop {
         tokio::select! {
@@ -207,7 +207,7 @@ async fn receive_loop(
             event = receiver.try_next() => {
                 match event {
                     Ok(Some(Event::Received(msg))) => {
-                        let signed = match serde_json::from_slice::<SignedStageControl>(&msg.content) {
+                        let signed = match protocol::from_wire::<SignedStageControl>(&msg.content) {
                             Ok(signed) => signed,
                             Err(e) => {
                                 log::debug!("[stage-ctrl] failed to parse control message: {e}");
@@ -228,14 +228,14 @@ async fn receive_loop(
                     Ok(Some(Event::NeighborUp(id))) => {
                         log::debug!(
                             "[stage-ctrl] neighbor joined: {}",
-                            short_id(&id.to_string())
+                            short_id(&id)
                         );
                         neighbor_up.notify_one();
                     }
                     Ok(Some(Event::NeighborDown(id))) => {
                         log::debug!(
                             "[stage-ctrl] neighbor left: {}",
-                            short_id(&id.to_string())
+                            short_id(&id)
                         );
                     }
                     Ok(Some(_)) => {}
@@ -279,18 +279,13 @@ async fn heartbeat_loop(plane: ControlPlane, neighbor_up: Arc<Notify>, cancel: C
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::test_util::*;
 
-    const STAGE_ID: &str = "000102030405060708090a0b0c0d0e0f";
+    const STAGE_ID: Id = Id::from_bytes([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
     fn signer(seed: u8) -> ControlSigner {
-        let node_id = SecretKey::from_bytes(&[seed.wrapping_add(100); 32])
-            .public()
-            .to_string();
-        ControlSigner::new(
-            STAGE_ID.to_string(),
-            SecretKey::from_bytes(&[seed; 32]),
-            node_id,
-        )
+        let node_id = Pubkey::from(SecretKey::from_bytes(&[seed.wrapping_add(100); 32]).public());
+        ControlSigner::new(STAGE_ID, SecretKey::from_bytes(&[seed; 32]), node_id)
     }
 
     #[test]
@@ -310,15 +305,15 @@ mod tests {
     #[test]
     fn verify_control_accepts_own_presence_and_rejects_other_stage() {
         let signer = signer(2);
-        let verified = verify_control(signer.presence(), STAGE_ID).unwrap();
+        let verified = verify_control(signer.presence(), &STAGE_ID).unwrap();
         let presence = verified.presence.unwrap();
         assert_eq!(
             presence.master_pubkey,
-            signer.master_key().public().to_string()
+            Pubkey::from(signer.master_key().public())
         );
         assert_eq!(presence.node_id, signer.node_id);
 
-        assert!(verify_control(signer.presence(), "ff0102030405060708090a0b0c0d0e0f").is_err());
+        assert!(verify_control(signer.presence(), &id("other stage")).is_err());
     }
 
     #[test]
@@ -326,39 +321,39 @@ mod tests {
         let signer = signer(4);
         let hello = signer.presence();
         assert_eq!(
-            verify_hello(&hello, STAGE_ID).unwrap().master_pubkey,
-            signer.master_key().public().to_string()
+            verify_hello(&hello, &STAGE_ID).unwrap().master_pubkey,
+            Pubkey::from(signer.master_key().public())
         );
-        assert!(verify_hello(&hello, "ff0102030405060708090a0b0c0d0e0f").is_err());
-        assert!(verify_hello(&signer.sign(StageControl::RaiseHand), STAGE_ID).is_err());
+        assert!(verify_hello(&hello, &id("other stage")).is_err());
+        assert!(verify_hello(&signer.sign(StageControl::RaiseHand), &STAGE_ID).is_err());
 
         let old = sign_stage_control(
-            STAGE_ID,
+            &STAGE_ID,
             StageControl::Presence {
                 node_id: signer.node_id.clone(),
             },
             signer.master_key(),
             1,
         );
-        assert!(verify_hello(&old, STAGE_ID).is_ok());
-        assert!(verify_control(old, STAGE_ID).is_err());
+        assert!(verify_hello(&old, &STAGE_ID).is_ok());
+        assert!(verify_control(old, &STAGE_ID).is_err());
     }
 
     #[test]
     fn verify_control_rejects_stale_timestamp_and_oversized_payload() {
         let signer = signer(3);
         let stale = sign_stage_control(
-            STAGE_ID,
+            &STAGE_ID,
             StageControl::RaiseHand,
             signer.master_key(),
             now_millis() - 2 * protocol::MAX_TIMESTAMP_DRIFT_MS,
         );
-        assert!(verify_control(stale, STAGE_ID).is_err());
+        assert!(verify_control(stale, &STAGE_ID).is_err());
 
         let oversized = signer.sign(StageControl::Chat {
             text: "a".repeat(protocol::MAX_STAGE_CHAT_CHARS + 1),
         });
-        assert!(verify_control(oversized, STAGE_ID).is_err());
+        assert!(verify_control(oversized, &STAGE_ID).is_err());
 
         let mut tampered = signer.sign(StageControl::Chat {
             text: "hello".to_string(),
@@ -366,8 +361,8 @@ mod tests {
         tampered.control = StageControl::Chat {
             text: "other".to_string(),
         };
-        assert!(verify_control(tampered, STAGE_ID).is_err());
+        assert!(verify_control(tampered, &STAGE_ID).is_err());
 
-        assert!(verify_control(signer.sign(StageControl::RaiseHand), STAGE_ID).is_ok());
+        assert!(verify_control(signer.sign(StageControl::RaiseHand), &STAGE_ID).is_ok());
     }
 }

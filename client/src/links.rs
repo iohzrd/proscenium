@@ -8,6 +8,7 @@
 
 use crate::app::open_profile_link;
 use gpui_kit::App;
+use protocol::Pubkey;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use url::Url;
 
@@ -28,9 +29,9 @@ pub enum Incoming {
 /// The profile a link names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileLink {
-    pub pubkey: String,
+    pub pubkey: Pubkey,
     /// A node ID of the user's device to follow them through.
-    pub transport: Option<String>,
+    pub transport: Option<Pubkey>,
 }
 
 /// The profile `link` names, if it is a `proscenium://` profile link.
@@ -39,19 +40,12 @@ pub fn parse(link: &str) -> Option<ProfileLink> {
     if url.scheme() != SCHEME || !matches!(url.host_str(), Some("profile" | "user")) {
         return None;
     }
-    let pubkey = url.path().strip_prefix('/')?;
-    if !is_pubkey_format(pubkey) {
-        return None;
-    }
+    let pubkey = url.path().strip_prefix('/')?.parse().ok()?;
     let transport = url
         .query_pairs()
         .find(|(key, _)| key == "transport")
-        .map(|(_, value)| value.into_owned())
-        .filter(|transport| is_pubkey_format(transport));
-    Some(ProfileLink {
-        pubkey: pubkey.to_string(),
-        transport,
-    })
+        .and_then(|(_, value)| value.parse().ok());
+    Some(ProfileLink { pubkey, transport })
 }
 
 /// The profile a scanned code names: as `parse`, but a code whose `transport` is not a
@@ -116,22 +110,20 @@ fn open(link: &str, cx: &mut App) {
 }
 
 /// 64 lowercase hexadecimal digits: the text form of a public key or node ID.
-fn is_pubkey_format(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::test_util::*;
 
     #[test]
     fn profile_links_are_read() {
-        let (a, b) = ("a".repeat(64), "0123456789abcdef".repeat(4));
+        // Keys with hex letters, which an uppercase link changes.
+        let (a, b) = (pk("zz"), pk("b"));
         let link = |text: &str| parse(text);
-        let profile = |pubkey: &str, transport: Option<&str>| {
+        let profile = |pubkey: &Pubkey, transport: Option<&Pubkey>| {
             Some(ProfileLink {
-                pubkey: pubkey.into(),
-                transport: transport.map(Into::into),
+                pubkey: pubkey.clone(),
+                transport: transport.cloned(),
             })
         };
         assert_eq!(
@@ -158,7 +150,7 @@ mod tests {
         for other in [
             format!("https://profile/{a}"),
             format!("proscenium://post/{a}"),
-            format!("proscenium://profile/{}", a.to_uppercase()),
+            format!("proscenium://profile/{}", a.to_string().to_uppercase()),
             format!("proscenium://profile/{a}/more"),
             "proscenium://profile/".to_string(),
             "proscenium://profile".to_string(),
@@ -187,7 +179,7 @@ mod tests {
     #[test]
     fn the_desktop_starts_the_app_with_the_link_as_its_only_argument() {
         let args = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        let link = format!("proscenium://profile/{}", "a".repeat(64));
+        let link = format!("proscenium://profile/{}", pk("a"));
         assert_eq!(from_args(&args(&["app", &link])), Some(link.clone()));
         assert_eq!(from_args(&args(&["app"])), None);
         assert_eq!(from_args(&args(&["app", &link, "more"])), None);
@@ -219,7 +211,7 @@ mod tests {
         };
         let shown_profile = |cx: &mut TestAppContext| {
             app.read_with(cx, |app, cx| {
-                app.profile().map(|p| p.read(cx).pubkey().to_string())
+                app.profile().map(|p| p.read(cx).pubkey().clone())
             })
         };
         assert!(!active(cx));

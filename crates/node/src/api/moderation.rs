@@ -1,22 +1,19 @@
-use super::{require_id, require_pubkey};
 use crate::error::CmdResult;
 use crate::state::AppState;
+use protocol::{Id, Pubkey};
 use std::sync::Arc;
 
-pub async fn toggle_bookmark(state: &Arc<AppState>, post_id: String) -> CmdResult<bool> {
-    require_id(&post_id)?;
+pub async fn toggle_bookmark(state: &Arc<AppState>, post_id: Id) -> CmdResult<bool> {
     let toggled = state.storage.toggle_bookmark(&post_id).await?;
     Ok(toggled)
 }
 
-pub async fn is_bookmarked(state: &Arc<AppState>, post_id: String) -> CmdResult<bool> {
-    require_id(&post_id)?;
+pub async fn is_bookmarked(state: &Arc<AppState>, post_id: Id) -> CmdResult<bool> {
     let bookmarked = state.storage.is_bookmarked(&post_id).await?;
     Ok(bookmarked)
 }
 
-pub async fn mute_user(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
-    require_pubkey(&pubkey)?;
+pub async fn mute_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {
     if pubkey == state.identity.read().await.master_pubkey {
         return Err("cannot mute yourself".into());
     }
@@ -24,27 +21,24 @@ pub async fn mute_user(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
     Ok(())
 }
 
-pub async fn unmute_user(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
-    require_pubkey(&pubkey)?;
+pub async fn unmute_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {
     state.storage.unmute_user(&pubkey).await?;
     Ok(())
 }
 
-pub async fn is_muted(state: &Arc<AppState>, pubkey: String) -> CmdResult<bool> {
-    require_pubkey(&pubkey)?;
+pub async fn is_muted(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<bool> {
     let muted = state.storage.is_muted(&pubkey).await?;
     Ok(muted)
 }
 
-pub async fn get_muted_pubkeys(state: &Arc<AppState>) -> CmdResult<Vec<String>> {
+pub async fn get_muted_pubkeys(state: &Arc<AppState>) -> CmdResult<Vec<Pubkey>> {
     let pubkeys = state.storage.get_muted_pubkeys().await?;
     Ok(pubkeys)
 }
 
 /// Block a user. If the local user follows them, the follow is removed and the gossip
 /// subscription to their feed is closed first.
-pub async fn block_user(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
-    require_pubkey(&pubkey)?;
+pub async fn block_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {
     let my_id = state.identity.read().await.master_pubkey.clone();
     if pubkey == my_id {
         return Err("cannot block yourself".into());
@@ -70,19 +64,17 @@ pub async fn block_user(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> 
     Ok(())
 }
 
-pub async fn unblock_user(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
-    require_pubkey(&pubkey)?;
+pub async fn unblock_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {
     state.storage.unblock_user(&pubkey).await?;
     Ok(())
 }
 
-pub async fn is_blocked(state: &Arc<AppState>, pubkey: String) -> CmdResult<bool> {
-    require_pubkey(&pubkey)?;
+pub async fn is_blocked(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<bool> {
     let blocked = state.storage.is_blocked(&pubkey).await?;
     Ok(blocked)
 }
 
-pub async fn get_blocked_pubkeys(state: &Arc<AppState>) -> CmdResult<Vec<String>> {
+pub async fn get_blocked_pubkeys(state: &Arc<AppState>) -> CmdResult<Vec<Pubkey>> {
     let pubkeys = state.storage.get_blocked_pubkeys().await?;
     Ok(pubkeys)
 }

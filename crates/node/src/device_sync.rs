@@ -9,9 +9,8 @@
 //! data (`crate::setup::confirm_removed_device_reset`). A removed device holds the master
 //! key, so a removal never deletes data without that confirmation.
 //!
-//! Stream 1 (opened by the requester): JSON `PeerRequest::DeviceSyncRequest` with the
-//! requester's device list, then finish. The responder answers with the JSON of its own
-//! device list, then finishes. The responder sends its list before it checks whether the
+//! Stream 1 (opened by the requester): `PeerRequest::DeviceSyncRequest` with the
+//! requester's device list, then finish. The responder answers with its own device list, then finishes. The responder sends its list before it checks whether the
 //! requester was removed, so a removed requester receives the list that removes it.
 //!
 //! Stream 2 (opened by the requester), `DeviceSyncFrame`s in the framing of
@@ -43,10 +42,9 @@ use iroh::{
 };
 use protocol::{
     BookmarkEntry, DeviceSyncFrame, DeviceSyncVector, DirectMessage, FollowEntry,
-    FollowRequestEntry, LinkedDevicesAnnouncement, MAX_ANNOUNCEMENT_JSON_LEN,
-    MAX_DEVICE_SYNC_DM_IDS, MAX_SYNC_TOMBSTONES, ModerationEntry, PEER_ALPN, PeerRequest,
-    StoredMessage, Visibility, is_valid_id, is_valid_pubkey, now_millis, short_id,
-    verify_linked_devices_announcement,
+    FollowRequestEntry, Id, LinkedDevicesAnnouncement, MAX_ANNOUNCEMENT_LEN,
+    MAX_DEVICE_SYNC_DM_IDS, MAX_SYNC_TOMBSTONES, ModerationEntry, PEER_ALPN, PeerRequest, Pubkey,
+    StoredMessage, Visibility, now_millis, short_id, verify_linked_devices_announcement,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
@@ -62,12 +60,12 @@ const MAX_SYNC_FRAMES: usize = 1_000;
 const MAX_SYNC_ITEMS: usize = 200_000;
 /// Follow, moderation or bookmark rows per frame.
 const LWW_BATCH_SIZE: usize = 500;
-/// Direct messages per frame. One message is at most about 64 KiB of JSON.
+/// Direct messages per frame. One message is at most about 64 KiB.
 const DM_BATCH_SIZE: usize = 100;
 /// Tombstones per frame.
 const TOMBSTONE_BATCH_SIZE: usize = 1_000;
 /// Device lists of followed users per frame. One list is at most
-/// `MAX_ANNOUNCEMENT_JSON_LEN` bytes of JSON.
+/// `MAX_ANNOUNCEMENT_LEN` bytes.
 const ANNOUNCEMENT_BATCH_SIZE: usize = 50;
 /// QUIC close code for a rejected or failed device sync.
 const CLOSE_FAILED: u32 = 1;
@@ -87,7 +85,7 @@ impl LwwState {
     /// Hex SHA-256 over the key, state and `last_changed_at` of every row, in the order
     /// the rows are stored here. `Storage::load_lww_state` returns rows in key order,
     /// so two devices holding equal rows produce equal digests.
-    pub fn digest(&self) -> String {
+    pub fn digest(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
         for f in &self.follows {
             hasher.update(format!(
@@ -110,7 +108,7 @@ impl LwwState {
         for r in &self.follow_requests {
             hasher.update(format!("r\n{}\n{}\n{}\n", r.pubkey, r.status, r.decided_at));
         }
-        hex::encode(hasher.finalize())
+        hasher.finalize().into()
     }
 }
 
@@ -121,9 +119,9 @@ pub struct DeviceSyncStats {
     /// device lists of users the local user does not follow.
     pub rejected: u32,
     /// Users followed by a merged row.
-    pub followed: Vec<String>,
+    pub followed: Vec<Pubkey>,
     /// Users that were followed before a merged row removed the follow.
-    pub unfollowed: Vec<String>,
+    pub unfollowed: Vec<Pubkey>,
     pub moderation_merged: u32,
     pub bookmarks_merged: u32,
     pub follow_requests_merged: u32,
@@ -134,7 +132,7 @@ pub struct DeviceSyncStats {
     /// stopped there.
     pub local_removed_by: Option<String>,
     /// Direct messages stored for the first time, by the other user of the conversation.
-    pub dms_imported: BTreeMap<String, Vec<StoredMessage>>,
+    pub dms_imported: BTreeMap<Pubkey, Vec<StoredMessage>>,
     /// Own interactions deleted by tombstones from the other device.
     pub interactions_removed: u32,
 }
@@ -143,11 +141,11 @@ pub struct DeviceSyncStats {
 /// another user: one of the two parties is `master_pubkey`, the other is a canonical
 /// pubkey, the conversation id matches them, and the message passes
 /// `validate_direct_message`.
-fn own_dm_peer<'a>(message: &'a StoredMessage, master_pubkey: &str) -> Option<&'a str> {
+fn own_dm_peer<'a>(message: &'a StoredMessage, master_pubkey: &Pubkey) -> Option<&'a Pubkey> {
     let peer = if message.from_pubkey == master_pubkey {
-        message.to_pubkey.as_str()
+        &message.to_pubkey
     } else if message.to_pubkey == master_pubkey {
-        message.from_pubkey.as_str()
+        &message.from_pubkey
     } else {
         return None;
     };
@@ -159,7 +157,6 @@ fn own_dm_peer<'a>(message: &'a StoredMessage, master_pubkey: &str) -> Option<&'
         reply_to: message.reply_to.clone(),
     };
     (peer != master_pubkey
-        && is_valid_pubkey(peer)
         && message.conversation_id == Storage::conversation_id(master_pubkey, peer)
         && crate::dm::validate_direct_message(&fields).is_ok())
     .then_some(peer)
@@ -191,7 +188,7 @@ async fn timed<T>(
 }
 
 async fn write_sync_frame(send: &mut SendStream, frame: &DeviceSyncFrame) -> Result<(), AppError> {
-    let bytes = serde_json::to_vec(frame)?;
+    let bytes = protocol::to_wire(frame)?;
     write_frame(send, &bytes).await
 }
 
@@ -203,7 +200,7 @@ async fn write_end_frame(send: &mut SendStream) -> Result<(), AppError> {
 /// Read one frame. Returns `None` for the zero-length frame that ends a sequence.
 async fn read_sync_frame(recv: &mut RecvStream) -> Result<Option<DeviceSyncFrame>, AppError> {
     match read_frame(recv).await? {
-        Some(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Some(bytes) => Ok(Some(protocol::from_wire(&bytes)?)),
         None => Ok(None),
     }
 }
@@ -224,7 +221,7 @@ struct DeviceSync<'a> {
 
 impl DeviceSync<'_> {
     /// Load the local rows and build the vector that describes the local state.
-    async fn local_state(&self) -> Result<(String, LwwState, DeviceSyncVector), AppError> {
+    async fn local_state(&self) -> Result<(Pubkey, LwwState, DeviceSyncVector), AppError> {
         let master_pubkey = self.identity.read().await.master_pubkey.clone();
         let lww = self.storage.load_lww_state(&master_pubkey).await?;
         let vector = DeviceSyncVector {
@@ -246,7 +243,7 @@ impl DeviceSync<'_> {
     async fn verify_device_list(
         &self,
         announcement: &LinkedDevicesAnnouncement,
-        remote: &str,
+        remote: &Pubkey,
     ) -> Result<(), AppError> {
         let master_pubkey = self.identity.read().await.master_pubkey.clone();
         verify_lists_device(announcement, &master_pubkey, remote)
@@ -264,7 +261,7 @@ impl DeviceSync<'_> {
     async fn merge_device_list(
         &self,
         announcement: &LinkedDevicesAnnouncement,
-        remote: &str,
+        remote: &Pubkey,
         stats: &mut DeviceSyncStats,
     ) -> Result<(), AppError> {
         if self.storage.is_removed_device(remote).await? {
@@ -314,7 +311,7 @@ impl DeviceSync<'_> {
     async fn send_state(
         &self,
         send: &mut SendStream,
-        master_pubkey: &str,
+        master_pubkey: &Pubkey,
         peer: &DeviceSyncVector,
         lww: &LwwState,
     ) -> Result<(), AppError> {
@@ -342,30 +339,26 @@ impl DeviceSync<'_> {
             }
         }
 
-        let listed: HashSet<&str> = peer.dm_ids.iter().map(String::as_str).collect();
-        let missing: Vec<String> = self
+        let listed: HashSet<&Id> = peer.dm_ids.iter().collect();
+        let missing: Vec<Id> = self
             .storage
             .get_newest_dm_ids(MAX_DEVICE_SYNC_DM_IDS)
             .await?
             .into_iter()
-            .filter(|id| !listed.contains(id.as_str()))
+            .filter(|id| !listed.contains(id))
             .collect();
         for chunk in missing.chunks(DM_BATCH_SIZE) {
             let messages = self.storage.get_dm_messages_by_ids(chunk).await?;
             write_sync_frame(send, &DeviceSyncFrame::DirectMessages(messages)).await?;
         }
 
-        let listed: HashSet<&str> = peer
-            .interaction_tombstone_ids
-            .iter()
-            .map(String::as_str)
-            .collect();
-        let tombstone_ids: Vec<String> = self
+        let listed: HashSet<&Id> = peer.interaction_tombstone_ids.iter().collect();
+        let tombstone_ids: Vec<Id> = self
             .storage
             .get_interaction_tombstone_ids(master_pubkey, MAX_SYNC_TOMBSTONES)
             .await?
             .into_iter()
-            .filter(|id| !listed.contains(id.as_str()))
+            .filter(|id| !listed.contains(id))
             .collect();
         for chunk in tombstone_ids.chunks(TOMBSTONE_BATCH_SIZE) {
             write_sync_frame(
@@ -387,7 +380,7 @@ impl DeviceSync<'_> {
     async fn import_frames(
         &self,
         recv: &mut RecvStream,
-        master_pubkey: &str,
+        master_pubkey: &Pubkey,
         stats: &mut DeviceSyncStats,
     ) -> Result<(), AppError> {
         let mut frames = 0usize;
@@ -469,17 +462,13 @@ impl DeviceSync<'_> {
                             .import_synced_dm(peer, &message, incoming)
                             .await?
                         {
-                            let peer = peer.to_string();
+                            let peer = peer.clone();
                             stats.dms_imported.entry(peer).or_default().push(message);
                         }
                     }
                 }
                 DeviceSyncFrame::InteractionTombstones(ids) => {
                     for id in ids {
-                        if !is_valid_id(&id) {
-                            stats.rejected += 1;
-                            continue;
-                        }
                         if self
                             .storage
                             .apply_interaction_deletion(master_pubkey, &id, now_millis())
@@ -502,10 +491,10 @@ impl DeviceSync<'_> {
         mut request_send: SendStream,
         announcement: &LinkedDevicesAnnouncement,
     ) -> Result<DeviceSyncStats, AppError> {
-        let remote = conn.remote_id().to_string();
+        let remote = Pubkey::from(conn.remote_id());
         let mut stats = DeviceSyncStats::default();
         self.verify_device_list(announcement, &remote).await?;
-        let own = serde_json::to_vec(&build_own_announcement(self.storage, self.identity).await?)?;
+        let own = protocol::to_wire(&build_own_announcement(self.storage, self.identity).await?)?;
         timed(
             "write device list",
             STEP_TIMEOUT,
@@ -544,7 +533,7 @@ impl DeviceSync<'_> {
     async fn request(&self, conn: &Connection) -> Result<DeviceSyncStats, AppError> {
         let (mut request_send, mut request_recv) =
             timed("open request stream", STEP_TIMEOUT, conn.open_bi()).await??;
-        let request = serde_json::to_vec(&PeerRequest::DeviceSyncRequest {
+        let request = protocol::to_wire(&PeerRequest::DeviceSyncRequest {
             announcement: build_own_announcement(self.storage, self.identity).await?,
         })?;
         timed(
@@ -559,11 +548,11 @@ impl DeviceSync<'_> {
         let answer = timed(
             "read device list",
             STEP_TIMEOUT,
-            request_recv.read_to_end(MAX_ANNOUNCEMENT_JSON_LEN),
+            request_recv.read_to_end(MAX_ANNOUNCEMENT_LEN),
         )
         .await??;
-        let announcement: LinkedDevicesAnnouncement = serde_json::from_slice(&answer)?;
-        let remote = conn.remote_id().to_string();
+        let announcement: LinkedDevicesAnnouncement = protocol::from_wire(&answer)?;
+        let remote = Pubkey::from(conn.remote_id());
         self.verify_device_list(&announcement, &remote).await?;
         self.merge_device_list(&announcement, &remote, &mut stats)
             .await?;
@@ -681,7 +670,7 @@ async fn approve_followed_requests(storage: &Storage, identity: &SharedIdentity)
     }
 }
 
-fn log_stats(role: &str, node_id: &str, stats: &DeviceSyncStats) {
+fn log_stats(role: &str, node_id: &Pubkey, stats: &DeviceSyncStats) {
     log::info!(
         "[device-sync] {role} sync with {}: dms={}, interactions removed={}, rejected={}, followed={}, unfollowed={}, moderation={}, bookmarks={}, follow requests={}, devices added={}, devices removed={}",
         short_id(node_id),
@@ -752,7 +741,7 @@ pub async fn handle_device_sync(
     request_send: SendStream,
     announcement: &LinkedDevicesAnnouncement,
 ) -> Result<(), AcceptError> {
-    let remote = conn.remote_id().to_string();
+    let remote = Pubkey::from(conn.remote_id());
     let sync = DeviceSync { storage, identity };
     let result = match tokio::time::timeout(
         DEVICE_SYNC_TIMEOUT,
@@ -832,13 +821,7 @@ pub async fn sync_all_devices(state: &AppState) {
     };
 
     for node_id in &device_ids {
-        let target: EndpointId = match node_id.parse() {
-            Ok(target) => target,
-            Err(e) => {
-                log::warn!("[device-sync] invalid node id {}: {e}", short_id(node_id));
-                continue;
-            }
-        };
+        let target = EndpointId::from(node_id);
 
         log::info!("[device-sync] syncing with device {}...", short_id(node_id));
         match tokio::time::timeout(
@@ -891,10 +874,11 @@ mod tests {
     use super::*;
     use crate::state::{Identity, test_support::loopback_endpoint};
     use iroh::SecretKey;
+    use protocol::test_util::*;
     use std::sync::Arc;
 
-    fn node_id(seed: u8) -> String {
-        SecretKey::from_bytes(&[seed; 32]).public().to_string()
+    fn node_id(seed: u8) -> Pubkey {
+        seeded_pk(seed)
     }
 
     fn shared_identity(master: [u8; 32], transport_seed: u8) -> SharedIdentity {
@@ -914,9 +898,8 @@ mod tests {
         let incoming = endpoint.accept().await.ok_or("endpoint closed")?;
         let conn = incoming.await.map_err(|e| AppError::Other(e.to_string()))?;
         let (send, mut recv) = conn.accept_bi().await?;
-        let request = recv.read_to_end(MAX_ANNOUNCEMENT_JSON_LEN + 64).await?;
-        let PeerRequest::DeviceSyncRequest { announcement } = serde_json::from_slice(&request)?
-        else {
+        let request = recv.read_to_end(MAX_ANNOUNCEMENT_LEN + 64).await?;
+        let PeerRequest::DeviceSyncRequest { announcement } = protocol::from_wire(&request)? else {
             return Err("unexpected request".into());
         };
         let sync = DeviceSync {
@@ -975,18 +958,18 @@ mod tests {
         let id_a = shared_identity(master, seed_a);
         let id_b = shared_identity(master, seed_b);
         let me = id_a.read().await.master_pubkey.clone();
-        let followed = SecretKey::from_bytes(&[2u8; 32]).public().to_string();
-        let muted = SecretKey::from_bytes(&[3u8; 32]).public().to_string();
+        let followed = Pubkey::from(SecretKey::from_bytes(&[2u8; 32]).public());
+        let muted = Pubkey::from(SecretKey::from_bytes(&[3u8; 32]).public());
         let bookmark = |state: &str, changed: u64| BookmarkEntry {
-            post_id: "cd".repeat(16),
+            post_id: Id::from([0xcd; 16]),
             created_at: 1,
             state: state.to_string(),
             last_changed_at: changed,
         };
-        let unliked = "ef".repeat(16);
-        let dropped = SecretKey::from_bytes(&[4u8; 32]).public().to_string();
-        let follow = |pubkey: &str, state: &str, changed: u64| FollowEntry {
-            pubkey: pubkey.to_string(),
+        let unliked = Id::from([0xef; 16]);
+        let dropped = Pubkey::from(SecretKey::from_bytes(&[4u8; 32]).public());
+        let follow = |pubkey: &Pubkey, state: &str, changed: u64| FollowEntry {
+            pubkey: pubkey.clone(),
             followed_at: 1,
             state: state.to_string(),
             last_changed_at: changed,
@@ -1000,7 +983,7 @@ mod tests {
             }],
             removed: vec![],
             version: 1,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         protocol::sign_linked_devices_announcement(
             &mut followed_devices,
@@ -1036,10 +1019,10 @@ mod tests {
             id: unliked.clone(),
             author: me.clone(),
             kind: protocol::InteractionKind::Like,
-            target_post_id: "ab".repeat(16),
+            target_post_id: Id::from([0xab; 16]),
             target_author: followed.clone(),
             timestamp: 1_000,
-            signature: String::new(),
+            signature: Signature::default(),
         })
         .await
         .unwrap();
@@ -1145,7 +1128,7 @@ mod tests {
         for storage in [&a, &b] {
             assert!(storage.is_following(&me, &followed).await.unwrap());
             assert!(storage.is_muted(&muted).await.unwrap());
-            assert!(!storage.is_bookmarked(&"cd".repeat(16)).await.unwrap());
+            assert!(!storage.is_bookmarked(&Id::from([0xcd; 16])).await.unwrap());
         }
         assert_eq!(
             a.load_lww_state(&me).await.unwrap().digest(),
@@ -1247,7 +1230,7 @@ mod tests {
     ) -> protocol::LinkedDevicesAnnouncement {
         let key = SecretKey::from_bytes(&master);
         let mut list = protocol::LinkedDevicesAnnouncement {
-            master_pubkey: key.public().to_string(),
+            master_pubkey: Pubkey::from(key.public()),
             devices: devices
                 .iter()
                 .map(|&seed| protocol::DeviceEntry {
@@ -1258,7 +1241,7 @@ mod tests {
                 .collect(),
             removed: removed.iter().map(|&seed| node_id(seed)).collect(),
             version: now_millis(),
-            signature: String::new(),
+            signature: Signature::default(),
         };
         protocol::sign_linked_devices_announcement(&mut list, &key);
         list
@@ -1337,12 +1320,12 @@ mod tests {
     }
 
     /// A stored message of the conversation of `me` and `peer`, from `from` to `to`.
-    fn dm(me: &str, peer: &str, from: &str, to: &str, content: &str) -> StoredMessage {
+    fn dm(me: &Pubkey, peer: &Pubkey, from: &Pubkey, to: &Pubkey, content: &str) -> StoredMessage {
         StoredMessage {
-            id: crate::util::generate_id(),
+            id: Id::random(),
             conversation_id: Storage::conversation_id(me, peer),
-            from_pubkey: from.to_string(),
-            to_pubkey: to.to_string(),
+            from_pubkey: from.clone(),
+            to_pubkey: to.clone(),
             content: content.to_string(),
             timestamp: now_millis(),
             media: vec![],
@@ -1354,14 +1337,14 @@ mod tests {
 
     #[test]
     fn imported_dm_must_be_between_the_local_user_and_another_user() {
-        let me = SecretKey::from_bytes(&[1u8; 32]).public().to_string();
-        let peer = SecretKey::from_bytes(&[2u8; 32]).public().to_string();
-        let third = SecretKey::from_bytes(&[3u8; 32]).public().to_string();
+        let me = Pubkey::from(SecretKey::from_bytes(&[1u8; 32]).public());
+        let peer = Pubkey::from(SecretKey::from_bytes(&[2u8; 32]).public());
+        let third = Pubkey::from(SecretKey::from_bytes(&[3u8; 32]).public());
 
         let incoming = dm(&me, &peer, &peer, &me, "in");
-        assert_eq!(own_dm_peer(&incoming, &me), Some(peer.as_str()));
+        assert_eq!(own_dm_peer(&incoming, &me), Some(&peer));
         let outgoing = dm(&me, &peer, &me, &peer, "out");
-        assert_eq!(own_dm_peer(&outgoing, &me), Some(peer.as_str()));
+        assert_eq!(own_dm_peer(&outgoing, &me), Some(&peer));
 
         // A message between two other users.
         assert_eq!(
@@ -1374,20 +1357,12 @@ mod tests {
         let mut wrong_conversation = incoming.clone();
         wrong_conversation.conversation_id = Storage::conversation_id(&me, &third);
         assert_eq!(own_dm_peer(&wrong_conversation, &me), None);
-        // An invalid id, and a peer that is not a canonical pubkey.
-        let mut bad_id = incoming.clone();
-        bad_id.id = "m1".to_string();
-        assert_eq!(own_dm_peer(&bad_id, &me), None);
-        let mut bad_peer = incoming;
-        bad_peer.from_pubkey = "not a key".to_string();
-        bad_peer.conversation_id = Storage::conversation_id(&me, "not a key");
-        assert_eq!(own_dm_peer(&bad_peer, &me), None);
     }
 
     #[test]
     fn lww_digest_covers_state_and_change_time() {
         let follow = |state: &str, changed: u64| FollowEntry {
-            pubkey: "k".to_string(),
+            pubkey: pk("k"),
             followed_at: 1,
             state: state.to_string(),
             last_changed_at: changed,

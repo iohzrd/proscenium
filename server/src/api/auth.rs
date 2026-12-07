@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use protocol::{
-    ProfileUpdateRequest, REGISTRATION_ACTION_UNREGISTER, RegistrationRequest, Visibility,
+    ProfileUpdateRequest, Pubkey, REGISTRATION_ACTION_UNREGISTER, RegistrationRequest, Visibility,
     is_recent_timestamp, verify_profile_update, verify_registration_signature,
 };
 use serde::Serialize;
@@ -17,7 +17,7 @@ const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024;
 
 #[derive(Serialize)]
 struct RegisterResponse {
-    pubkey: String,
+    pubkey: Pubkey,
     registered_at: u64,
     message: String,
 }

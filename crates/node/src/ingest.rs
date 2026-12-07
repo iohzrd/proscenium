@@ -2,8 +2,8 @@ use crate::error::AppError;
 use crate::host::{AppEvent, Host};
 use crate::storage::{Storage, TombstoneOutcome};
 use protocol::{
-    Interaction, Post, PostTombstone, Profile, StageAnnouncement, StageEnd, is_valid_id,
-    now_millis, parse_mentions, short_id, validate_interaction, validate_post, validate_profile,
+    Interaction, Post, PostTombstone, Profile, Pubkey, StageAnnouncement, StageEnd, now_millis,
+    parse_mentions, short_id, validate_interaction, validate_post, validate_profile,
     verify_delete_post_signature, verify_interaction_signature, verify_post_signature,
     verify_profile_signature, verify_stage_announcement, verify_stage_ended,
 };
@@ -28,7 +28,7 @@ pub async fn verify_and_store_post(
     storage: &Storage,
     post: &Post,
     label: &str,
-    my_id: &str,
+    my_id: &Pubkey,
     host: &Host,
 ) -> bool {
     if let Err(reason) = validate_post(post) {
@@ -90,24 +90,24 @@ pub async fn verify_and_store_post(
             host.emit(AppEvent::MentionedInPost(post.clone()));
             host.emit(AppEvent::NotificationReceived);
         }
-        if post.reply_to_author.as_deref() == Some(my_id) {
+        if post.reply_to_author.as_ref() == Some(my_id) {
             let _ = storage
                 .insert_notification(
                     "reply",
                     &post.author,
-                    post.reply_to.as_deref(),
+                    post.reply_to.as_ref(),
                     Some(&post.id),
                     post.timestamp,
                 )
                 .await;
             host.emit(AppEvent::NotificationReceived);
         }
-        if post.quote_of_author.as_deref() == Some(my_id) {
+        if post.quote_of_author.as_ref() == Some(my_id) {
             let _ = storage
                 .insert_notification(
                     "quote",
                     &post.author,
-                    post.quote_of.as_deref(),
+                    post.quote_of.as_ref(),
                     Some(&post.id),
                     post.timestamp,
                 )
@@ -126,9 +126,9 @@ pub async fn verify_and_store_post(
 pub async fn verify_and_store_interaction(
     storage: &Storage,
     interaction: &Interaction,
-    expected_author: &str,
+    expected_author: &Pubkey,
     label: &str,
-    my_id: &str,
+    my_id: &Pubkey,
     host: &Host,
 ) -> InteractionOutcome {
     if interaction.author != expected_author {
@@ -202,7 +202,7 @@ pub async fn verify_and_store_interaction(
 /// Returns `Ok(true)` if the profile row changed.
 pub async fn verify_and_store_profile(
     storage: &Storage,
-    author: &str,
+    author: &Pubkey,
     profile: &Profile,
 ) -> Result<bool, AppError> {
     validate_profile(profile)?;
@@ -218,14 +218,14 @@ pub async fn verify_and_store_profile(
 /// if storing failed.
 pub async fn verify_and_apply_post_tombstones(
     storage: &Storage,
-    author: &str,
+    author: &Pubkey,
     tombstones: &[PostTombstone],
     label: &str,
 ) -> TombstoneOutcome {
     let valid: Vec<PostTombstone> = tombstones
         .iter()
         .filter(|t| {
-            if t.author != author || !is_valid_id(&t.id) {
+            if t.author != *author {
                 return false;
             }
             match verify_delete_post_signature(&t.id, &t.author, &t.signature) {
@@ -258,7 +258,7 @@ pub async fn verify_and_apply_post_tombstones(
 
 /// Emit `AppEvent::StageAnnounced` for a stage announcement received from `author` in a
 /// sync summary or a push, only if `author` is its host and signed it.
-pub fn emit_verified_stage(stage: &StageAnnouncement, author: &str, host: &Host, label: &str) {
+pub fn emit_verified_stage(stage: &StageAnnouncement, author: &Pubkey, host: &Host, label: &str) {
     if stage.host_pubkey != author {
         log::warn!("[{label}] ignored stage announcement with another host");
         return;
@@ -293,7 +293,7 @@ pub fn emit_verified_stage(stage: &StageAnnouncement, author: &str, host: &Host,
 
 /// Emit `AppEvent::StageEndedRemote` for the end of a stage received from `author` in a
 /// push, only if `author` is its host and signed it.
-pub fn emit_verified_stage_end(end: &StageEnd, author: &str, host: &Host, label: &str) {
+pub fn emit_verified_stage_end(end: &StageEnd, author: &Pubkey, host: &Host, label: &str) {
     if end.host_pubkey != author {
         log::warn!("[{label}] ignored stage end with another host");
         return;
@@ -316,6 +316,7 @@ mod tests {
 
     use super::*;
     use iroh::SecretKey;
+    use protocol::test_util::*;
     use protocol::{
         InteractionKind, LinkedDevicesAnnouncement, sign_delete_post, sign_interaction,
         sign_linked_devices_announcement, sign_post, sign_profile,
@@ -363,16 +364,16 @@ mod tests {
         assert_eq!(results.len(), 1, "{results:?}");
     }
 
-    fn identity(seed: u8) -> (SecretKey, String) {
+    fn identity(seed: u8) -> (SecretKey, Pubkey) {
         let key = SecretKey::from_bytes(&[seed; 32]);
-        let pubkey = key.public().to_string();
+        let pubkey = Pubkey::from(key.public());
         (key, pubkey)
     }
 
     fn post(key: &SecretKey, content: &str, timestamp: u64) -> Post {
         let mut post = Post {
-            id: String::new(),
-            author: key.public().to_string(),
+            id: Id::default(),
+            author: Pubkey::from(key.public()),
             content: content.to_string(),
             timestamp,
             media: vec![],
@@ -380,7 +381,7 @@ mod tests {
             reply_to_author: None,
             quote_of: None,
             quote_of_author: None,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         sign_post(&mut post, key);
         post
@@ -391,7 +392,7 @@ mod tests {
         Post(Post),
         PostDeletion(PostTombstone),
         Like(Interaction),
-        LikeDeletion(String),
+        LikeDeletion(Id),
     }
 
     #[tokio::test]
@@ -415,7 +416,7 @@ mod tests {
             &items,
             async |storage: &Storage, item: &Item| match item {
                 Item::Post(post) => {
-                    verify_and_store_post(storage, post, LABEL, "me", &host).await;
+                    verify_and_store_post(storage, post, LABEL, &pk("me"), &host).await;
                 }
                 Item::PostDeletion(tombstone) => {
                     verify_and_apply_post_tombstones(
@@ -431,7 +432,7 @@ mod tests {
             async |storage: &Storage| {
                 let mut posts = storage.get_post_ids_by_author(&author).await.unwrap();
                 posts.sort();
-                let tombstones: Vec<String> = storage
+                let tombstones: Vec<Id> = storage
                     .get_post_tombstones(&author, usize::MAX)
                     .await
                     .unwrap()
@@ -451,13 +452,13 @@ mod tests {
         let (other_key, _) = identity(2);
         let like = |target: &Post, n: u32| {
             let mut like = Interaction {
-                id: format!("{n:032x}"),
+                id: Id::from((u128::from(n)).to_be_bytes()),
                 author: author.clone(),
                 kind: InteractionKind::Like,
                 target_post_id: target.id.clone(),
                 target_author: target.author.clone(),
                 timestamp: 1_000 + u64::from(n),
-                signature: String::new(),
+                signature: Signature::default(),
             };
             sign_interaction(&mut like, &key);
             like
@@ -474,7 +475,8 @@ mod tests {
             &items,
             async |storage: &Storage, item: &Item| match item {
                 Item::Like(like) => {
-                    verify_and_store_interaction(storage, like, &author, LABEL, "me", &host).await;
+                    verify_and_store_interaction(storage, like, &author, LABEL, &pk("me"), &host)
+                        .await;
                 }
                 Item::LikeDeletion(id) => {
                     storage
@@ -485,7 +487,7 @@ mod tests {
                 _ => unreachable!(),
             },
             async |storage: &Storage| {
-                let mut likes: Vec<String> = storage
+                let mut likes: Vec<Id> = storage
                     .get_interactions_paged(&author, 100, 0)
                     .await
                     .unwrap()
@@ -510,7 +512,7 @@ mod tests {
                 avatar_ticket: None,
                 visibility: protocol::Visibility::Public,
                 updated_at,
-                signature: String::new(),
+                signature: Signature::default(),
             };
             sign_profile(&mut profile, &author, &key);
             profile
@@ -540,7 +542,7 @@ mod tests {
     #[tokio::test]
     async fn stored_device_list_does_not_depend_on_arrival_order() {
         let (key, master) = identity(1);
-        let node_id = |seed: u8| SecretKey::from_bytes(&[seed; 32]).public().to_string();
+        let node_id = |seed: u8| Pubkey::from(SecretKey::from_bytes(&[seed; 32]).public());
         let list = |version: u64, device: u8| {
             let mut list = LinkedDevicesAnnouncement {
                 master_pubkey: master.clone(),
@@ -551,7 +553,7 @@ mod tests {
                 }],
                 removed: vec![],
                 version,
-                signature: String::new(),
+                signature: Signature::default(),
             };
             sign_linked_devices_announcement(&mut list, &key);
             list

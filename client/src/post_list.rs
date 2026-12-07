@@ -9,7 +9,7 @@ use gpui_kit::{
     ListAlignment, ListOffset, ListState, ParentElement, Styled, Subscription, TestSupportExt,
     Window, div, list, prelude::*, px,
 };
-use protocol::Post;
+use protocol::{Id, Post, Pubkey};
 use std::collections::HashSet;
 
 /// A new page is wanted when the last visible post is this close to the end.
@@ -30,7 +30,7 @@ pub struct PostList {
     /// Whether the first post is scrolled out of view.
     scrolled_away: bool,
     /// The post whose thread this list shows.
-    thread: Option<String>,
+    thread: Option<Id>,
     /// Whether cards name their author; a profile's list leaves out its owner.
     authors: bool,
     list: ListState,
@@ -42,7 +42,7 @@ pub struct PostList {
 
 /// A composer under the post `card`.
 struct InlineComposer {
-    card: String,
+    card: Id,
     composer: Entity<Composer>,
     _events: Subscription,
 }
@@ -84,7 +84,7 @@ impl PostList {
 
     /// Show the thread of the post `id`: oldest first, and without the reply context of
     /// replies to that post.
-    pub fn thread(mut self, id: String) -> Self {
+    pub fn thread(mut self, id: Id) -> Self {
         self.thread = Some(id);
         self
     }
@@ -99,7 +99,7 @@ impl PostList {
     /// open.
     pub fn toggle_composer<V: PostListOwner>(
         owner: &mut V,
-        card: String,
+        card: Id,
         target: ComposeTarget,
         window: &mut Window,
         cx: &mut Context<V>,
@@ -213,11 +213,11 @@ impl PostList {
     /// Insert the posts of `posts` that are newer than every shown post at the top of a
     /// newest-first list. Returns the inserted posts.
     pub fn add_newer(&mut self, posts: Vec<Post>) -> &[Post] {
-        let shown: HashSet<&str> = self.posts.iter().map(|p| p.id.as_str()).collect();
+        let shown: HashSet<&Id> = self.posts.iter().map(|p| &p.id).collect();
         let newest = self.posts.first().map(|p| (p.timestamp, p.id.clone()));
         let mut fresh: Vec<Post> = posts
             .into_iter()
-            .filter(|p| !shown.contains(p.id.as_str()))
+            .filter(|p| !shown.contains(&p.id))
             .filter(|p| {
                 newest
                     .as_ref()
@@ -237,7 +237,7 @@ impl PostList {
     }
 
     /// Remove the post `id`. Returns whether it was shown.
-    pub fn remove(&mut self, id: &str) -> bool {
+    pub fn remove(&mut self, id: &Id) -> bool {
         let Some(ix) = self.posts.iter().position(|p| p.id == id) else {
             return false;
         };
@@ -254,11 +254,11 @@ impl PostList {
     }
 
     /// Remove the reposts of `target` by `author`. Returns whether any was shown.
-    pub fn drop_reposts(&mut self, author: &str, target: &str) -> bool {
-        let reposts: Vec<String> = self
+    pub fn drop_reposts(&mut self, author: &Pubkey, target: &Id) -> bool {
+        let reposts: Vec<Id> = self
             .posts
             .iter()
-            .filter(|p| p.author == author && p.quote_of.as_deref() == Some(target) && is_repost(p))
+            .filter(|p| p.author == author && p.quote_of.as_ref() == Some(target) && is_repost(p))
             .map(|p| p.id.clone())
             .collect();
         for id in &reposts {
@@ -278,13 +278,13 @@ impl PostList {
         let mut fresh = fresh;
         sort(&mut fresh, oldest_first);
         fresh.dedup_by(|a, b| a.id == b.id);
-        let fresh_ids: HashSet<&str> = fresh.iter().map(|p| p.id.as_str()).collect();
-        let last = fresh.last().map(|p| (p.timestamp, p.id.as_str()));
+        let fresh_ids: HashSet<&Id> = fresh.iter().map(|p| &p.id).collect();
+        let last = fresh.last().map(|p| (p.timestamp, &p.id));
         // Whether `post` comes after the range of `fresh`.
         let after_range = |post: &Post| {
             !every
                 && last.is_some_and(|last| {
-                    let position = (post.timestamp, post.id.as_str());
+                    let position = (post.timestamp, &post.id);
                     if oldest_first {
                         position > last
                     } else {
@@ -292,13 +292,11 @@ impl PostList {
                     }
                 })
         };
-        let gone: Vec<String> = self
+        let gone: Vec<Id> = self
             .posts
             .iter()
             .filter(|p| {
-                !fresh_ids.contains(p.id.as_str())
-                    && !after_range(p)
-                    && self.thread.as_deref() != Some(p.id.as_str())
+                !fresh_ids.contains(&p.id) && !after_range(p) && self.thread.as_ref() != Some(&p.id)
             })
             .map(|p| p.id.clone())
             .collect();
@@ -306,12 +304,12 @@ impl PostList {
         for id in &gone {
             self.remove(id);
         }
-        let shown: HashSet<String> = self.posts.iter().map(|p| p.id.clone()).collect();
+        let shown: HashSet<Id> = self.posts.iter().map(|p| p.id.clone()).collect();
         let mut added = Vec::new();
         for post in fresh.into_iter().filter(|p| !shown.contains(&p.id)) {
-            let position = (post.timestamp, post.id.as_str());
+            let position = (post.timestamp, &post.id);
             let ix = self.posts.partition_point(|p| {
-                let shown = (p.timestamp, p.id.as_str());
+                let shown = (p.timestamp, &p.id);
                 if oldest_first {
                     shown < position
                 } else {
@@ -331,10 +329,10 @@ impl PostList {
     /// Add the next page at the end, without the posts already shown: older posts in a
     /// newest-first list, newer ones in an oldest-first list. Returns the added posts.
     pub fn append(&mut self, posts: Vec<Post>) -> &[Post] {
-        let shown: HashSet<&str> = self.posts.iter().map(|p| p.id.as_str()).collect();
+        let shown: HashSet<&Id> = self.posts.iter().map(|p| &p.id).collect();
         let mut older: Vec<Post> = posts
             .into_iter()
-            .filter(|p| !shown.contains(p.id.as_str()))
+            .filter(|p| !shown.contains(&p.id))
             .collect();
         sort(&mut older, self.thread.is_some());
         let start = self.posts.len();
@@ -455,7 +453,7 @@ fn card_actions<V: PostListOwner>(
 
 /// The heading between a thread's post and its replies, with the number of replies
 /// stored.
-fn replies_heading(id: &str, cache: &Entity<Cache>, cx: &App) -> impl IntoElement {
+fn replies_heading(id: &Id, cache: &Entity<Cache>, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let replies = cache
         .read(cx)
@@ -486,8 +484,8 @@ fn sort(posts: &mut [Post], oldest_first: bool) {
 pub fn load_related(posts: &[Post], cache: &Entity<Cache>, cx: &mut App) {
     let mut pubkeys = Vec::new();
     let mut images = Vec::new();
-    let ids: Vec<String> = posts.iter().map(|p| p.id.clone()).collect();
-    let related: Vec<String> = posts
+    let ids: Vec<Id> = posts.iter().map(|p| p.id.clone()).collect();
+    let related: Vec<Id> = posts
         .iter()
         .flat_map(|p| [p.quote_of.clone(), p.reply_to.clone()])
         .flatten()
@@ -496,7 +494,7 @@ pub fn load_related(posts: &[Post], cache: &Entity<Cache>, cx: &mut App) {
         pubkeys.push(post.author.clone());
         pubkeys.extend(post.reply_to_author.clone());
         pubkeys.extend(post.quote_of_author.clone());
-        pubkeys.extend(mentions(&post.content).iter().map(|m| m.pubkey.to_string()));
+        pubkeys.extend(mentions(&post.content).into_iter().map(|m| m.pubkey));
         images.extend(
             post.media
                 .iter()
@@ -518,6 +516,7 @@ pub fn load_related(posts: &[Post], cache: &Entity<Cache>, cx: &mut App) {
 mod tests {
     use super::*;
     use gpui_kit::{AppContext, TestAppContext};
+    use protocol::test_util::*;
 
     struct Holder {
         posts: PostList,
@@ -535,10 +534,11 @@ mod tests {
         fn near_end(&mut self, _: &mut Context<Self>) {}
     }
 
-    fn post(id: &str, timestamp: u64) -> Post {
+    /// A post whose id is `id(name)`.
+    fn post(name: &str, timestamp: u64) -> Post {
         Post {
-            id: id.into(),
-            author: String::new(),
+            id: id(name),
+            author: pk("author"),
             content: String::new(),
             timestamp,
             media: Vec::new(),
@@ -546,12 +546,18 @@ mod tests {
             reply_to_author: None,
             quote_of: None,
             quote_of_author: None,
-            signature: String::new(),
+            signature: Signature::default(),
         }
     }
 
-    fn ids(list: &PostList) -> Vec<&str> {
-        list.posts.iter().map(|p| p.id.as_str()).collect()
+    /// The name `post` was given.
+    fn name(post: &Post) -> String {
+        let bytes = post.id.as_bytes().iter().take_while(|b| **b != 0).copied();
+        String::from_utf8(bytes.collect()).expect("a name")
+    }
+
+    fn ids(list: &PostList) -> Vec<String> {
+        list.posts.iter().map(name).collect()
     }
 
     #[gpui_kit::test]
@@ -564,7 +570,7 @@ mod tests {
             let added: Vec<_> = list
                 .add_newer(vec![post("b", 2), post("d", 4), post("c", 2)])
                 .iter()
-                .map(|p| p.id.clone())
+                .map(name)
                 .collect();
             assert_eq!(added, ["d", "c", "b"]);
             // Only posts newer than the newest shown go on top.
@@ -588,10 +594,7 @@ mod tests {
             list.append(vec![post("e", 5), post("d", 4), post("c", 3), post("b", 2)]);
             // "d" was deleted and "f" is new; "b" is after the range and stays.
             let (added, every) = list.merge_head(vec![post("f", 6), post("e", 5), post("c", 3)], 3);
-            assert_eq!(
-                added.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-                ["f"]
-            );
+            assert_eq!(added.iter().map(name).collect::<Vec<_>>(), ["f"]);
             assert!(!every);
             assert_eq!(ids(list), ["f", "e", "c", "b"]);
             assert_eq!(list.list.item_count(), 4);
@@ -606,7 +609,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_thread_keeps_its_post_and_orders_replies_oldest_first(cx: &mut TestAppContext) {
         let holder = cx.new(|cx| Holder {
-            posts: PostList::new(cx.new(Cache::new), cx).thread("p".into()),
+            posts: PostList::new(cx.new(Cache::new), cx).thread(id("p")),
         });
         holder.update(cx, |holder, _| {
             let list = &mut holder.posts;
@@ -614,10 +617,7 @@ mod tests {
             list.append(vec![post("r3", 4), post("r1", 2)]);
             assert_eq!(ids(list), ["p", "r1", "r3"]);
             let (added, every) = list.merge_head(vec![post("r2", 3), post("r3", 4)], 50);
-            assert_eq!(
-                added.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-                ["r2"]
-            );
+            assert_eq!(added.iter().map(name).collect::<Vec<_>>(), ["r2"]);
             assert!(every);
             assert_eq!(ids(list), ["p", "r2", "r3"]);
             assert_eq!(list.list.item_count(), 3);

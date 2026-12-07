@@ -4,6 +4,7 @@ use image::{ImageDecoder, ImageReader};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
+use protocol::Pubkey;
 use std::io::Cursor;
 use std::ops::Range;
 
@@ -11,7 +12,7 @@ use std::ops::Range;
 pub const AUTO_FETCH_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Length of a hex pubkey.
-const PUBKEY_HEX_LEN: usize = 64;
+const PUBKEY_HEX_LEN: usize = 2 * Pubkey::LEN;
 
 pub fn is_image(mime_type: &str) -> bool {
     mime_type.starts_with("image/")
@@ -239,14 +240,14 @@ pub fn format_size(bytes: u64) -> String {
 }
 
 /// A mention in post text: the byte range of `@<pubkey>` and the pubkey.
-pub struct Mention<'a> {
+pub struct Mention {
     pub range: Range<usize>,
-    pub pubkey: &'a str,
+    pub pubkey: Pubkey,
 }
 
 /// The mentions in `text`: `@` followed by exactly 64 hex digits, as
 /// `protocol::parse_mentions` reads them.
-pub fn mentions(text: &str) -> Vec<Mention<'_>> {
+pub fn mentions(text: &str) -> Vec<Mention> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut i = 0;
@@ -257,10 +258,12 @@ pub fn mentions(text: &str) -> Vec<Mention<'_>> {
             while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
                 end += 1;
             }
-            if end - start == PUBKEY_HEX_LEN {
+            if end - start == PUBKEY_HEX_LEN
+                && let Ok(pubkey) = text[start..end].to_lowercase().parse()
+            {
                 found.push(Mention {
                     range: i..end,
-                    pubkey: &text[start..end],
+                    pubkey,
                 });
             }
             i = end.max(i + 1);
@@ -275,8 +278,8 @@ pub fn mentions(text: &str) -> Vec<Mention<'_>> {
 const MENTION_SCHEME: &str = "mention:";
 
 /// The pubkey a mention link of `body_markdown` points to; `None` for any other URL.
-pub fn mention_link_pubkey(url: &str) -> Option<&str> {
-    url.strip_prefix(MENTION_SCHEME)
+pub fn mention_link_pubkey(url: &str) -> Option<Pubkey> {
+    url.strip_prefix(MENTION_SCHEME)?.parse().ok()
 }
 
 /// CommonMark (0.31.2) that renders the post or message `text` literally:
@@ -289,7 +292,7 @@ pub fn mention_link_pubkey(url: &str) -> Option<&str> {
 ///   punctuation left outside;
 /// - a mention becomes a link to `mention:<pubkey>` labelled `@` and the name `name_of`
 ///   gives.
-pub fn body_markdown(text: &str, name_of: impl Fn(&str) -> String) -> String {
+pub fn body_markdown(text: &str, name_of: impl Fn(&Pubkey) -> String) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = String::with_capacity(text.len() * 2);
     let blank = |line: &str| line.trim().is_empty();
@@ -329,7 +332,7 @@ fn url_len(text: &str) -> Option<usize> {
     (url.len() > "https://".len()).then_some(url.len())
 }
 
-fn push_line(out: &mut String, line: &str, name_of: &impl Fn(&str) -> String) {
+fn push_line(out: &mut String, line: &str, name_of: &impl Fn(&Pubkey) -> String) {
     let mentions = mentions(line);
     let mut mentions = mentions.iter().peekable();
     let mut plain_start = 0;
@@ -338,10 +341,10 @@ fn push_line(out: &mut String, line: &str, name_of: &impl Fn(&str) -> String) {
         if let Some(mention) = mentions.next_if(|m| m.range.start == i) {
             push_escaped(out, &line[plain_start..i]);
             out.push_str("[@");
-            push_escaped(out, &name_of(mention.pubkey));
+            push_escaped(out, &name_of(&mention.pubkey));
             out.push_str("](");
             out.push_str(MENTION_SCHEME);
-            out.push_str(mention.pubkey);
+            out.push_str(&mention.pubkey.to_string());
             out.push(')');
             i = mention.range.end;
             plain_start = i;
@@ -481,7 +484,7 @@ mod tests {
         let text = format!("hi @{PK} and @{PK}0 and @abc");
         let found = mentions(&text);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].pubkey, PK);
+        assert_eq!(found[0].pubkey.to_string(), PK);
         assert_eq!(&text[found[0].range.clone()], format!("@{PK}"));
     }
 
@@ -499,7 +502,10 @@ mod tests {
 
     #[test]
     fn mention_links_name_the_pubkey() {
-        assert_eq!(mention_link_pubkey(&format!("mention:{PK}")), Some(PK));
+        assert_eq!(
+            mention_link_pubkey(&format!("mention:{PK}")),
+            PK.parse().ok()
+        );
         assert_eq!(mention_link_pubkey("https://example.com"), None);
     }
 

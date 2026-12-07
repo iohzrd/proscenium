@@ -3,7 +3,7 @@ use crate::error::AppError;
 use crate::preferences;
 use crate::types::CallState;
 use iroh::EndpointId;
-use protocol::{DmPayload, short_id};
+use protocol::{DmPayload, Id, Pubkey, short_id};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -43,8 +43,8 @@ pub(super) enum PeerNotice {
 
 /// Active call state tracked by the handler.
 pub(crate) struct ActiveCall {
-    pub(super) call_id: String,
-    pub(super) peer_pubkey: String,
+    pub(super) call_id: Id,
+    pub(super) peer_pubkey: Pubkey,
     /// The peer's device in this call: for an incoming call the device that sent the
     /// offer, for an outgoing call the device that answered. Call signals go to this
     /// device, and the audio connection runs between it and this device.
@@ -65,16 +65,16 @@ pub(crate) struct ActiveCall {
 
 impl ActiveCall {
     pub(super) fn new(
-        call_id: &str,
-        peer_pubkey: &str,
+        call_id: &Id,
+        peer_pubkey: &Pubkey,
         peer_device: Option<EndpointId>,
         outgoing: bool,
     ) -> Self {
         let cancel = CancellationToken::new();
         let phase_timeout = cancel.child_token();
         Self {
-            call_id: call_id.to_string(),
-            peer_pubkey: peer_pubkey.to_string(),
+            call_id: call_id.clone(),
+            peer_pubkey: peer_pubkey.clone(),
             peer_device,
             outgoing,
             phase: if outgoing {
@@ -126,7 +126,7 @@ impl super::CallHandler {
     /// answers. The `active_call` lock must not be held by the caller.
     pub(super) async fn send_signal(
         &self,
-        peer_pubkey: &str,
+        peer_pubkey: &Pubkey,
         device: Option<EndpointId>,
         payload: DmPayload,
     ) -> Result<(), AppError> {
@@ -142,7 +142,7 @@ impl super::CallHandler {
     /// Returns false if no call was ended.
     pub(super) async fn end_call_if(
         &self,
-        call_id: &str,
+        call_id: &Id,
         condition: impl FnOnce(&ActiveCall) -> bool,
         state: CallState,
         notice: PeerNotice,
@@ -166,7 +166,7 @@ impl super::CallHandler {
     /// End the call `call_id` if it is the active call. Returns false otherwise.
     pub(super) async fn end_call(
         &self,
-        call_id: &str,
+        call_id: &Id,
         state: CallState,
         notice: PeerNotice,
     ) -> bool {
@@ -220,14 +220,14 @@ impl super::CallHandler {
     /// the `active_call` lock.
     pub(super) fn spawn_phase_timeout(
         &self,
-        call_id: &str,
+        call_id: &Id,
         token: CancellationToken,
         after: Duration,
         state: CallState,
         notice: PeerNotice,
     ) {
         let handler = self.clone();
-        let call_id = call_id.to_string();
+        let call_id = call_id.clone();
         tokio::spawn(async move {
             tokio::select! {
                 _ = token.cancelled() => {}
@@ -332,12 +332,13 @@ impl super::CallHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::test_util::*;
 
     #[test]
     fn new_call_phase_follows_direction_and_enter_phase_replaces_timeout() {
-        let mut outgoing = ActiveCall::new("id", "peer", None, true);
+        let mut outgoing = ActiveCall::new(&id("id"), &pk("peer"), None, true);
         assert_eq!(outgoing.phase, CallPhase::Ringing);
-        let incoming = ActiveCall::new("id", "peer", None, false);
+        let incoming = ActiveCall::new(&id("id"), &pk("peer"), None, false);
         assert_eq!(incoming.phase, CallPhase::Incoming);
 
         let ring_timeout = outgoing.phase_timeout.clone();

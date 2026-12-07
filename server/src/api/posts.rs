@@ -4,7 +4,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use protocol::{InteractionsResponse, PostSearchResponse, PostsResponse};
+use protocol::{Id, InteractionsResponse, PostSearchResponse, PostsResponse, Pubkey};
 use serde::Deserialize;
 
 /// Maximum number of interactions returned for one post.
@@ -26,7 +26,7 @@ struct SearchParams {
 /// Posts of one user. Empty unless the user has an active public registration.
 async fn get_user_posts(
     State(state): State<AppState>,
-    Path(pubkey): Path<String>,
+    Path(pubkey): Path<Pubkey>,
     Query(params): Query<UserPostsParams>,
 ) -> Result<Json<PostsResponse>, StatusCode> {
     let limit = clamp_limit(params.limit, 50, 200);
@@ -66,7 +66,7 @@ async fn search_posts(
 /// an active public registration.
 async fn get_post_interactions(
     State(state): State<AppState>,
-    Path((author, post_id)): Path<(String, String)>,
+    Path((author, post_id)): Path<(Pubkey, Id)>,
 ) -> Result<Json<InteractionsResponse>, StatusCode> {
     let (interactions, like_count) = state
         .storage

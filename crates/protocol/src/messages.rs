@@ -1,6 +1,7 @@
 use crate::dm::StoredMessage;
+use crate::ids::{Id, Pubkey, Signature};
 use crate::signing::{
-    VerifiedIdentity, canonical_bytes, signature_to_hex, verify_identity_response, verify_signed_by,
+    VerifiedIdentity, canonical_bytes, sign_bytes, verify_identity_response, verify_signed_by,
 };
 use crate::stage::StageTicket;
 use crate::types::{
@@ -19,44 +20,44 @@ pub const MAX_LINKED_DEVICES: usize = 16;
 pub const MAX_REMOVED_DEVICES: usize = 16;
 /// Maximum byte length of a device name in a `LinkedDevicesAnnouncement`.
 pub const MAX_DEVICE_NAME_LEN: usize = 64;
-/// Maximum byte length of the JSON of a `LinkedDevicesAnnouncement` that passes
-/// `verify_linked_devices_announcement`: `MAX_LINKED_DEVICES` entries whose names of
-/// `MAX_DEVICE_NAME_LEN` bytes are escaped as `\u00XX` (6 bytes per byte),
-/// `MAX_REMOVED_DEVICES` NodeIds, and under 1 KiB of other fields.
-pub const MAX_ANNOUNCEMENT_JSON_LEN: usize =
-    MAX_LINKED_DEVICES * (6 * MAX_DEVICE_NAME_LEN + 256) + MAX_REMOVED_DEVICES * 128 + 1024;
+/// Maximum encoded length of a `LinkedDevicesAnnouncement` that passes
+/// `verify_linked_devices_announcement`: `MAX_LINKED_DEVICES` entries of a NodeId, a name of
+/// `MAX_DEVICE_NAME_LEN` bytes and a timestamp, `MAX_REMOVED_DEVICES` NodeIds, and under
+/// 1 KiB of other fields. Each entry is given 128 bytes beyond its name, each NodeId 128.
+pub const MAX_ANNOUNCEMENT_LEN: usize =
+    MAX_LINKED_DEVICES * (MAX_DEVICE_NAME_LEN + 128) + MAX_REMOVED_DEVICES * 128 + 1024;
 
 /// Signed announcement listing all of a user's linked devices.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinkedDevicesAnnouncement {
     /// The user's identity (master public key).
-    pub master_pubkey: String,
+    pub master_pubkey: Pubkey,
     /// All currently active devices.
     pub devices: Vec<DeviceEntry>,
     /// NodeIds of devices removed from the identity, newest first. None is in `devices`.
     /// A device that finds its own NodeId here deletes its data.
-    pub removed: Vec<String>,
+    pub removed: Vec<Pubkey>,
     /// Creation time (Unix timestamp ms). Receivers keep the announcement with the
     /// highest version.
     pub version: u64,
     /// Ed25519 signature by the master key over the canonical bytes.
-    pub signature: String,
+    pub signature: Signature,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GossipMessage {
     NewPost(Post),
     DeletePost {
-        id: String,
-        author: String,
-        signature: String,
+        id: Id,
+        author: Pubkey,
+        signature: Signature,
     },
     ProfileUpdate(Profile),
     NewInteraction(Interaction),
     DeleteInteraction {
-        id: String,
-        author: String,
-        signature: String,
+        id: Id,
+        author: Pubkey,
+        signature: Signature,
     },
     LinkedDevices(LinkedDevicesAnnouncement),
     /// Lightweight keep-alive so followers know the connection is still
@@ -65,19 +66,19 @@ pub enum GossipMessage {
     /// Host announces a new live audio Stage room on their feed topic.
     /// `signature` is made by the host's master key; see `verify_stage_announcement`.
     StageAnnouncement {
-        stage_id: String,
+        stage_id: Id,
         title: String,
         ticket: crate::stage::StageTicket,
-        host_pubkey: String,
+        host_pubkey: Pubkey,
         started_at: u64,
-        signature: String,
+        signature: Signature,
     },
     /// Host signals the Stage room has ended.
     /// `signature` is made by the host's master key; see `verify_stage_ended`.
     StageEnded {
-        stage_id: String,
-        host_pubkey: String,
-        signature: String,
+        stage_id: Id,
+        host_pubkey: Pubkey,
+        signature: Signature,
     },
 }
 
@@ -94,15 +95,15 @@ pub struct IdentityResponse {
     pub profile: Option<Profile>,
 }
 
-pub fn user_feed_topic(pubkey: &str) -> TopicId {
+pub fn user_feed_topic(pubkey: &Pubkey) -> TopicId {
     let mut hasher = Sha256::new();
-    hasher.update(b"proscenium-feed-v2:");
+    hasher.update(b"proscenium-feed-v3:");
     hasher.update(pubkey.as_bytes());
     TopicId::from_bytes(hasher.finalize().into())
 }
 
 /// Single ALPN for all peer-to-peer protocol messages (sync, push, follow requests).
-pub const PEER_ALPN: &[u8] = b"proscenium/peer/2";
+pub const PEER_ALPN: &[u8] = b"proscenium/peer/3";
 
 pub const MAX_PUSH_POSTS: usize = 50;
 pub const MAX_PUSH_INTERACTIONS: usize = 200;
@@ -121,12 +122,12 @@ pub enum PeerRequest {
     FollowersListRequest,
     /// Device linking: the new device sends the one-time secret of the link code. After
     /// the user confirmed the link code on it, the existing device answers with the
-    /// `LinkBundleData` JSON on the same stream.
+    /// encoded `LinkBundleData` on the same stream.
     LinkRequest {
         /// `LinkQrPayload::secret` (URL-safe base64 without padding).
         secret: String,
         /// NodeId of the transport key that the new device generated for the identity.
-        node_id: String,
+        node_id: Pubkey,
         /// Name under which the existing device stores the new device.
         device_name: String,
     },
@@ -159,23 +160,19 @@ pub enum PeerResponse {
 /// Pushed from author to follower/mutual.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PushMessage {
-    pub author: String,
+    pub author: Pubkey,
     pub posts: Vec<Post>,
     pub interactions: Vec<Interaction>,
     pub profile: Option<Profile>,
     /// The author's signed device list, so a receiver that missed a device list change
     /// learns the current NodeIds.
-    #[serde(default)]
     pub announcement: Option<LinkedDevicesAnnouncement>,
     /// Signed deletions of the author's posts.
-    #[serde(default)]
     pub tombstones: Vec<PostTombstone>,
     /// A live stage of the author, signed. Hosts that are not Public announce stages by
     /// push, as they have no gossip topic.
-    #[serde(default)]
     pub stage: Option<StageAnnouncement>,
     /// The end of a stage of the author, signed.
-    #[serde(default)]
     pub stage_ended: Option<StageEnd>,
 }
 
@@ -183,40 +180,40 @@ pub struct PushMessage {
 /// `sign_stage_ended` and is verified with `verify_stage_ended`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StageEnd {
-    pub stage_id: String,
-    pub host_pubkey: String,
-    pub signature: String,
+    pub stage_id: Id,
+    pub host_pubkey: Pubkey,
+    pub signature: Signature,
 }
 
 /// A signed deletion of one post. `signature` is the output of `sign_delete_post`
 /// and is verified with `verify_delete_post_signature`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PostTombstone {
-    pub id: String,
-    pub author: String,
-    pub signature: String,
+    pub id: Id,
+    pub author: Pubkey,
+    pub signature: Signature,
 }
 
 /// Acknowledgment from recipient.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PushAck {
-    pub received_post_ids: Vec<String>,
-    pub received_interaction_ids: Vec<String>,
+    pub received_post_ids: Vec<Id>,
+    pub received_interaction_ids: Vec<Id>,
 }
 
 /// Follow request from one user to another (for Listed visibility).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FollowRequest {
     /// The requester's master pubkey (permanent identity).
-    pub requester: String,
+    pub requester: Pubkey,
     /// The master pubkey of the user being asked. Signed, so a request for one
     /// user is rejected by every other user.
-    pub target: String,
+    pub target: Pubkey,
     /// When the request was created (Unix ms). Signed; receivers reject values
     /// further than `MAX_TIMESTAMP_DRIFT_MS` from their clock.
     pub timestamp: u64,
     /// Signed by the requester's master key over `(requester, target, timestamp)`.
-    pub signature: String,
+    pub signature: Signature,
     /// The requester's identity. Its signed device list must contain the sending NodeId.
     pub identity: IdentityResponse,
 }
@@ -231,7 +228,7 @@ pub enum FollowResponse {
 /// Response to a FollowsListRequest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FollowsListResponse {
-    pub pubkey: String,
+    pub pubkey: Pubkey,
     pub follows: Vec<SocialGraphEntry>,
     /// True if the user has hidden their follow list.
     pub hidden: bool,
@@ -240,7 +237,7 @@ pub struct FollowsListResponse {
 /// Response to a FollowersListRequest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FollowersListResponse {
-    pub pubkey: String,
+    pub pubkey: Pubkey,
     pub followers: Vec<SocialGraphEntry>,
     /// True if the user has hidden their followers list.
     pub hidden: bool,
@@ -249,7 +246,7 @@ pub struct FollowersListResponse {
 /// Phase 1: Client sends summary of what it has for an author.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncRequest {
-    pub author: String,
+    pub author: Pubkey,
     pub post_count: u64,
     pub interaction_count: u64,
     /// Newest post timestamp the client has for this author (0 = no posts).
@@ -257,7 +254,7 @@ pub struct SyncRequest {
     /// Newest interaction timestamp the client has for this author (0 = no interactions).
     pub newest_interaction_timestamp: u64,
     /// `post_ids_digest` over the post ids the client stores for this author.
-    pub post_ids_digest: String,
+    pub post_ids_digest: [u8; 32],
     /// Number of deletion records the client stores for this author.
     pub tombstone_count: u64,
     /// Earliest timestamp of the posts and interactions the requester stores. The
@@ -275,47 +272,45 @@ pub const MAX_SYNC_IDS: usize = 50_000;
 /// Maximum number of tombstones a responder streams in one sync.
 pub const MAX_SYNC_TOMBSTONES: usize = 10_000;
 
-/// Hex SHA-256 over `ids` sorted ascending, each followed by a newline.
+/// SHA-256 over the bytes of `ids` sorted ascending.
 /// Two peers hold the same set of post ids exactly when their digests are equal.
-pub fn post_ids_digest(ids: &mut [String]) -> String {
+pub fn post_ids_digest(ids: &mut [Id]) -> [u8; 32] {
     ids.sort_unstable();
     let mut hasher = Sha256::new();
     for id in ids.iter() {
         hasher.update(id.as_bytes());
-        hasher.update(b"\n");
     }
-    hex::encode(hasher.finalize())
+    hasher.finalize().into()
 }
 
 /// A live stage announcement, included in sync responses so peers that
 /// come online after the gossip broadcast can still discover active stages.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StageAnnouncement {
-    pub stage_id: String,
+    pub stage_id: Id,
     pub title: String,
     pub ticket: StageTicket,
-    pub host_pubkey: String,
+    pub host_pubkey: Pubkey,
     pub started_at: u64,
     /// Signature by the host's master key; see `verify_stage_announcement`.
-    #[serde(default)]
-    pub signature: String,
+    pub signature: Signature,
 }
 
-const STAGE_ANNOUNCEMENT_TAG: &str = "proscenium/stage-announcement/2";
-const STAGE_ENDED_TAG: &str = "proscenium/stage-ended/2";
+const STAGE_ANNOUNCEMENT_TAG: &str = "proscenium/stage-announcement/3";
+const STAGE_ENDED_TAG: &str = "proscenium/stage-ended/3";
 
 fn stage_announcement_signing_bytes(
-    stage_id: &str,
+    stage_id: &Id,
     title: &str,
     ticket: &StageTicket,
-    host_pubkey: &str,
+    host_pubkey: &Pubkey,
     started_at: u64,
 ) -> Vec<u8> {
     canonical_bytes(&(
         STAGE_ANNOUNCEMENT_TAG,
         stage_id,
         title,
-        ticket.to_string(),
+        ticket,
         host_pubkey,
         started_at,
     ))
@@ -324,15 +319,15 @@ fn stage_announcement_signing_bytes(
 /// Sign a stage announcement with the host's master key. `host_pubkey` is the host's
 /// master pubkey.
 pub fn sign_stage_announcement(
-    stage_id: &str,
+    stage_id: &Id,
     title: &str,
     ticket: &StageTicket,
-    host_pubkey: &str,
+    host_pubkey: &Pubkey,
     started_at: u64,
     master_key: &SecretKey,
-) -> String {
+) -> Signature {
     let bytes = stage_announcement_signing_bytes(stage_id, title, ticket, host_pubkey, started_at);
-    signature_to_hex(&master_key.sign(&bytes))
+    sign_bytes(master_key, &bytes)
 }
 
 /// Oldest stage start time accepted in an announcement, relative to the local clock.
@@ -343,15 +338,15 @@ pub const MAX_STAGE_ANNOUNCEMENT_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 /// `MAX_TIMESTAMP_DRIFT_MS` in the future and at most `MAX_STAGE_ANNOUNCEMENT_AGE_MS` in
 /// the past, and `signature` was made by the key `host_pubkey`.
 pub fn verify_stage_announcement(
-    stage_id: &str,
+    stage_id: &Id,
     title: &str,
     ticket: &StageTicket,
-    host_pubkey: &str,
+    host_pubkey: &Pubkey,
     started_at: u64,
-    signature: &str,
+    signature: &Signature,
 ) -> Result<(), String> {
     ticket.verify()?;
-    if ticket.stage_id != stage_id || ticket.host_pubkey != host_pubkey || ticket.title != title {
+    if ticket.stage_id != *stage_id || ticket.host_pubkey != *host_pubkey || ticket.title != title {
         return Err("stage ticket differs from the announcement".to_string());
     }
     let now = crate::validation::now_millis();
@@ -369,16 +364,16 @@ pub fn verify_stage_announcement(
 }
 
 /// Sign a stage-ended message with the host's master key.
-pub fn sign_stage_ended(stage_id: &str, host_pubkey: &str, master_key: &SecretKey) -> String {
+pub fn sign_stage_ended(stage_id: &Id, host_pubkey: &Pubkey, master_key: &SecretKey) -> Signature {
     let bytes = canonical_bytes(&(STAGE_ENDED_TAG, stage_id, host_pubkey));
-    signature_to_hex(&master_key.sign(&bytes))
+    sign_bytes(master_key, &bytes)
 }
 
 /// Verify that a stage-ended `signature` was made by the key `host_pubkey`.
 pub fn verify_stage_ended(
-    stage_id: &str,
-    host_pubkey: &str,
-    signature: &str,
+    stage_id: &Id,
+    host_pubkey: &Pubkey,
+    signature: &Signature,
 ) -> Result<(), String> {
     verify_signed_by(
         host_pubkey,
@@ -401,14 +396,11 @@ pub struct SyncSummary {
     pub mode: SyncMode,
     pub profile: Option<Profile>,
     /// If the peer is currently hosting a live stage, included here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_stage: Option<StageAnnouncement>,
     /// The responder's signed device list, so a requester that missed a device list change
     /// learns the current NodeIds.
-    #[serde(default)]
     pub announcement: Option<LinkedDevicesAnnouncement>,
     /// Number of deletion records the responder stores for the requested author.
-    #[serde(default)]
     pub server_tombstone_count: u64,
 }
 
@@ -423,7 +415,7 @@ pub enum SyncMode {
 }
 
 /// Streamed frame over the QUIC bi-stream.
-/// Length-prefixed: [4-byte big-endian len][JSON payload].
+/// Length-prefixed: [4-byte big-endian len][encoded frame].
 /// A zero-length frame signals end of stream.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum SyncFrame {
@@ -464,27 +456,26 @@ pub enum DeviceSyncFrame {
     /// Direct messages the receiver's vector does not list.
     DirectMessages(Vec<StoredMessage>),
     /// Ids of deleted own interactions the receiver's vector does not list.
-    InteractionTombstones(Vec<String>),
+    InteractionTombstones(Vec<Id>),
 }
 
-const FOLLOW_REQUEST_TAG: &str = "proscenium/follow-request/2";
+const FOLLOW_REQUEST_TAG: &str = "proscenium/follow-request/3";
 
 /// Canonical bytes for signing a follow request.
-fn follow_request_signing_bytes(requester: &str, target: &str, timestamp: u64) -> Vec<u8> {
+fn follow_request_signing_bytes(requester: &Pubkey, target: &Pubkey, timestamp: u64) -> Vec<u8> {
     canonical_bytes(&(FOLLOW_REQUEST_TAG, requester, target, timestamp))
 }
 
 /// Sign a follow request from `requester` to `target` (both master pubkeys) with the
 /// requester's master key.
 pub fn sign_follow_request(
-    requester: &str,
-    target: &str,
+    requester: &Pubkey,
+    target: &Pubkey,
     timestamp: u64,
     master_key: &SecretKey,
-) -> String {
+) -> Signature {
     let bytes = follow_request_signing_bytes(requester, target, timestamp);
-    let sig = master_key.sign(&bytes);
-    signature_to_hex(&sig)
+    sign_bytes(master_key, &bytes)
 }
 
 /// Verify a follow request received from `remote_node_id` by the user `my_master_pubkey`.
@@ -495,10 +486,10 @@ pub fn sign_follow_request(
 /// signature was made by the key `requester`.
 pub fn verify_follow_request(
     req: &FollowRequest,
-    remote_node_id: &str,
-    my_master_pubkey: &str,
+    remote_node_id: &Pubkey,
+    my_master_pubkey: &Pubkey,
 ) -> Result<VerifiedIdentity, String> {
-    if req.target != my_master_pubkey {
+    if req.target != *my_master_pubkey {
         return Err("follow request is addressed to another user".to_string());
     }
     if !is_recent_timestamp(req.timestamp) {

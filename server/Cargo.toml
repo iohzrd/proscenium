@@ -10,7 +10,7 @@ name = "proscenium-server"
 path = "src/main.rs"
 
 [dependencies]
-protocol = { path = "../crates/protocol" }
+protocol = { path = "../crates/protocol", features = ["sqlx"] }
 iroh = { workspace = true }
 iroh-gossip = { workspace = true }
 serde = { workspace = true }
@@ -30,3 +30,6 @@ getrandom = { workspace = true }
 maud = { version = "0.27", features = ["axum"] }
 url = { workspace = true }
 
+
+[dev-dependencies]
+protocol = { path = "../crates/protocol", features = ["sqlx", "test-util"] }

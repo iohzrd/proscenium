@@ -4,7 +4,7 @@ use super::pipeline::{BACKOFF_INITIAL, BACKOFF_MAX, STREAM_IDLE_TIMEOUT, open_au
 use super::{CLOSE_NORMAL, CONN_TYPE_LISTENER};
 use crate::audio::read_audio_frame;
 use iroh::{Endpoint, EndpointId};
-use protocol::short_id;
+use protocol::{Pubkey, short_id};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) struct RelayConfig {
     pub(super) endpoint: Endpoint,
     /// The host's transport NodeId. A relay always reads the mixed stream from the host.
-    pub(super) host_node_id: String,
+    pub(super) host_node_id: Pubkey,
     pub(super) signer: Arc<ControlSigner>,
     /// Downstream listeners subscribe to this fanout.
     pub(super) fanout: Arc<Fanout>,
@@ -27,10 +27,7 @@ pub(super) struct RelayConfig {
 /// The frames keep the host's header and checkpoint data, so downstream listeners verify
 /// the stream against the host key.
 pub(super) async fn run_relay_upstream(config: RelayConfig) {
-    let Ok(host_id) = config.host_node_id.parse::<EndpointId>() else {
-        log::error!("[stage-relay] invalid host node id");
-        return;
-    };
+    let host_id = EndpointId::from(&config.host_node_id);
     let mut backoff = BACKOFF_INITIAL;
 
     loop {

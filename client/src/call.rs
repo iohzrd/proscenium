@@ -17,6 +17,7 @@ use gpui_kit::{
 use node::error::CmdResult;
 use node::types::CallState;
 use node::{AppState, api};
+use protocol::{Id, Pubkey};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,8 +37,8 @@ struct Devices {
 
 /// One call, from its first state to its end; the next call gets a new view.
 pub struct CallView {
-    call_id: String,
-    peer: String,
+    call_id: Id,
+    peer: Pubkey,
     state: CallState,
     cache: Entity<Cache>,
     muted: bool,
@@ -52,8 +53,8 @@ pub struct CallView {
 
 impl CallView {
     pub fn new(
-        call_id: String,
-        peer: String,
+        call_id: Id,
+        peer: Pubkey,
         state: CallState,
         cache: Entity<Cache>,
         cx: &mut Context<Self>,
@@ -75,7 +76,7 @@ impl CallView {
         this
     }
 
-    pub fn call_id(&self) -> &str {
+    pub fn call_id(&self) -> &Id {
         &self.call_id
     }
 
@@ -426,6 +427,7 @@ mod tests {
     use node::host::AppEvent;
     use node::types::CallEvent;
     use protocol::short_id;
+    use protocol::test_util::*;
 
     /// Calls are not placed or answered here: answering opens the microphone. The node's
     /// call events are delivered as it would emit them.
@@ -435,10 +437,10 @@ mod tests {
         let mut node = TestNode::start(cx);
         node.set_profile("Tess");
         let (window, app) = open(cx, node.take_events());
-        let peer = iroh::SecretKey::generate().public().to_string();
-        let emit = |call_id: &str, state: CallState| {
+        let peer = pk("peer");
+        let emit = |call_id: &Id, state: CallState| {
             node.emit(AppEvent::CallState(CallEvent {
-                call_id: call_id.into(),
+                call_id: call_id.clone(),
                 peer_pubkey: peer.clone(),
                 state,
             }))
@@ -448,7 +450,7 @@ mod tests {
             call(cx).map(|call| call.read_with(cx, |call, _| call.status_text()))
         };
 
-        emit("first", CallState::Incoming);
+        emit(&id("first"), CallState::Incoming);
         wait_until(cx, |cx| shows(window, "call-overlay", cx));
         assert_eq!(status(cx).as_deref(), Some("Incoming call"));
         assert!(shows(window, "call-answer", cx));
@@ -463,7 +465,7 @@ mod tests {
         });
         assert!(shows(window, "call-error", cx));
 
-        emit("first", CallState::Active);
+        emit(&id("first"), CallState::Active);
         wait_until(cx, |cx| status(cx).as_deref() == Some("0:00"));
         assert!(call(cx).is_some_and(|call| call == first));
         cx.executor().advance_clock(Duration::from_secs(61));
@@ -471,20 +473,20 @@ mod tests {
         assert!(shows(window, "call-hangup", cx));
         assert!(!shows(window, "call-answer", cx));
 
-        emit("first", CallState::Ended);
+        emit(&id("first"), CallState::Ended);
         wait_until(cx, |cx| status(cx).as_deref() == Some("Call ended"));
         cx.executor().advance_clock(END_DISPLAY);
         assert!(!shows(window, "call-overlay", cx));
 
         // A new call starts afresh; a call ending does not remove the next one.
-        emit("second", CallState::Ringing);
+        emit(&id("second"), CallState::Ringing);
         wait_until(cx, |cx| status(cx).as_deref() == Some("Calling..."));
         let second = call(cx).expect("the call");
         assert!(second.read_with(cx, |call, _| call.error().is_none()));
         assert!(shows(window, "call-cancel", cx));
-        emit("second", CallState::Failed);
+        emit(&id("second"), CallState::Failed);
         wait_until(cx, |cx| status(cx).as_deref() == Some("Call failed"));
-        emit("third", CallState::Incoming);
+        emit(&id("third"), CallState::Incoming);
         wait_until(cx, |cx| status(cx).as_deref() == Some("Incoming call"));
         cx.executor().advance_clock(END_DISPLAY);
         assert!(shows(window, "call-overlay", cx));

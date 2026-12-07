@@ -1,6 +1,7 @@
 use crate::error::AppError;
 use crate::storage::Storage;
 use crate::types::ServerEntry;
+use protocol::Pubkey;
 use sqlx::Row;
 
 const SERVER_COLUMNS: &str = "url, name, description, node_id, registered_at, visibility, added_at";
@@ -30,7 +31,7 @@ impl Storage {
         url: &str,
         name: &str,
         description: &str,
-        node_id: &str,
+        node_id: &Pubkey,
     ) -> Result<(), AppError> {
         let now = protocol::now_millis() as i64;
         sqlx::query(
@@ -80,7 +81,7 @@ impl Storage {
         url: &str,
         name: &str,
         description: &str,
-        node_id: &str,
+        node_id: &Pubkey,
     ) -> Result<(), AppError> {
         let result = sqlx::query(
             "UPDATE servers SET name = ?2, description = ?3, node_id = ?4 WHERE url = ?1",

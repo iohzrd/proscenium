@@ -1,6 +1,7 @@
 use crate::error::CmdResult;
 use crate::state::AppState;
 use crate::types::StageState;
+use protocol::Pubkey;
 use std::sync::Arc;
 
 pub async fn create_stage(state: &Arc<AppState>, title: String) -> CmdResult<String> {
@@ -28,26 +29,26 @@ pub async fn get_stage_state(state: &Arc<AppState>) -> CmdResult<Option<StageSta
     Ok(state.stage().actor_handle().get_state().await)
 }
 
-pub async fn stage_promote_speaker(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
+pub async fn stage_promote_speaker(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {
     state.stage().actor_handle().promote_speaker(pubkey).await
 }
 
-pub async fn stage_demote_speaker(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
+pub async fn stage_demote_speaker(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {
     state.stage().actor_handle().demote_speaker(pubkey).await
 }
 
 /// Remove a participant from the stage (host or co-host).
-pub async fn stage_kick(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
+pub async fn stage_kick(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {
     state.stage().actor_handle().kick(pubkey).await
 }
 
 /// Remove a participant and reject it for the rest of the stage (host).
-pub async fn stage_ban(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
+pub async fn stage_ban(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {
     state.stage().actor_handle().ban(pubkey).await
 }
 
 /// Make the host discard a speaker's audio until the speaker is demoted (host or co-host).
-pub async fn stage_mute_speaker(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
+pub async fn stage_mute_speaker(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {
     state.stage().actor_handle().mute_speaker(pubkey).await
 }
 

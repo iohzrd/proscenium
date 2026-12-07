@@ -6,7 +6,7 @@ use iroh::{
     protocol::AcceptError,
 };
 use protocol::{
-    FollowRequest, FollowResponse, VerifiedIdentity, Visibility, now_millis, short_id,
+    FollowRequest, FollowResponse, Pubkey, VerifiedIdentity, Visibility, now_millis, short_id,
     verify_follow_request,
 };
 
@@ -23,7 +23,7 @@ impl PeerHandler {
     /// approved requester is answered `Approved`, a denied one `Denied`.
     pub(super) async fn handle_follow_request(
         &self,
-        remote_str: &str,
+        remote_node_id: &Pubkey,
         send: SendStream,
         req: FollowRequest,
         conn: &Connection,
@@ -32,17 +32,17 @@ impl PeerHandler {
 
         // Checks: addressed to this user, recent timestamp, signed device list containing
         // the sending NodeId, request signature by the requester's master key.
-        let verified = match verify_follow_request(&req, remote_str, &my_pubkey) {
+        let verified = match verify_follow_request(&req, remote_node_id, &my_pubkey) {
             Ok(identity) => identity,
             Err(reason) => {
                 log::warn!(
                     "[follow-req] rejected request from {}: {reason}",
-                    short_id(remote_str)
+                    short_id(remote_node_id)
                 );
                 return Err(reject("invalid follow request"));
             }
         };
-        let requester = verified.master_pubkey.as_str();
+        let requester = &verified.master_pubkey;
 
         if requester == my_pubkey {
             return Err(reject("follow request from the local user"));
@@ -118,7 +118,7 @@ impl PeerHandler {
                                 .insert_notification("follow_request", requester, None, None, now)
                                 .await;
                             self.host
-                                .emit(AppEvent::FollowRequestReceived(requester.to_string()));
+                                .emit(AppEvent::FollowRequestReceived(requester.clone()));
                             self.host.emit(AppEvent::NotificationReceived);
                         }
                         return Self::respond(send, conn, &FollowResponse::Pending).await;
@@ -160,11 +160,11 @@ impl PeerHandler {
 
     /// Send a follow request to `pubkey` at the NodeId `node` in a background task.
     /// Called by a Private user after approving `pubkey`, whom the local user follows.
-    fn request_follow_back(&self, node: iroh::EndpointId, pubkey: &str) {
+    fn request_follow_back(&self, node: iroh::EndpointId, pubkey: &Pubkey) {
         let endpoint = self.gossip.endpoint.clone();
         let storage = self.storage.clone();
         let identity = self.identity.clone();
-        let pubkey = pubkey.to_string();
+        let pubkey = pubkey.clone();
         tokio::spawn(async move {
             match super::send_follow_request(&endpoint, &storage, &identity, node, &pubkey).await {
                 Ok(response) => log::info!(

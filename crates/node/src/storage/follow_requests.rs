@@ -1,6 +1,6 @@
 use crate::constants::MAX_PENDING_FOLLOW_REQUESTS;
 use crate::error::AppError;
-use protocol::FollowRequestEntry;
+use protocol::{FollowRequestEntry, Pubkey};
 use sqlx::Row;
 
 use super::Storage;
@@ -37,7 +37,7 @@ pub enum DirectApproval {
 async fn evict_excess_pending_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Result<(), AppError> {
-    let evicted: Vec<String> = sqlx::query_scalar(
+    let evicted: Vec<Pubkey> = sqlx::query_scalar(
         "DELETE FROM follow_requests WHERE status='pending' AND pubkey IN (
              SELECT pubkey FROM follow_requests WHERE status='pending'
              ORDER BY created_at DESC, pubkey DESC LIMIT -1 OFFSET ?1
@@ -60,14 +60,14 @@ impl Storage {
     /// deleted unless something else refers to them.
     pub async fn record_follow_request(
         &self,
-        pubkey: &str,
+        pubkey: &Pubkey,
         timestamp: u64,
         now: u64,
         expires_at: u64,
     ) -> Result<FollowRequestOutcome, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
-        let expired: Vec<String> = sqlx::query_scalar(
+        let expired: Vec<Pubkey> = sqlx::query_scalar(
             "DELETE FROM follow_requests WHERE status != 'approved' AND expires_at <= ?1
              RETURNING pubkey",
         )
@@ -92,7 +92,7 @@ impl Storage {
                 .fetch_one(&mut *tx)
                 .await?;
                 if pending as u64 >= MAX_PENDING_FOLLOW_REQUESTS {
-                    let evicted: Vec<String> = sqlx::query_scalar(
+                    let evicted: Vec<Pubkey> = sqlx::query_scalar(
                         "DELETE FROM follow_requests WHERE pubkey = (
                              SELECT pubkey FROM follow_requests WHERE status='pending'
                              ORDER BY created_at ASC, pubkey ASC LIMIT 1
@@ -125,8 +125,8 @@ impl Storage {
     /// of `me`, in one transaction. Returns `false` if no such pending request exists.
     pub async fn approve_follow_request(
         &self,
-        me: &str,
-        pubkey: &str,
+        me: &Pubkey,
+        pubkey: &Pubkey,
         now: u64,
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -154,11 +154,11 @@ impl Storage {
     /// one device and a follow made on another are approved by this call afterwards.
     pub async fn approve_pending_requests_of_followed(
         &self,
-        me: &str,
+        me: &Pubkey,
         now: u64,
-    ) -> Result<Vec<String>, AppError> {
+    ) -> Result<Vec<Pubkey>, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let approved: Vec<String> = sqlx::query_scalar(
+        let approved: Vec<Pubkey> = sqlx::query_scalar(
             "UPDATE follow_requests SET status='approved', decided_at=?2
              WHERE status='pending' AND expires_at > ?2
                AND pubkey IN (SELECT followee FROM social_graph
@@ -182,8 +182,8 @@ impl Storage {
     /// Writes nothing and returns `Denied` if an unexpired denied row exists for `pubkey`.
     pub async fn approve_follower_directly(
         &self,
-        me: &str,
-        pubkey: &str,
+        me: &Pubkey,
+        pubkey: &Pubkey,
         timestamp: u64,
         now: u64,
         expires_at: u64,
@@ -221,7 +221,7 @@ impl Storage {
     }
 
     /// Deny the pending, unexpired request of `pubkey`.
-    pub async fn deny_follow_request(&self, pubkey: &str, now: u64) -> Result<bool, AppError> {
+    pub async fn deny_follow_request(&self, pubkey: &Pubkey, now: u64) -> Result<bool, AppError> {
         let result = sqlx::query(
             "UPDATE follow_requests SET status='denied', decided_at=?2
              WHERE pubkey=?1 AND status='pending' AND expires_at > ?2",
@@ -239,8 +239,8 @@ impl Storage {
     /// copies the denial to the other devices.
     pub async fn revoke_follower(
         &self,
-        me: &str,
-        pubkey: &str,
+        me: &Pubkey,
+        pubkey: &Pubkey,
         now: u64,
         expires_at: u64,
     ) -> Result<bool, AppError> {
@@ -297,7 +297,7 @@ impl Storage {
     /// number of rows written.
     pub async fn merge_follow_requests(
         &self,
-        me: &str,
+        me: &Pubkey,
         entries: &[FollowRequestEntry],
     ) -> Result<u32, AppError> {
         let now = protocol::now_millis();
@@ -306,8 +306,7 @@ impl Storage {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         for entry in entries {
             let decided = matches!(entry.status.as_str(), "approved" | "denied");
-            if entry.pubkey == me
-                || !protocol::is_valid_pubkey(&entry.pubkey)
+            if entry.pubkey == *me
                 || !(decided || entry.status == "pending")
                 || (entry.status != "approved" && entry.expires_at <= now)
             {
@@ -354,7 +353,7 @@ impl Storage {
         Ok(merged)
     }
 
-    pub async fn is_approved_follower(&self, pubkey: &str) -> Result<bool, AppError> {
+    pub async fn is_approved_follower(&self, pubkey: &Pubkey) -> Result<bool, AppError> {
         let exists: bool = sqlx::query_scalar(
             "SELECT COUNT(*) > 0 FROM follow_requests WHERE pubkey=?1 AND status='approved'",
         )

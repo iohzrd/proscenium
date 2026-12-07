@@ -2,14 +2,14 @@ use crate::constants::GOSSIP_FRAME_OVERHEAD;
 use crate::error::AppError;
 use bytes::Bytes;
 use protocol::{
-    GOSSIP_MAX_MESSAGE_SIZE, GossipMessage, Interaction, LinkedDevicesAnnouncement, Post,
-    PostTombstone, Profile, PushMessage, StageAnnouncement, StageEnd, StageTicket, Visibility,
-    now_millis, short_id, sign_stage_announcement, sign_stage_ended,
+    GOSSIP_MAX_MESSAGE_SIZE, GossipMessage, Id, Interaction, LinkedDevicesAnnouncement, Post,
+    PostTombstone, Profile, Pubkey, PushMessage, Signature, StageAnnouncement, StageEnd,
+    StageTicket, Visibility, now_millis, short_id, sign_stage_announcement, sign_stage_ended,
 };
 use tokio::task::JoinHandle;
 
 /// A `PushMessage` of `author` without content.
-fn empty_push(author: String) -> PushMessage {
+fn empty_push(author: Pubkey) -> PushMessage {
     PushMessage {
         author,
         posts: vec![],
@@ -42,7 +42,7 @@ impl super::GossipService {
             self.stop_own_feed().await;
             return Ok(false);
         }
-        let payload = serde_json::to_vec(msg)?;
+        let payload = protocol::to_wire(msg)?;
         let max_payload = GOSSIP_MAX_MESSAGE_SIZE - GOSSIP_FRAME_OVERHEAD;
         if payload.len() > max_payload {
             log::warn!(
@@ -56,7 +56,7 @@ impl super::GossipService {
         Ok(true)
     }
 
-    async fn my_master_pubkey(&self) -> String {
+    async fn my_master_pubkey(&self) -> Pubkey {
         self.identity.read().await.master_pubkey.clone()
     }
 
@@ -94,23 +94,23 @@ impl super::GossipService {
     /// offline now receives it at its next sync.
     pub async fn broadcast_delete(
         &self,
-        id: &str,
-        author: &str,
-        signature: &str,
+        id: &Id,
+        author: &Pubkey,
+        signature: &Signature,
     ) -> Result<(), AppError> {
         let tombstone = PostTombstone {
-            id: id.to_string(),
-            author: author.to_string(),
-            signature: signature.to_string(),
+            id: id.clone(),
+            author: author.clone(),
+            signature: signature.clone(),
         };
         self.storage
             .apply_post_tombstones(author, std::slice::from_ref(&tombstone), now_millis())
             .await?;
 
         let msg = GossipMessage::DeletePost {
-            id: id.to_string(),
-            author: author.to_string(),
-            signature: signature.to_string(),
+            id: id.clone(),
+            author: author.clone(),
+            signature: signature.clone(),
         };
         if !self
             .broadcast_msg(&msg, &format!("delete {}", short_id(id)))
@@ -118,7 +118,7 @@ impl super::GossipService {
         {
             self.attempt_push(PushMessage {
                 tombstones: vec![tombstone],
-                ..empty_push(author.to_string())
+                ..empty_push(author.clone())
             })
             .await;
         }
@@ -150,18 +150,18 @@ impl super::GossipService {
     /// responder's interaction set no longer contains it.
     pub async fn broadcast_delete_interaction(
         &self,
-        id: &str,
-        author: &str,
-        signature: &str,
+        id: &Id,
+        author: &Pubkey,
+        signature: &Signature,
     ) -> Result<(), AppError> {
         self.storage
             .record_interaction_tombstone(author, id, now_millis())
             .await?;
 
         let msg = GossipMessage::DeleteInteraction {
-            id: id.to_string(),
-            author: author.to_string(),
-            signature: signature.to_string(),
+            id: id.clone(),
+            author: author.clone(),
+            signature: signature.clone(),
         };
         if !self
             .broadcast_msg(&msg, &format!("delete interaction {}", short_id(id)))
@@ -205,10 +205,10 @@ impl super::GossipService {
     /// master pubkey or receivers reject it.
     pub async fn broadcast_stage_announcement(
         &self,
-        stage_id: String,
+        stage_id: Id,
         title: String,
         ticket: StageTicket,
-        host_pubkey: String,
+        host_pubkey: Pubkey,
         started_at: u64,
         push: bool,
     ) -> Result<Option<JoinHandle<()>>, AppError> {
@@ -252,7 +252,7 @@ impl super::GossipService {
 
     /// Broadcast that a Stage room has ended on the host's own user-feed gossip topic, or
     /// push it to the push recipients without a broadcast. Signed with the local master key.
-    pub async fn broadcast_stage_ended(&self, stage_id: String) -> Result<(), AppError> {
+    pub async fn broadcast_stage_ended(&self, stage_id: Id) -> Result<(), AppError> {
         let (host_pubkey, signature) = {
             let id = self.identity.read().await;
             (

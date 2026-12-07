@@ -4,7 +4,7 @@ use iroh::{
     endpoint::{Connection, SendStream},
     protocol::AcceptError,
 };
-use protocol::{FollowersListResponse, FollowsListResponse, PeerResponse, Visibility};
+use protocol::{FollowersListResponse, FollowsListResponse, PeerResponse, Pubkey, Visibility};
 
 use super::PeerHandler;
 
@@ -19,8 +19,8 @@ impl PeerHandler {
     pub(super) async fn handle_list_request(
         &self,
         kind: RemoteListKind,
-        my_pubkey: &str,
-        remote_str: &str,
+        my_pubkey: &Pubkey,
+        remote_node_id: &Pubkey,
         send: SendStream,
         conn: &Connection,
     ) -> Result<(), AcceptError> {
@@ -34,7 +34,7 @@ impl PeerHandler {
         } else {
             match self
                 .storage
-                .try_get_master_pubkey_for_transport(remote_str)
+                .try_get_master_pubkey_for_transport(remote_node_id)
                 .await
                 .map_err(AcceptError::from_err)?
             {
@@ -70,12 +70,12 @@ impl PeerHandler {
 
         let response = match kind {
             RemoteListKind::Follows => PeerResponse::FollowsList(FollowsListResponse {
-                pubkey: my_pubkey.to_string(),
+                pubkey: my_pubkey.clone(),
                 follows: entries,
                 hidden: !share,
             }),
             RemoteListKind::Followers => PeerResponse::FollowersList(FollowersListResponse {
-                pubkey: my_pubkey.to_string(),
+                pubkey: my_pubkey.clone(),
                 followers: entries,
                 hidden: !share,
             }),

@@ -24,12 +24,13 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler},
 };
 use linking::PendingLinkState;
-use protocol::{IdentityResponse, PeerRequest, PeerResponse, Visibility, short_id};
+use protocol::{IdentityResponse, PeerRequest, PeerResponse, Pubkey, Visibility, short_id};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-/// Number of leading request bytes that contain the variant name of any `PeerRequest`.
-const REQUEST_HEAD_LEN: usize = 32;
+/// Number of leading request bytes that identify the `PeerRequest` variant: its index,
+/// a varint that fits in one byte.
+const REQUEST_HEAD_LEN: usize = 1;
 /// Bytes requested from the stream per read call while receiving a request.
 const REQUEST_READ_CHUNK: usize = 16 * 1024;
 
@@ -37,26 +38,19 @@ fn reject(reason: &'static str) -> AcceptError {
     AcceptError::from_err(std::io::Error::other(reason))
 }
 
-/// Largest request body accepted for the `PeerRequest` variant whose JSON starts with
-/// `head`. `None` if `head` does not start with a known variant name.
+/// Largest request body accepted for the `PeerRequest` variant whose encoding starts with
+/// `head`. `None` if `head` does not start with the index of a variant.
 ///
-/// serde encodes a unit variant as `"Name"` and any other variant as `{"Name":...}`.
+/// The wire encoding starts an enum value with the index of its variant, in declaration
+/// order; the `request_size_limit_selects_by_variant` test holds this table to it.
 fn request_size_limit(head: &[u8]) -> Option<usize> {
-    let mut rest = head.trim_ascii_start();
-    if let Some(inner) = rest.strip_prefix(b"{") {
-        rest = inner.trim_ascii_start();
-    }
-    let rest = rest.strip_prefix(b"\"")?;
-    let end = rest.iter().position(|b| *b == b'"')?;
-    match rest.get(..end)? {
-        b"Sync" => Some(PEER_MAX_SYNC_REQUEST_BYTES),
-        b"IdentityRequest" | b"FollowsListRequest" | b"FollowersListRequest" => {
-            Some(PEER_MAX_SMALL_REQUEST_BYTES)
-        }
-        b"FollowRequest" => Some(PEER_MAX_FOLLOW_REQUEST_BYTES),
-        b"Push" => Some(PEER_MAX_PUSH_BYTES),
-        b"LinkRequest" => Some(PEER_MAX_LINK_REQUEST_BYTES),
-        b"DeviceSyncRequest" => Some(PEER_MAX_DEVICE_SYNC_REQUEST_BYTES),
+    match head.first()? {
+        0 => Some(PEER_MAX_SYNC_REQUEST_BYTES),
+        1 => Some(PEER_MAX_PUSH_BYTES),
+        2 => Some(PEER_MAX_FOLLOW_REQUEST_BYTES),
+        3..=5 => Some(PEER_MAX_SMALL_REQUEST_BYTES),
+        6 => Some(PEER_MAX_LINK_REQUEST_BYTES),
+        7 => Some(PEER_MAX_DEVICE_SYNC_REQUEST_BYTES),
         _ => None,
     }
 }
@@ -163,7 +157,7 @@ impl PeerHandler {
         conn: &Connection,
         response: &T,
     ) -> Result<(), AcceptError> {
-        let bytes = serde_json::to_vec(response).map_err(AcceptError::from_err)?;
+        let bytes = protocol::to_wire(response).map_err(AcceptError::from_err)?;
         write_all_timeout(&mut send, &bytes, PEER_RESPONSE_WRITE_TIMEOUT)
             .await
             .map_err(AcceptError::from_err)?;
@@ -172,10 +166,10 @@ impl PeerHandler {
     }
 
     /// Answer an `IdentityRequest` with the signed device list, and with the profile only
-    /// if it is Public or `may_see_profile` allows the requester `remote_str`.
+    /// if it is Public or `may_see_profile` allows the requester `remote_node_id`.
     async fn handle_identity_request(
         &self,
-        remote_str: &str,
+        remote_node_id: &Pubkey,
         send: SendStream,
         conn: &Connection,
     ) -> Result<(), AcceptError> {
@@ -185,24 +179,26 @@ impl PeerHandler {
             .map_err(AcceptError::from_err)?;
         if let Some(profile) = &identity.profile
             && profile.visibility != Visibility::Public
-            && !self.may_see_profile(remote_str, profile.visibility).await?
+            && !self
+                .may_see_profile(remote_node_id, profile.visibility)
+                .await?
         {
             identity.profile = None;
         }
         Self::respond(send, conn, &PeerResponse::Identity(identity)).await
     }
 
-    /// True if the NodeId `remote_str` may read a profile with `visibility`: another
+    /// True if the NodeId `remote_node_id` may read a profile with `visibility`: another
     /// device of the local user, or the device of an approved follower (Listed) or of a
     /// mutual (Private) that is not blocked.
     async fn may_see_profile(
         &self,
-        remote_str: &str,
+        remote_node_id: &Pubkey,
         visibility: Visibility,
     ) -> Result<bool, AcceptError> {
         if self
             .storage
-            .is_other_device(remote_str)
+            .is_other_device(remote_node_id)
             .await
             .map_err(AcceptError::from_err)?
         {
@@ -210,7 +206,7 @@ impl PeerHandler {
         }
         let Some(remote_pubkey) = self
             .storage
-            .try_get_master_pubkey_for_transport(remote_str)
+            .try_get_master_pubkey_for_transport(remote_node_id)
             .await
             .map_err(AcceptError::from_err)?
         else {
@@ -238,7 +234,7 @@ impl std::fmt::Debug for PeerHandler {
         let master_pubkey = self
             .identity
             .try_read()
-            .map(|id| id.master_pubkey.clone())
+            .map(|id| id.master_pubkey.to_string())
             .unwrap_or_default();
         f.debug_struct("PeerHandler")
             .field("master_pubkey", &master_pubkey)
@@ -249,7 +245,7 @@ impl std::fmt::Debug for PeerHandler {
 impl ProtocolHandler for PeerHandler {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let remote = conn.remote_id();
-        let remote_str = remote.to_string();
+        let remote_node_id = Pubkey::from(remote);
 
         let Ok(_connection_permit) = self.connection_limit.clone().try_acquire_owned() else {
             conn.close(1u32.into(), b"busy");
@@ -258,13 +254,13 @@ impl ProtocolHandler for PeerHandler {
 
         let mapped = self
             .storage
-            .try_get_master_pubkey_for_transport(&remote_str)
+            .try_get_master_pubkey_for_transport(&remote_node_id)
             .await
             .map_err(AcceptError::from_err)?;
         let my_pubkey = self.identity.read().await.master_pubkey.clone();
 
         // Reject a blocked user.
-        let remote_pubkey = mapped.unwrap_or_else(|| remote_str.clone());
+        let remote_pubkey = mapped.unwrap_or_else(|| remote_node_id.clone());
         if self
             .storage
             .is_blocked(&remote_pubkey)
@@ -283,7 +279,7 @@ impl ProtocolHandler for PeerHandler {
             .await
             .map_err(|_| reject("request not received in time"))?
             .map_err(AcceptError::from_err)?;
-        let req: PeerRequest = serde_json::from_slice(&req_bytes).map_err(AcceptError::from_err)?;
+        let req: PeerRequest = protocol::from_wire(&req_bytes).map_err(AcceptError::from_err)?;
         drop(req_bytes);
 
         log::info!(
@@ -298,7 +294,7 @@ impl ProtocolHandler for PeerHandler {
                 PeerRequest::LinkRequest { .. } => "link-request",
                 PeerRequest::DeviceSyncRequest { .. } => "device-sync",
             },
-            short_id(&remote_str)
+            short_id(&remote_node_id)
         );
 
         match req {
@@ -312,7 +308,7 @@ impl ProtocolHandler for PeerHandler {
                     crate::sync::handle_sync(
                         &self.storage,
                         &self.identity,
-                        &remote_str,
+                        &remote_node_id,
                         &conn,
                         send,
                         sync_req,
@@ -329,7 +325,7 @@ impl ProtocolHandler for PeerHandler {
                 crate::push::handle_push(
                     &self.storage,
                     &my_pubkey,
-                    &remote_str,
+                    &remote_node_id,
                     &self.host,
                     send,
                     *push_msg,
@@ -338,17 +334,18 @@ impl ProtocolHandler for PeerHandler {
                 .await
             }
             PeerRequest::FollowRequest(follow_req) => {
-                self.handle_follow_request(&remote_str, send, *follow_req, &conn)
+                self.handle_follow_request(&remote_node_id, send, *follow_req, &conn)
                     .await
             }
             PeerRequest::IdentityRequest => {
-                self.handle_identity_request(&remote_str, send, &conn).await
+                self.handle_identity_request(&remote_node_id, send, &conn)
+                    .await
             }
             PeerRequest::FollowsListRequest => {
                 self.handle_list_request(
                     RemoteListKind::Follows,
                     &my_pubkey,
-                    &remote_str,
+                    &remote_node_id,
                     send,
                     &conn,
                 )
@@ -358,7 +355,7 @@ impl ProtocolHandler for PeerHandler {
                 self.handle_list_request(
                     RemoteListKind::Followers,
                     &my_pubkey,
-                    &remote_str,
+                    &remote_node_id,
                     send,
                     &conn,
                 )
@@ -391,94 +388,103 @@ impl ProtocolHandler for PeerHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::test_util::*;
     use protocol::{SyncRequest, post_ids_digest};
 
-    /// The largest device list that passes `verify_linked_devices_announcement`: names of
-    /// control characters, which JSON escapes as `\u00XX`.
+    /// The largest device list that passes `verify_linked_devices_announcement`.
     fn largest_announcement() -> protocol::LinkedDevicesAnnouncement {
         use protocol::{DeviceEntry, MAX_DEVICE_NAME_LEN, MAX_LINKED_DEVICES};
         protocol::LinkedDevicesAnnouncement {
-            master_pubkey: "a".repeat(64),
+            master_pubkey: seeded_pk(1),
             devices: (0..MAX_LINKED_DEVICES)
                 .map(|_| DeviceEntry {
-                    node_id: "b".repeat(64),
-                    device_name: "\u{1}".repeat(MAX_DEVICE_NAME_LEN),
+                    node_id: seeded_pk(2),
+                    device_name: "n".repeat(MAX_DEVICE_NAME_LEN),
                     added_at: u64::MAX,
                 })
                 .collect(),
-            removed: vec![],
+            removed: vec![seeded_pk(4); protocol::MAX_REMOVED_DEVICES],
             version: u64::MAX,
-            signature: "c".repeat(128),
+            signature: Signature::from([0xcc; 64]),
         }
     }
 
-    #[test]
-    fn request_size_limit_selects_by_variant_name() {
-        let sync = serde_json::to_vec(&PeerRequest::Sync(SyncRequest {
-            author: "a".repeat(64),
-            post_count: u64::MAX,
-            interaction_count: u64::MAX,
-            newest_timestamp: u64::MAX,
-            newest_interaction_timestamp: u64::MAX,
-            post_ids_digest: post_ids_digest(&mut []),
-            tombstone_count: u64::MAX,
-            since: u64::MAX,
-            announcement: Some(largest_announcement()),
-        }))
-        .unwrap();
-        assert!(sync.len() <= PEER_MAX_SYNC_REQUEST_BYTES);
-        assert_eq!(request_size_limit(&sync), Some(PEER_MAX_SYNC_REQUEST_BYTES));
-
-        for request in [
+    /// One request of every variant, the Sync and DeviceSync ones of the largest size.
+    fn one_of_each_request() -> Vec<PeerRequest> {
+        let identity = protocol::IdentityResponse {
+            announcement: largest_announcement(),
+            profile: None,
+        };
+        vec![
+            PeerRequest::Sync(SyncRequest {
+                author: seeded_pk(1),
+                post_count: u64::MAX,
+                interaction_count: u64::MAX,
+                newest_timestamp: u64::MAX,
+                newest_interaction_timestamp: u64::MAX,
+                post_ids_digest: post_ids_digest(&mut []),
+                tombstone_count: u64::MAX,
+                since: u64::MAX,
+                announcement: Some(largest_announcement()),
+            }),
+            PeerRequest::Push(Box::new(protocol::PushMessage {
+                author: seeded_pk(1),
+                posts: vec![],
+                interactions: vec![],
+                profile: None,
+                announcement: None,
+                tombstones: vec![],
+                stage: None,
+                stage_ended: None,
+            })),
+            PeerRequest::FollowRequest(Box::new(protocol::FollowRequest {
+                requester: seeded_pk(1),
+                target: seeded_pk(2),
+                timestamp: u64::MAX,
+                signature: Signature::from([0xcc; 64]),
+                identity,
+            })),
             PeerRequest::IdentityRequest,
             PeerRequest::FollowsListRequest,
             PeerRequest::FollowersListRequest,
-        ] {
-            let bytes = serde_json::to_vec(&request).unwrap();
-            assert!(bytes.len() <= REQUEST_HEAD_LEN);
-            assert_eq!(
-                request_size_limit(&bytes),
-                Some(PEER_MAX_SMALL_REQUEST_BYTES)
+            PeerRequest::LinkRequest {
+                secret: "s".repeat(43),
+                node_id: seeded_pk(1),
+                device_name: "n".repeat(protocol::MAX_DEVICE_NAME_LEN),
+            },
+            PeerRequest::DeviceSyncRequest {
+                announcement: largest_announcement(),
+            },
+        ]
+    }
+
+    #[test]
+    fn request_size_limit_selects_by_variant() {
+        for request in one_of_each_request() {
+            let expected = match &request {
+                PeerRequest::Sync(_) => PEER_MAX_SYNC_REQUEST_BYTES,
+                PeerRequest::Push(_) => PEER_MAX_PUSH_BYTES,
+                PeerRequest::FollowRequest(_) => PEER_MAX_FOLLOW_REQUEST_BYTES,
+                PeerRequest::IdentityRequest
+                | PeerRequest::FollowsListRequest
+                | PeerRequest::FollowersListRequest => PEER_MAX_SMALL_REQUEST_BYTES,
+                PeerRequest::LinkRequest { .. } => PEER_MAX_LINK_REQUEST_BYTES,
+                PeerRequest::DeviceSyncRequest { .. } => PEER_MAX_DEVICE_SYNC_REQUEST_BYTES,
+            };
+            let bytes = protocol::to_wire(&request).unwrap();
+            assert_eq!(request_size_limit(&bytes), Some(expected), "{request:?}");
+            assert!(
+                bytes.len() <= expected,
+                "{request:?}: {} bytes",
+                bytes.len()
             );
         }
-
-        assert_eq!(
-            request_size_limit(br#"{"Push":{"author":"x"#),
-            Some(PEER_MAX_PUSH_BYTES)
-        );
-        assert_eq!(
-            request_size_limit(br#" { "FollowRequest" : {"#),
-            Some(PEER_MAX_FOLLOW_REQUEST_BYTES)
-        );
-        assert_eq!(
-            request_size_limit(br#"{"LinkRequest":{"secret":"a"#),
-            Some(PEER_MAX_LINK_REQUEST_BYTES)
-        );
-        assert_eq!(
-            request_size_limit(br#"{"DeviceSyncRequest":{"announcement""#),
-            Some(PEER_MAX_DEVICE_SYNC_REQUEST_BYTES)
-        );
     }
 
     #[test]
-    fn largest_device_sync_request_fits_its_limit() {
-        let request = PeerRequest::DeviceSyncRequest {
-            announcement: largest_announcement(),
-        };
-        let bytes = serde_json::to_vec(&request).unwrap();
-        assert!(bytes.len() <= PEER_MAX_DEVICE_SYNC_REQUEST_BYTES);
-        assert_eq!(
-            request_size_limit(&bytes),
-            Some(PEER_MAX_DEVICE_SYNC_REQUEST_BYTES)
-        );
-    }
-
-    #[test]
-    fn request_size_limit_rejects_unknown_or_malformed_heads() {
-        assert_eq!(request_size_limit(br#"{"Unknown":1}"#), None);
+    fn request_size_limit_rejects_unknown_heads() {
         assert_eq!(request_size_limit(b""), None);
-        assert_eq!(request_size_limit(b"[1,2,3]"), None);
-        assert_eq!(request_size_limit(br#"{"Sync"#), None);
-        assert_eq!(request_size_limit("{\"\u{20ac}".as_bytes()), None);
+        assert_eq!(request_size_limit(&[8]), None);
+        assert_eq!(request_size_limit(&[0x80, 0x01]), None);
     }
 }

@@ -15,7 +15,7 @@ use crate::host::{AppEvent, Host};
 use crate::types::StageEvent;
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, PublicKey};
-use protocol::{STAGE_ALPN, SignedStageControl, short_id};
+use protocol::{Id, Pubkey, STAGE_ALPN, SignedStageControl, short_id};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -34,7 +34,7 @@ pub(super) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Interval of the silent frames a speaker without a microphone sends, below
 /// `STREAM_IDLE_TIMEOUT`.
 const SILENCE_INTERVAL: Duration = Duration::from_secs(1);
-/// Largest hello (a signed `Presence` as JSON) accepted on an audio connection.
+/// Largest hello (an encoded signed `Presence`) accepted on an audio connection.
 const MAX_HELLO_LEN: usize = 4096;
 
 pub(super) const BACKOFF_INITIAL: Duration = Duration::from_secs(2);
@@ -58,14 +58,14 @@ pub(super) enum ConnKind {
 pub(crate) struct IncomingAudio {
     pub(super) conn: Connection,
     pub(super) kind: ConnKind,
-    pub(super) master_pubkey: String,
-    pub(super) node_id: String,
+    pub(super) master_pubkey: Pubkey,
+    pub(super) node_id: Pubkey,
     pub(super) send: SendStream,
     pub(super) recv: RecvStream,
 }
 
 /// Dial `node_id`, open the audio bi-stream and send the hello:
-/// `[conn type:1][hello length:u16 BE][signed Presence JSON]`.
+/// `[conn type:1][hello length:u16 BE][encoded signed Presence]`.
 pub(super) async fn open_audio_connection(
     endpoint: &Endpoint,
     node_id: EndpointId,
@@ -85,7 +85,7 @@ pub(super) async fn open_audio_connection(
         .map_err(|_| "opening the stream timed out".to_string())?
         .map_err(|e| format!("opening the stream failed: {e}"))?;
 
-    let hello = serde_json::to_vec(&signer.presence()).map_err(|e| e.to_string())?;
+    let hello = protocol::to_wire(&signer.presence()).map_err(|e| e.to_string())?;
     let len = u16::try_from(hello.len()).map_err(|_| "hello too large".to_string())?;
     let mut frame = Vec::with_capacity(3 + hello.len());
     frame.push(conn_type);
@@ -104,9 +104,9 @@ pub(super) async fn open_audio_connection(
 /// authenticated for this connection.
 pub(super) async fn accept_audio_connection(
     conn: Connection,
-    stage_id: &str,
+    stage_id: &Id,
 ) -> Result<IncomingAudio, String> {
-    let remote = conn.remote_id().to_string();
+    let remote = Pubkey::from(conn.remote_id());
 
     let (send, mut recv) = tokio::time::timeout(IO_TIMEOUT, conn.accept_bi())
         .await
@@ -135,7 +135,7 @@ pub(super) async fn accept_audio_connection(
         .map_err(|e| format!("reading the hello failed: {e}"))?;
 
     let signed: SignedStageControl =
-        serde_json::from_slice(&hello).map_err(|e| format!("invalid hello: {e}"))?;
+        protocol::from_wire(&hello).map_err(|e| format!("invalid hello: {e}"))?;
     let presence = verify_hello(&signed, stage_id)?;
     if presence.node_id != remote {
         return Err("hello names another node".to_string());
@@ -194,7 +194,7 @@ pub(super) fn spawn_forward(fanout: Arc<Fanout>, conn: Connection, cancel: Cance
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn speaker_recv_loop(
     mut recv: RecvStream,
-    node_id: String,
+    node_id: Pubkey,
     conn_id: u64,
     pcm_tx: mpsc::Sender<Vec<f32>>,
     sfu_fanout: Arc<Fanout>,
@@ -308,10 +308,10 @@ pub(super) async fn run_host_playback(
 /// Parameters of the listener audio pipeline.
 pub(super) struct ListenerConfig {
     pub(super) endpoint: Endpoint,
-    pub(super) stage_id: String,
+    pub(super) stage_id: Id,
     /// Node to receive the mixed stream from: the host or a relay.
-    pub(super) upstream_node_id: String,
-    pub(super) host_node_id: String,
+    pub(super) upstream_node_id: Pubkey,
+    pub(super) host_node_id: Pubkey,
     /// The host's master public key. It signs the checkpoints of the mixed stream.
     pub(super) host_key: PublicKey,
     pub(super) signer: Arc<ControlSigner>,
@@ -427,11 +427,8 @@ pub(super) async fn start_listener_pipeline(config: ListenerConfig) {
 }
 
 /// Single connection attempt for the listener audio pipeline.
-async fn run_listener_once(config: &ListenerConfig, upstream_node_id: &str) -> SessionEnd {
-    let Ok(upstream_id) = upstream_node_id.parse::<EndpointId>() else {
-        log::error!("[stage-listener] invalid upstream node id");
-        return SessionEnd::Failed;
-    };
+async fn run_listener_once(config: &ListenerConfig, upstream_node_id: &Pubkey) -> SessionEnd {
+    let upstream_id = EndpointId::from(upstream_node_id);
 
     let opened = tokio::select! {
         _ = config.cancel.cancelled() => return SessionEnd::Failed,
@@ -739,10 +736,10 @@ async fn send_silence(tx: mpsc::Sender<Vec<f32>>, cancel: CancellationToken) {
 /// Parameters of the speaker audio pipeline.
 pub(super) struct SpeakerConfig {
     pub(super) endpoint: Endpoint,
-    pub(super) stage_id: String,
+    pub(super) stage_id: Id,
     /// Receives `StageEvent::MicrophoneUnavailable`.
     pub(super) host: Host,
-    pub(super) host_node_id: String,
+    pub(super) host_node_id: Pubkey,
     pub(super) signer: Arc<ControlSigner>,
     pub(super) speaker_mixer: SpeakerMixerHandle,
     pub(super) muted: Arc<AtomicBool>,
@@ -761,13 +758,7 @@ pub(super) struct SpeakerConfig {
 pub(super) async fn start_speaker_pipeline(config: SpeakerConfig) {
     let mut backoff = BACKOFF_INITIAL;
 
-    let host_id: EndpointId = match config.host_node_id.parse() {
-        Ok(id) => id,
-        Err(e) => {
-            log::error!("[stage-speaker] invalid host node id: {e}");
-            return;
-        }
-    };
+    let host_id = EndpointId::from(&config.host_node_id);
 
     loop {
         let outcome = run_speaker_once(&config, host_id).await;

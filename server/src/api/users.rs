@@ -3,7 +3,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use protocol::{DevicesResponse, ServerUser, UserListResponse, UserSearchResponse};
+use protocol::{DevicesResponse, Pubkey, ServerUser, UserListResponse, UserSearchResponse};
 use serde::Deserialize;
 
 /// Maximum byte length of a user search query.
@@ -67,7 +67,7 @@ async fn search_users(
 
 async fn get_user(
     State(state): State<AppState>,
-    Path(pubkey): Path<String>,
+    Path(pubkey): Path<Pubkey>,
 ) -> Result<Json<ServerUser>, StatusCode> {
     let user = state
         .storage
@@ -83,7 +83,7 @@ async fn get_user(
 /// registration.
 async fn get_devices(
     State(state): State<AppState>,
-    Path(pubkey): Path<String>,
+    Path(pubkey): Path<Pubkey>,
 ) -> Result<Json<DevicesResponse>, StatusCode> {
     let transport_node_ids = state
         .storage

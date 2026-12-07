@@ -3,7 +3,7 @@ use super::fanout::Fanout;
 use crate::audio::{FRAME_SIZE, OpusEncoder, SAMPLES_PER_FRAME, TAG_NORMAL};
 use crate::error::AppError;
 use iroh::SecretKey;
-use protocol::short_id;
+use protocol::{Id, Pubkey, short_id};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -23,7 +23,7 @@ pub enum MixerCommand {
         /// of two connections from one node are separate.
         id: u64,
         /// Name used in log messages.
-        label: String,
+        label: Pubkey,
         pcm_rx: mpsc::Receiver<Vec<f32>>,
     },
     /// Mark an input as the local host and provide a direct PCM channel for
@@ -46,7 +46,7 @@ impl MixerHandle {
     pub async fn add_speaker(
         &self,
         id: u64,
-        label: String,
+        label: Pubkey,
         pcm_rx: mpsc::Receiver<Vec<f32>>,
     ) -> Result<(), AppError> {
         self.cmd_tx
@@ -85,7 +85,7 @@ impl MixerHandle {
 /// The actor owns the encoders, auth state, and all per-speaker buffers exclusively.
 pub fn spawn_mixer(
     master_key: SecretKey,
-    stage_id: String,
+    stage_id: Id,
     host_sfu_fanout: Arc<Fanout>,
     cancel: CancellationToken,
 ) -> Result<(MixerHandle, Arc<Fanout>), AppError> {
@@ -131,7 +131,7 @@ async fn run_mixer(
     // Input id -> sample buffer
     let mut buffers: HashMap<u64, Vec<f32>> = HashMap::new();
     // Separate vec for the PCM receivers so we can drain them each tick
-    let mut speaker_channels: Vec<(u64, String, mpsc::Receiver<Vec<f32>>)> = Vec::new();
+    let mut speaker_channels: Vec<(u64, Pubkey, mpsc::Receiver<Vec<f32>>)> = Vec::new();
     // Host input id + direct PCM channel for mix-minus local playback
     let mut host_speaker: Option<(u64, mpsc::Sender<Vec<f32>>)> = None;
 

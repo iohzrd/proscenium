@@ -15,7 +15,7 @@ use gpui_kit::{
     prelude::*, rems,
 };
 use node::api;
-use protocol::{Profile, Visibility};
+use protocol::{BlobHash, Profile, Pubkey, Signature, Visibility};
 
 pub enum EditorEvent {
     Saved,
@@ -44,7 +44,7 @@ const VISIBILITIES: [(Visibility, &str, &str); 3] = [
 /// A blob added to the node's store for the avatar.
 #[derive(Clone, PartialEq)]
 struct AvatarBlob {
-    hash: String,
+    hash: BlobHash,
     ticket: String,
 }
 
@@ -93,7 +93,7 @@ impl Setup {
 /// The form for the user's own profile: avatar, display name, bio and visibility, saved
 /// with `api::save_my_profile`.
 pub struct ProfileEditor {
-    pubkey: String,
+    pubkey: Pubkey,
     cache: Entity<Cache>,
     /// The profile as stored, to tell whether the form changed it.
     stored: Profile,
@@ -113,7 +113,7 @@ impl EventEmitter<EditorEvent> for ProfileEditor {}
 
 impl ProfileEditor {
     pub fn new(
-        pubkey: String,
+        pubkey: Pubkey,
         stored: Profile,
         cache: Entity<Cache>,
         window: &mut Window,
@@ -158,7 +158,7 @@ impl ProfileEditor {
 
     /// The form for a profile not yet created, which offers to register with `server`.
     pub fn setup(
-        pubkey: String,
+        pubkey: Pubkey,
         cache: Entity<Cache>,
         server: String,
         window: &mut Window,
@@ -171,7 +171,7 @@ impl ProfileEditor {
             avatar_ticket: None,
             visibility: Visibility::Public,
             updated_at: 0,
-            signature: String::new(),
+            signature: Signature::default(),
         };
         let mut this = Self::new(pubkey, empty, cache, window, cx);
         this.name

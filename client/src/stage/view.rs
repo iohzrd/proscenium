@@ -19,7 +19,7 @@ use gpui_kit::{
 use node::api;
 use node::error::CmdResult;
 use node::types::{StageParticipant, StageState};
-use protocol::{StageRole, truncate_chars};
+use protocol::{Pubkey, StageRole, truncate_chars};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -40,7 +40,7 @@ pub(super) const QUICK_REACTIONS: [&str; 6] = [
 ];
 
 /// The name of `pubkey` from its stored profile, else its short id.
-pub(super) fn name_of(pubkey: &str, cache: &Cache) -> String {
+pub(super) fn name_of(pubkey: &Pubkey, cache: &Cache) -> String {
     let name = cache.display_name(pubkey);
     truncate_chars(&name, MAX_NAME_CHARS).to_string()
 }
@@ -57,7 +57,7 @@ pub struct StageView {
     pub(super) error: Option<SharedString>,
     pub(super) busy: bool,
     /// The participant whose actions are shown.
-    pub(super) selected: Option<String>,
+    pub(super) selected: Option<Pubkey>,
     pub(super) confirming_ban: bool,
     pub(super) toast: Option<SharedString>,
     pub(super) _toast_reset: Option<Task<()>>,
@@ -285,9 +285,9 @@ impl StageView {
         failure: &'static str,
         command: fn(
             std::sync::Arc<node::AppState>,
-            String,
+            Pubkey,
         ) -> futures_lite::future::Boxed<CmdResult<()>>,
-        pubkey: String,
+        pubkey: Pubkey,
         cx: &mut Context<Self>,
     ) {
         let task = Node::global(cx).call(move |state| command(state, pubkey));
@@ -303,12 +303,12 @@ impl StageView {
         );
     }
 
-    pub(super) fn select(&mut self, pubkey: &str, cx: &mut Context<Self>) {
+    pub(super) fn select(&mut self, pubkey: &Pubkey, cx: &mut Context<Self>) {
         self.confirming_ban = false;
-        self.selected = if self.selected.as_deref() == Some(pubkey) {
+        self.selected = if self.selected.as_ref() == Some(pubkey) {
             None
         } else {
-            Some(pubkey.to_string())
+            Some(pubkey.clone())
         };
         cx.notify();
     }
@@ -449,7 +449,7 @@ impl StageView {
     pub(super) fn speaker_card(
         &self,
         participant: &StageParticipant,
-        me: &str,
+        me: &Pubkey,
         name: String,
         picture: Avatar,
         cx: &mut Context<Self>,
@@ -540,7 +540,7 @@ impl StageView {
             .map(|r| (r.id, r.emoji.clone(), r.x))
             .collect();
         let cache = self.cache.read(cx);
-        let names: HashMap<String, String> = stage
+        let names: HashMap<Pubkey, String> = stage
             .participants
             .iter()
             .map(|p| (p.pubkey.clone(), name_of(&p.pubkey, cache)))
@@ -969,7 +969,7 @@ impl StageView {
                       failure: &'static str,
                       command: fn(
             std::sync::Arc<node::AppState>,
-            String,
+            Pubkey,
         ) -> futures_lite::future::Boxed<CmdResult<()>>,
                       cx: &mut Context<Self>| {
             let pubkey = pubkey.clone();

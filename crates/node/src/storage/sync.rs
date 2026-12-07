@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use protocol::{MAX_SYNC_TOMBSTONES, MediaAttachment, Post, PostTombstone};
+use protocol::{Id, MAX_SYNC_TOMBSTONES, MediaAttachment, Post, PostTombstone, Pubkey, Signature};
 use sqlx::Row;
 
 use super::Storage;
@@ -18,13 +18,13 @@ impl Storage {
 
     /// Store signed deletions of posts by `author` and delete the posts they identify.
     ///
-    /// The caller has verified each signature with `verify_delete_post_signature` and each
-    /// id with `is_valid_id`; entries whose `author` differs from the argument are skipped.
+    /// The caller has verified each signature with `verify_delete_post_signature`; entries
+    /// whose `author` differs from the argument are skipped.
     /// Tombstone insert, post delete and the delete of the post's notifications run in one
     /// write transaction.
     pub async fn apply_post_tombstones(
         &self,
-        author: &str,
+        author: &Pubkey,
         tombstones: &[PostTombstone],
         now: u64,
     ) -> Result<TombstoneOutcome, AppError> {
@@ -33,7 +33,7 @@ impl Storage {
             return Ok(outcome);
         }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        for tombstone in tombstones.iter().filter(|t| t.author == author) {
+        for tombstone in tombstones.iter().filter(|t| t.author == *author) {
             let inserted = sqlx::query(
                 "INSERT OR IGNORE INTO post_tombstones (author, id, signature, deleted_at)
                  VALUES (?1, ?2, ?3, ?4)",
@@ -63,9 +63,9 @@ impl Storage {
     /// Store the signed deletion of the own post `(author, id)` in `tx`.
     pub(super) async fn insert_post_tombstone(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        author: &str,
-        id: &str,
-        signature: &str,
+        author: &Pubkey,
+        id: &Id,
+        signature: &Signature,
     ) -> Result<(), AppError> {
         sqlx::query(
             "INSERT OR IGNORE INTO post_tombstones (author, id, signature, deleted_at)
@@ -80,7 +80,7 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn is_post_tombstoned(&self, author: &str, id: &str) -> Result<bool, AppError> {
+    pub async fn is_post_tombstoned(&self, author: &Pubkey, id: &Id) -> Result<bool, AppError> {
         let exists: bool = sqlx::query_scalar(
             "SELECT COUNT(*) > 0 FROM post_tombstones WHERE author=?1 AND id=?2",
         )
@@ -91,7 +91,7 @@ impl Storage {
         Ok(exists)
     }
 
-    pub async fn count_post_tombstones(&self, author: &str) -> Result<u64, AppError> {
+    pub async fn count_post_tombstones(&self, author: &Pubkey) -> Result<u64, AppError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM post_tombstones WHERE author=?1")
             .bind(author)
             .fetch_one(&self.pool)
@@ -102,10 +102,10 @@ impl Storage {
     /// The tombstones stored for `author`, newest `deleted_at` first, at most `limit`.
     pub async fn get_post_tombstones(
         &self,
-        author: &str,
+        author: &Pubkey,
         limit: usize,
     ) -> Result<Vec<PostTombstone>, AppError> {
-        let rows: Vec<(String, String)> = sqlx::query_as(
+        let rows: Vec<(Id, Signature)> = sqlx::query_as(
             "SELECT id, signature FROM post_tombstones WHERE author=?1
              ORDER BY deleted_at DESC, id ASC LIMIT ?2",
         )
@@ -117,7 +117,7 @@ impl Storage {
             .into_iter()
             .map(|(id, signature)| PostTombstone {
                 id,
-                author: author.to_string(),
+                author: author.clone(),
                 signature,
             })
             .collect())
@@ -130,8 +130,8 @@ impl Storage {
     /// check and the insert.
     pub async fn remove_post_if_tombstoned(
         &self,
-        author: &str,
-        id: &str,
+        author: &Pubkey,
+        id: &Id,
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let removed = sqlx::query(
@@ -160,8 +160,8 @@ impl Storage {
     /// interaction row afterwards; once the tombstone exists the row is not stored again.
     pub async fn record_interaction_tombstone(
         &self,
-        author: &str,
-        id: &str,
+        author: &Pubkey,
+        id: &Id,
         now: u64,
     ) -> Result<(), AppError> {
         sqlx::query(
@@ -182,8 +182,8 @@ impl Storage {
     /// Returns `true` if an interaction row was deleted.
     pub async fn apply_interaction_deletion(
         &self,
-        author: &str,
-        id: &str,
+        author: &Pubkey,
+        id: &Id,
         now: u64,
     ) -> Result<bool, AppError> {
         self.record_interaction_tombstone(author, id, now).await?;
@@ -192,8 +192,8 @@ impl Storage {
 
     pub async fn is_interaction_tombstoned(
         &self,
-        author: &str,
-        id: &str,
+        author: &Pubkey,
+        id: &Id,
     ) -> Result<bool, AppError> {
         let exists: bool = sqlx::query_scalar(
             "SELECT COUNT(*) > 0 FROM interaction_tombstones WHERE author=?1 AND id=?2",
@@ -209,9 +209,9 @@ impl Storage {
     /// at most `limit`.
     pub async fn get_interaction_tombstone_ids(
         &self,
-        author: &str,
+        author: &Pubkey,
         limit: usize,
-    ) -> Result<Vec<String>, AppError> {
+    ) -> Result<Vec<Id>, AppError> {
         Ok(sqlx::query_scalar(
             "SELECT id FROM interaction_tombstones WHERE author=?1
              ORDER BY deleted_at DESC, id ASC LIMIT ?2",
@@ -226,8 +226,8 @@ impl Storage {
     /// Returns `true` if a row was deleted.
     pub async fn remove_interaction_if_tombstoned(
         &self,
-        author: &str,
-        id: &str,
+        author: &Pubkey,
+        id: &Id,
     ) -> Result<bool, AppError> {
         let result = sqlx::query(
             "DELETE FROM interactions WHERE author=?1 AND id=?2
@@ -243,7 +243,7 @@ impl Storage {
     // ---- Queries of the sync protocol ----
 
     /// True if a post row `(author, id)` exists.
-    pub async fn has_post(&self, author: &str, id: &str) -> Result<bool, AppError> {
+    pub async fn has_post(&self, author: &Pubkey, id: &Id) -> Result<bool, AppError> {
         let exists: bool =
             sqlx::query_scalar("SELECT COUNT(*) > 0 FROM posts WHERE author=?1 AND id=?2")
                 .bind(author)
@@ -256,9 +256,9 @@ impl Storage {
     /// `(id, timestamp)` of every post by `author`, ordered by `(timestamp, id)` ascending.
     pub async fn get_post_ids_with_timestamps(
         &self,
-        author: &str,
-    ) -> Result<Vec<(String, u64)>, AppError> {
-        let rows: Vec<(String, i64)> = sqlx::query_as(
+        author: &Pubkey,
+    ) -> Result<Vec<(Id, u64)>, AppError> {
+        let rows: Vec<(Id, i64)> = sqlx::query_as(
             "SELECT id, timestamp FROM posts WHERE author=?1 ORDER BY timestamp ASC, id ASC",
         )
         .bind(author)
@@ -278,9 +278,9 @@ impl Storage {
     /// dropped), which removes the temporary table from the pooled connection.
     pub async fn get_missing_post_ids(
         &self,
-        author: &str,
-        known_ids: &[String],
-    ) -> Result<Vec<String>, AppError> {
+        author: &Pubkey,
+        known_ids: &[Id],
+    ) -> Result<Vec<Id>, AppError> {
         let known_json = serde_json::to_string(known_ids)?;
         let mut tx = self.pool.begin().await?;
         sqlx::query(
@@ -295,7 +295,7 @@ impl Storage {
             .bind(&known_json)
             .execute(&mut *tx)
             .await?;
-        let missing: Vec<String> = sqlx::query_scalar(
+        let missing: Vec<Id> = sqlx::query_scalar(
             "SELECT p.id FROM posts p
              WHERE p.author=?1 AND p.id NOT IN (SELECT id FROM sync_known_ids)
              ORDER BY p.timestamp ASC, p.id ASC",
@@ -311,8 +311,8 @@ impl Storage {
     /// Ids without a row are omitted.
     pub async fn get_posts_by_ids(
         &self,
-        author: &str,
-        ids: &[String],
+        author: &Pubkey,
+        ids: &[Id],
     ) -> Result<Vec<Post>, AppError> {
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -352,8 +352,8 @@ impl Storage {
     /// Returns the number of deleted rows.
     pub async fn delete_interactions_not_in(
         &self,
-        author: &str,
-        keep_ids: &[String],
+        author: &Pubkey,
+        keep_ids: &[Id],
     ) -> Result<u64, AppError> {
         let keep_json = serde_json::to_string(keep_ids)?;
         let result = sqlx::query(
@@ -371,16 +371,17 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::test_util::*;
     use protocol::{Interaction, InteractionKind};
 
     async fn storage() -> Storage {
         Storage::open_in_memory().await.expect("open in-memory db")
     }
 
-    fn post(id: &str, author: &str, timestamp: u64) -> Post {
+    fn post(id: &Id, author: &Pubkey, timestamp: u64) -> Post {
         Post {
-            id: id.to_string(),
-            author: author.to_string(),
+            id: id.clone(),
+            author: author.clone(),
             content: format!("content of {id}"),
             timestamp,
             media: vec![],
@@ -388,146 +389,188 @@ mod tests {
             reply_to_author: None,
             quote_of: None,
             quote_of_author: None,
-            signature: "sig".to_string(),
+            signature: sig(),
         }
     }
 
-    fn tombstone(id: &str, author: &str) -> PostTombstone {
+    /// A tombstone whose signature starts with the bytes of `id`.
+    fn tombstone(id: &Id, author: &Pubkey) -> PostTombstone {
+        let mut signature = [0u8; Signature::LEN];
+        signature[..Id::LEN].copy_from_slice(id.as_bytes());
         PostTombstone {
-            id: id.to_string(),
-            author: author.to_string(),
-            signature: format!("sig-{id}"),
+            id: id.clone(),
+            author: author.clone(),
+            signature: Signature::from(signature),
         }
     }
 
-    fn like(id: &str, author: &str, target: &str, timestamp: u64) -> Interaction {
+    fn like(id: &Id, author: &Pubkey, target: &Id, timestamp: u64) -> Interaction {
         Interaction {
-            id: id.to_string(),
-            author: author.to_string(),
+            id: id.clone(),
+            author: author.clone(),
             kind: InteractionKind::Like,
-            target_post_id: target.to_string(),
-            target_author: "target_author".to_string(),
+            target_post_id: target.clone(),
+            target_author: pk("target_author"),
             timestamp,
-            signature: "sig".to_string(),
+            signature: sig(),
         }
     }
 
     #[tokio::test]
     async fn post_tombstone_deletes_only_the_authors_post() {
         let s = storage().await;
-        s.insert_post(&post("p1", "a", 1)).await.unwrap();
-        s.insert_post(&post("p1", "b", 1)).await.unwrap();
-        s.insert_notification("mention", "a", None, Some("p1"), 1)
+        s.insert_post(&post(&id("p1"), &pk("a"), 1)).await.unwrap();
+        s.insert_post(&post(&id("p1"), &pk("b"), 1)).await.unwrap();
+        s.insert_notification("mention", &pk("a"), None, Some(&id("p1")), 1)
             .await
             .unwrap();
 
         let outcome = s
-            .apply_post_tombstones("a", &[tombstone("p1", "a")], 100)
+            .apply_post_tombstones(&pk("a"), &[tombstone(&id("p1"), &pk("a"))], 100)
             .await
             .unwrap();
         assert_eq!(outcome.posts_removed, 1);
         assert_eq!(outcome.tombstones_added, 1);
-        assert!(!s.has_post("a", "p1").await.unwrap());
-        assert!(s.has_post("b", "p1").await.unwrap());
-        assert!(s.is_post_tombstoned("a", "p1").await.unwrap());
-        assert!(!s.is_post_tombstoned("b", "p1").await.unwrap());
+        assert!(!s.has_post(&pk("a"), &id("p1")).await.unwrap());
+        assert!(s.has_post(&pk("b"), &id("p1")).await.unwrap());
+        assert!(s.is_post_tombstoned(&pk("a"), &id("p1")).await.unwrap());
+        assert!(!s.is_post_tombstoned(&pk("b"), &id("p1")).await.unwrap());
         assert_eq!(s.get_unread_notification_count().await.unwrap(), 0);
 
         // Applying the same tombstone again changes nothing.
         let outcome = s
-            .apply_post_tombstones("a", &[tombstone("p1", "a")], 200)
+            .apply_post_tombstones(&pk("a"), &[tombstone(&id("p1"), &pk("a"))], 200)
             .await
             .unwrap();
         assert_eq!(outcome, TombstoneOutcome::default());
-        assert_eq!(s.count_post_tombstones("a").await.unwrap(), 1);
+        assert_eq!(s.count_post_tombstones(&pk("a")).await.unwrap(), 1);
     }
 
     #[tokio::test]
     async fn post_tombstone_of_another_author_is_skipped() {
         let s = storage().await;
-        s.insert_post(&post("p1", "b", 1)).await.unwrap();
+        s.insert_post(&post(&id("p1"), &pk("b"), 1)).await.unwrap();
         let outcome = s
-            .apply_post_tombstones("a", &[tombstone("p1", "b")], 100)
+            .apply_post_tombstones(&pk("a"), &[tombstone(&id("p1"), &pk("b"))], 100)
             .await
             .unwrap();
         assert_eq!(outcome, TombstoneOutcome::default());
-        assert!(s.has_post("b", "p1").await.unwrap());
-        assert_eq!(s.count_post_tombstones("a").await.unwrap(), 0);
-        assert_eq!(s.count_post_tombstones("b").await.unwrap(), 0);
+        assert!(s.has_post(&pk("b"), &id("p1")).await.unwrap());
+        assert_eq!(s.count_post_tombstones(&pk("a")).await.unwrap(), 0);
+        assert_eq!(s.count_post_tombstones(&pk("b")).await.unwrap(), 0);
     }
 
     #[tokio::test]
     async fn post_tombstones_are_listed_newest_first_with_signature() {
         let s = storage().await;
-        s.apply_post_tombstones("a", &[tombstone("p1", "a")], 100)
+        s.apply_post_tombstones(&pk("a"), &[tombstone(&id("p1"), &pk("a"))], 100)
             .await
             .unwrap();
-        s.apply_post_tombstones("a", &[tombstone("p2", "a")], 300)
+        s.apply_post_tombstones(&pk("a"), &[tombstone(&id("p2"), &pk("a"))], 300)
             .await
             .unwrap();
-        s.apply_post_tombstones("a", &[tombstone("p3", "a")], 200)
+        s.apply_post_tombstones(&pk("a"), &[tombstone(&id("p3"), &pk("a"))], 200)
             .await
             .unwrap();
 
-        let listed = s.get_post_tombstones("a", 10).await.unwrap();
-        let ids: Vec<&str> = listed.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, vec!["p2", "p3", "p1"]);
-        assert_eq!(listed[0].signature, "sig-p2");
-        assert_eq!(listed[0].author, "a");
-        assert_eq!(s.get_post_tombstones("a", 2).await.unwrap().len(), 2);
+        let listed = s.get_post_tombstones(&pk("a"), 10).await.unwrap();
+        let ids: Vec<&Id> = listed.iter().map(|t| &t.id).collect();
+        assert_eq!(ids, vec![&id("p2"), &id("p3"), &id("p1")]);
+        assert_eq!(
+            listed[0].signature,
+            tombstone(&id("p2"), &pk("a")).signature
+        );
+        assert_eq!(listed[0].author, pk("a"));
+        assert_eq!(s.get_post_tombstones(&pk("a"), 2).await.unwrap().len(), 2);
     }
 
     #[tokio::test]
     async fn remove_post_if_tombstoned_requires_a_tombstone() {
         let s = storage().await;
-        s.insert_post(&post("p1", "a", 1)).await.unwrap();
-        assert!(!s.remove_post_if_tombstoned("a", "p1").await.unwrap());
-        assert!(s.has_post("a", "p1").await.unwrap());
+        s.insert_post(&post(&id("p1"), &pk("a"), 1)).await.unwrap();
+        assert!(
+            !s.remove_post_if_tombstoned(&pk("a"), &id("p1"))
+                .await
+                .unwrap()
+        );
+        assert!(s.has_post(&pk("a"), &id("p1")).await.unwrap());
 
-        s.apply_post_tombstones("a", &[tombstone("p1", "a")], 100)
+        s.apply_post_tombstones(&pk("a"), &[tombstone(&id("p1"), &pk("a"))], 100)
             .await
             .unwrap();
         // The original post arrives again and is inserted by a writer that read the
         // tombstone table before the tombstone was stored.
-        s.insert_post(&post("p1", "a", 1)).await.unwrap();
-        assert!(s.remove_post_if_tombstoned("a", "p1").await.unwrap());
-        assert!(!s.has_post("a", "p1").await.unwrap());
+        s.insert_post(&post(&id("p1"), &pk("a"), 1)).await.unwrap();
+        assert!(
+            s.remove_post_if_tombstoned(&pk("a"), &id("p1"))
+                .await
+                .unwrap()
+        );
+        assert!(!s.has_post(&pk("a"), &id("p1")).await.unwrap());
     }
 
     #[tokio::test]
     async fn interaction_tombstone_blocks_and_removes_the_interaction() {
         let s = storage().await;
-        s.save_interaction(&like("i1", "a", "p1", 1)).await.unwrap();
-        assert!(!s.is_interaction_tombstoned("a", "i1").await.unwrap());
-        assert!(!s.remove_interaction_if_tombstoned("a", "i1").await.unwrap());
-
-        s.record_interaction_tombstone("a", "i1", 100)
+        s.save_interaction(&like(&id("i1"), &pk("a"), &id("p1"), 1))
             .await
             .unwrap();
-        assert!(s.is_interaction_tombstoned("a", "i1").await.unwrap());
-        assert!(!s.is_interaction_tombstoned("b", "i1").await.unwrap());
-        assert!(s.remove_interaction_if_tombstoned("a", "i1").await.unwrap());
-        assert_eq!(s.count_interactions_by_author("a").await.unwrap(), 0);
+        assert!(
+            !s.is_interaction_tombstoned(&pk("a"), &id("i1"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !s.remove_interaction_if_tombstoned(&pk("a"), &id("i1"))
+                .await
+                .unwrap()
+        );
+
+        s.record_interaction_tombstone(&pk("a"), &id("i1"), 100)
+            .await
+            .unwrap();
+        assert!(
+            s.is_interaction_tombstoned(&pk("a"), &id("i1"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !s.is_interaction_tombstoned(&pk("b"), &id("i1"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            s.remove_interaction_if_tombstoned(&pk("a"), &id("i1"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(s.count_interactions_by_author(&pk("a")).await.unwrap(), 0);
     }
 
     #[tokio::test]
     async fn missing_post_ids_are_computed_against_the_known_list() {
         let s = storage().await;
-        s.insert_post(&post("p1", "a", 300)).await.unwrap();
-        s.insert_post(&post("p2", "a", 100)).await.unwrap();
-        s.insert_post(&post("p3", "a", 200)).await.unwrap();
-        s.insert_post(&post("p4", "b", 50)).await.unwrap();
+        s.insert_post(&post(&id("p1"), &pk("a"), 300))
+            .await
+            .unwrap();
+        s.insert_post(&post(&id("p2"), &pk("a"), 100))
+            .await
+            .unwrap();
+        s.insert_post(&post(&id("p3"), &pk("a"), 200))
+            .await
+            .unwrap();
+        s.insert_post(&post(&id("p4"), &pk("b"), 50)).await.unwrap();
 
-        let known = vec!["p3".to_string(), "unknown".to_string()];
-        let missing = s.get_missing_post_ids("a", &known).await.unwrap();
-        assert_eq!(missing, vec!["p2", "p1"]); // (timestamp, id) ascending
+        let known = vec![id("p3"), id("unknown")];
+        let missing = s.get_missing_post_ids(&pk("a"), &known).await.unwrap();
+        assert_eq!(missing, vec![id("p2"), id("p1")]); // (timestamp, id) ascending
 
         // The temporary table of the first call does not affect the second call on the
         // same pooled connection.
-        let missing = s.get_missing_post_ids("a", &[]).await.unwrap();
-        assert_eq!(missing, vec!["p2", "p3", "p1"]);
+        let missing = s.get_missing_post_ids(&pk("a"), &[]).await.unwrap();
+        assert_eq!(missing, vec![id("p2"), id("p3"), id("p1")]);
         let missing = s
-            .get_missing_post_ids("a", &["p1".into(), "p2".into(), "p3".into()])
+            .get_missing_post_ids(&pk("a"), &[id("p1"), id("p2"), id("p3")])
             .await
             .unwrap();
         assert!(missing.is_empty());
@@ -536,49 +579,61 @@ mod tests {
     #[tokio::test]
     async fn posts_by_ids_returns_only_the_authors_rows_in_order() {
         let s = storage().await;
-        s.insert_post(&post("p1", "a", 300)).await.unwrap();
-        s.insert_post(&post("p2", "a", 100)).await.unwrap();
-        s.insert_post(&post("p2", "b", 100)).await.unwrap();
+        s.insert_post(&post(&id("p1"), &pk("a"), 300))
+            .await
+            .unwrap();
+        s.insert_post(&post(&id("p2"), &pk("a"), 100))
+            .await
+            .unwrap();
+        s.insert_post(&post(&id("p2"), &pk("b"), 100))
+            .await
+            .unwrap();
 
-        let ids = vec!["p1".to_string(), "p2".to_string(), "absent".to_string()];
-        let posts = s.get_posts_by_ids("a", &ids).await.unwrap();
-        let got: Vec<(&str, &str)> = posts
+        let ids = vec![id("p1"), id("p2"), id("absent")];
+        let posts = s.get_posts_by_ids(&pk("a"), &ids).await.unwrap();
+        let got: Vec<(Pubkey, Id)> = posts
             .iter()
-            .map(|p| (p.author.as_str(), p.id.as_str()))
+            .map(|p| (p.author.clone(), p.id.clone()))
             .collect();
-        assert_eq!(got, vec![("a", "p2"), ("a", "p1")]);
-        assert!(s.get_posts_by_ids("a", &[]).await.unwrap().is_empty());
+        assert_eq!(got, vec![(pk("a"), id("p2")), (pk("a"), id("p1"))]);
+        assert!(s.get_posts_by_ids(&pk("a"), &[]).await.unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn post_ids_with_timestamps_are_ordered() {
         let s = storage().await;
-        s.insert_post(&post("pb", "a", 100)).await.unwrap();
-        s.insert_post(&post("pa", "a", 100)).await.unwrap();
-        s.insert_post(&post("pc", "a", 50)).await.unwrap();
+        s.insert_post(&post(&id("pb"), &pk("a"), 100))
+            .await
+            .unwrap();
+        s.insert_post(&post(&id("pa"), &pk("a"), 100))
+            .await
+            .unwrap();
+        s.insert_post(&post(&id("pc"), &pk("a"), 50)).await.unwrap();
         assert_eq!(
-            s.get_post_ids_with_timestamps("a").await.unwrap(),
-            vec![
-                ("pc".to_string(), 50),
-                ("pa".to_string(), 100),
-                ("pb".to_string(), 100)
-            ]
+            s.get_post_ids_with_timestamps(&pk("a")).await.unwrap(),
+            vec![(id("pc"), 50), (id("pa"), 100), (id("pb"), 100)]
         );
     }
 
     #[tokio::test]
     async fn interactions_not_in_the_kept_set_are_deleted_for_one_author() {
         let s = storage().await;
-        s.save_interaction(&like("i1", "a", "p1", 1)).await.unwrap();
-        s.save_interaction(&like("i2", "a", "p2", 2)).await.unwrap();
-        s.save_interaction(&like("i3", "b", "p1", 3)).await.unwrap();
+        s.save_interaction(&like(&id("i1"), &pk("a"), &id("p1"), 1))
+            .await
+            .unwrap();
+        s.save_interaction(&like(&id("i2"), &pk("a"), &id("p2"), 2))
+            .await
+            .unwrap();
+        s.save_interaction(&like(&id("i3"), &pk("b"), &id("p1"), 3))
+            .await
+            .unwrap();
 
         let removed = s
-            .delete_interactions_not_in("a", &["i2".to_string()])
+            .delete_interactions_not_in(&pk("a"), &[id("i2")])
             .await
             .unwrap();
         assert_eq!(removed, 1);
-        assert_eq!(s.count_interactions_by_author("a").await.unwrap(), 1);
-        assert_eq!(s.count_interactions_by_author("b").await.unwrap(), 1);
+        assert_eq!(s.count_interactions_by_author(&pk("a")).await.unwrap(), 1);
+        assert_eq!(s.count_interactions_by_author(&pk("b")).await.unwrap(), 1);
     }
 }

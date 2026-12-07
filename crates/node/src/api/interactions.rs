@@ -1,10 +1,9 @@
-use super::{require_id, require_pubkey};
 use crate::error::CmdResult;
 use crate::state::AppState;
 use crate::types::PostCounts;
-use crate::util::generate_id;
 use protocol::{
-    Interaction, InteractionKind, now_millis, sign_delete_interaction, sign_interaction,
+    Id, Interaction, InteractionKind, Pubkey, Signature, now_millis, sign_delete_interaction,
+    sign_interaction,
 };
 use std::sync::Arc;
 
@@ -17,11 +16,9 @@ const KIND_LIKE: &str = "Like";
 /// broadcast again and returned, so one target never has two interaction ids.
 pub async fn like_post(
     state: &Arc<AppState>,
-    target_post_id: String,
-    target_author: String,
+    target_post_id: Id,
+    target_author: Pubkey,
 ) -> CmdResult<Interaction> {
-    require_id(&target_post_id)?;
-    require_pubkey(&target_author)?;
     let (my_id, master_key) = {
         let id = state.identity.read().await;
         (id.master_pubkey.clone(), id.master_key.clone())
@@ -34,13 +31,13 @@ pub async fn like_post(
         Some(existing) => existing,
         None => {
             let mut interaction = Interaction {
-                id: generate_id(),
+                id: Id::random(),
                 author: my_id.clone(),
                 kind: InteractionKind::Like,
                 target_post_id: target_post_id.clone(),
                 target_author,
                 timestamp: now_millis(),
-                signature: String::new(),
+                signature: Signature::default(),
             };
             sign_interaction(&mut interaction, &master_key);
             if state.storage.save_interaction(&interaction).await? {
@@ -59,8 +56,7 @@ pub async fn like_post(
     Ok(interaction)
 }
 
-pub async fn unlike_post(state: &Arc<AppState>, target_post_id: String) -> CmdResult<()> {
-    require_id(&target_post_id)?;
+pub async fn unlike_post(state: &Arc<AppState>, target_post_id: Id) -> CmdResult<()> {
     let (my_id, master_key) = {
         let id = state.identity.read().await;
         (id.master_pubkey.clone(), id.master_key.clone())
@@ -79,11 +75,7 @@ pub async fn unlike_post(state: &Arc<AppState>, target_post_id: String) -> CmdRe
     Ok(())
 }
 
-pub async fn get_post_counts(
-    state: &Arc<AppState>,
-    target_post_id: String,
-) -> CmdResult<PostCounts> {
-    require_id(&target_post_id)?;
+pub async fn get_post_counts(state: &Arc<AppState>, target_post_id: Id) -> CmdResult<PostCounts> {
     let my_id = state.identity.read().await.master_pubkey.clone();
     let counts = state
         .storage

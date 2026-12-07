@@ -34,7 +34,7 @@ use gpui_kit::{
 use node::api;
 use node::host::AppEvent;
 use node::types::{CallEvent, CallState, NodeStatus};
-use protocol::{MediaAttachment, Post, short_id};
+use protocol::{Id, MediaAttachment, Post, Pubkey, short_id};
 use std::collections::BTreeSet;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -81,13 +81,13 @@ struct Navigator(WeakEntity<AppView>);
 impl Global for Navigator {}
 
 /// Show the profile of `pubkey`.
-pub fn open_profile(pubkey: String, cx: &mut App) {
+pub fn open_profile(pubkey: Pubkey, cx: &mut App) {
     navigate(cx, move |app, cx| app.show_profile(pubkey, cx));
 }
 
 /// Show the profile of `pubkey` from a link, which may name a device of the user's to
 /// follow them through (`transport`).
-pub fn open_profile_link(pubkey: String, transport: Option<String>, cx: &mut App) {
+pub fn open_profile_link(pubkey: Pubkey, transport: Option<Pubkey>, cx: &mut App) {
     navigate(cx, move |app, cx| {
         app.show_profile(pubkey, cx);
         if let (Some(transport), Page::Profile(profile)) = (transport, &app.page) {
@@ -97,7 +97,7 @@ pub fn open_profile_link(pubkey: String, transport: Option<String>, cx: &mut App
 }
 
 /// Show the post `id` with its replies.
-pub fn open_thread(id: String, cx: &mut App) {
+pub fn open_thread(id: Id, cx: &mut App) {
     navigate(cx, move |app, cx| app.show_thread(id, cx));
 }
 
@@ -162,13 +162,13 @@ pub fn reload_feed(cx: &mut App) {
 }
 
 /// Show the Messages page with the conversation with `pubkey` open.
-pub fn open_conversation(pubkey: String, cx: &mut App) {
+pub fn open_conversation(pubkey: Pubkey, cx: &mut App) {
     navigate(cx, move |app, cx| app.show_conversation(pubkey, cx));
 }
 
 /// The user reposted `target`, or undid their repost of it: update the lists that show
 /// the user's own posts.
-pub fn reposts_changed(target: String, reposted: bool, cx: &mut App) {
+pub fn reposts_changed(target: Id, reposted: bool, cx: &mut App) {
     navigate(cx, move |app, cx| {
         app.feed
             .update(cx, |feed, cx| feed.reposts_changed(&target, reposted, cx));
@@ -181,7 +181,7 @@ pub fn reposts_changed(target: String, reposted: bool, cx: &mut App) {
 }
 
 /// The user deleted their post `id`: take it out of the lists.
-pub fn post_deleted(id: String, cx: &mut App) {
+pub fn post_deleted(id: Id, cx: &mut App) {
     navigate(cx, move |app, cx| {
         app.feed.update(cx, |feed, cx| {
             if feed.posts_mut().remove(&id) {
@@ -321,7 +321,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Self {
         let cache = cx.new(Cache::new);
-        let own = Node::global(cx).pubkey().to_string();
+        let own = Node::global(cx).pubkey().clone();
         cache.update(cx, |cache, cx| cache.load_profiles([own], cx));
         let feed = cx.new(|cx| FeedView::new(cache.clone(), window, cx));
         let activity = cx.new(|cx| ActivityView::new(cache.clone(), window, cx));
@@ -496,7 +496,7 @@ impl AppView {
             .collect()
     }
 
-    fn show_profile(&mut self, pubkey: String, cx: &mut Context<Self>) {
+    fn show_profile(&mut self, pubkey: Pubkey, cx: &mut Context<Self>) {
         if matches!(&self.page, Page::Profile(p) if p.read(cx).pubkey() == pubkey) {
             return;
         }
@@ -505,7 +505,7 @@ impl AppView {
         self.go(Page::Profile(profile), cx);
     }
 
-    fn show_thread(&mut self, id: String, cx: &mut Context<Self>) {
+    fn show_thread(&mut self, id: Id, cx: &mut Context<Self>) {
         if matches!(&self.page, Page::Thread(t) if t.read(cx).id() == id) {
             return;
         }
@@ -524,9 +524,9 @@ impl AppView {
         self.page_changed(cx);
     }
 
-    fn show_conversation(&mut self, pubkey: String, cx: &mut Context<Self>) {
+    fn show_conversation(&mut self, pubkey: Pubkey, cx: &mut Context<Self>) {
         self.messages.update(cx, |messages, cx| {
-            if messages.active() != Some(pubkey.as_str()) {
+            if messages.active() != Some(&pubkey) {
                 messages.open(pubkey, cx);
             }
         });
@@ -643,7 +643,7 @@ impl AppView {
     /// composers.
     fn load_mention_users(&self, cx: &mut Context<Self>) {
         let node = Node::global(cx);
-        let own = node.pubkey().to_string();
+        let own = node.pubkey().clone();
         let lookup = node.call(|state| async move {
             let follows = api::get_follows(&state).await?;
             let followers = api::get_followers(&state).await?;
@@ -655,7 +655,7 @@ impl AppView {
         });
         let cache = self.cache.clone();
         cx.spawn(async move |_, cx| {
-            let users: Vec<String> = match lookup.await {
+            let users: Vec<Pubkey> = match lookup.await {
                 Ok(users) => users.into_iter().filter(|pubkey| *pubkey != own).collect(),
                 Err(e) => {
                     log::warn!("loading mention candidates: {e}");
@@ -990,7 +990,7 @@ impl AppView {
     /// A narrow window: five pages in a bar below the page, and the user's profile,
     /// Follows and Preferences in its More menu, which opens over `root`.
     fn narrow_layout(&self, root: Div, page: Div, window: &Window, cx: &mut Context<Self>) -> Div {
-        let own = Node::global(cx).pubkey().to_string();
+        let own = Node::global(cx).pubkey().clone();
         let unread = self.messages.read(cx).unread();
         let unread_notifications = self.activity.read(cx).unread() as usize;
         let own_profile = self.own_profile_listener(own.clone(), cx);
@@ -1190,7 +1190,7 @@ impl AppView {
     /// A wide window: the navigation in a sidebar, and live stages beside the page if
     /// there is room.
     fn wide_layout(&mut self, page: Div, window: &Window, cx: &mut Context<Self>) -> Div {
-        let own = Node::global(cx).pubkey().to_string();
+        let own = Node::global(cx).pubkey().clone();
         let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
         let activity_button = self.nav_button("nav-activity", "Activity", Page::Activity, cx);
         let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
@@ -1293,7 +1293,7 @@ impl AppView {
     /// A click handler that opens the local user's profile.
     fn own_profile_listener(
         &self,
-        own: String,
+        own: Pubkey,
         cx: &mut Context<Self>,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this, _: &ClickEvent, _, cx| this.show_profile(own.clone(), cx))
@@ -1328,6 +1328,7 @@ pub mod tests {
         AnyWindowHandle, Bounds, Pixels, Point, ScrollDelta, SharedString, Size, TestAppContext,
         Tiling, WindowBounds, WindowOptions, point, px, size,
     };
+    use protocol::test_util::*;
 
     /// Open the app's window, fed by `node_messages`.
     pub fn open(
@@ -1416,7 +1417,7 @@ pub mod tests {
     /// A status with or without a relay connection.
     fn status(has_relay: bool) -> NodeStatus {
         NodeStatus {
-            node_id: String::new(),
+            node_id: pk("node"),
             has_relay,
             relay_url: has_relay.then(|| "https://relay.example/".into()),
             follow_count: 2,
@@ -1565,7 +1566,7 @@ pub mod tests {
         wait_until(cx, |cx| shows(window, "profile-name", cx));
         assert!(!shows(window, "more-menu", cx));
         app.read_with(cx, |app, cx| {
-            let shown = app.profile().map(|p| p.read(cx).pubkey().to_string());
+            let shown = app.profile().map(|p| p.read(cx).pubkey().clone());
             assert_eq!(shown, Some(node.pubkey()));
         });
     }
@@ -1586,7 +1587,7 @@ pub mod tests {
         click(window, &author, cx);
         wait_until(cx, |cx| shows(window, "profile-name", cx));
         app.read_with(cx, |app, cx| {
-            let shown = app.profile().map(|p| p.read(cx).pubkey().to_string());
+            let shown = app.profile().map(|p| p.read(cx).pubkey().clone());
             assert_eq!(shown, Some(node.pubkey()));
         });
         cx.update(go_back);
@@ -1606,15 +1607,15 @@ pub mod tests {
         cx.update(gpui_kit::init);
         let mut node = TestNode::start(cx);
         let (window, app) = open(cx, node.take_events());
-        let stranger = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
-        cx.update(|cx| open_profile(stranger.into(), cx));
+        let stranger = pk("stranger");
+        cx.update(|cx| open_profile(stranger.clone(), cx));
         wait_until(cx, |cx| shows(window, "profile-name", cx));
 
-        cx.update(|cx| open_conversation(stranger.into(), cx));
+        cx.update(|cx| open_conversation(stranger.clone(), cx));
         wait_until(cx, |cx| shows(window, "dm-peer", cx));
         app.read_with(cx, |app, cx| {
             assert!(matches!(app.page, Page::Messages));
-            assert_eq!(app.messages.read(cx).active(), Some(stranger));
+            assert_eq!(app.messages.read(cx).active(), Some(&stranger));
         });
     }
 
@@ -1704,7 +1705,7 @@ pub mod tests {
             let feed = api::get_feed(&state, None, None, None).await?;
             Ok(feed
                 .into_iter()
-                .filter(|p| p.author == own && p.quote_of.as_deref() == Some(target.as_str()))
+                .filter(|p| p.author == own && p.quote_of.as_ref() == Some(&target))
                 .collect::<Vec<_>>())
         });
         let shown_repost = format!("author-{}", reposts[0].id);
@@ -1778,8 +1779,8 @@ pub mod tests {
                     .into_iter()
                     .filter(|p| {
                         p.author == own
-                            && (p.reply_to.as_deref() == Some(target.as_str())
-                                || p.quote_of.as_deref() == Some(target.as_str()))
+                            && (p.reply_to.as_ref() == Some(&target)
+                                || p.quote_of.as_ref() == Some(&target))
                     })
                     .collect::<Vec<_>>())
             })

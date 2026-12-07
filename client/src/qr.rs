@@ -9,6 +9,7 @@ use gpui_kit::{
     SharedString, Styled, Task, TestSupportExt, Window, canvas, div, fill, point, prelude::*, px,
     rems, size,
 };
+use protocol::Pubkey;
 use qrcode::{Color, EcLevel, QrCode};
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,32 +21,13 @@ const QUIET_ZONE: usize = 4;
 const MAX_SIDE: f32 = 240.;
 
 /// The link a profile's QR code encodes: the profile's public key and, when known, the
-/// first of its devices' node IDs, each escaped as JavaScript's `encodeURIComponent`.
-pub fn profile_link(pubkey: &str, node_id: Option<&str>) -> String {
-    let link = format!("proscenium://profile/{}", encode_uri_component(pubkey));
+/// first of its devices' node IDs. Both are hex, which a URL holds unescaped.
+pub fn profile_link(pubkey: &Pubkey, node_id: Option<&Pubkey>) -> String {
+    let link = format!("proscenium://profile/{pubkey}");
     match node_id {
-        Some(node_id) => format!("{link}?transport={}", encode_uri_component(node_id)),
+        Some(node_id) => format!("{link}?transport={node_id}"),
         None => link,
     }
-}
-
-/// ECMA-262 §19.2.6.4 `encodeURIComponent`, through §19.2.6.5 Encode with an empty
-/// _extraUnescaped_: the ASCII word characters and `-.!~*'()` stay, and every other code
-/// point becomes its UTF-8 octets as `%XX` in uppercase hexadecimal. A `str` cannot hold
-/// the unpaired surrogates that make Encode throw.
-pub fn encode_uri_component(text: &str) -> String {
-    let mut encoded = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() || "_-.!~*'()".contains(c) {
-            encoded.push(c);
-        } else {
-            let mut octets = [0; 4];
-            for octet in c.encode_utf8(&mut octets).bytes() {
-                encoded.push_str(&format!("%{octet:02X}"));
-            }
-        }
-    }
-    encoded
 }
 
 /// The modules of a QR code, row by row.
@@ -223,7 +205,12 @@ impl Render for ProfileQr {
 }
 
 /// Open the QR dialog of the profile `pubkey`, whose first device is `node_id`.
-pub fn open_profile_qr(pubkey: &str, node_id: Option<&str>, window: &mut Window, cx: &mut App) {
+pub fn open_profile_qr(
+    pubkey: &Pubkey,
+    node_id: Option<&Pubkey>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let content = cx.new(|_| ProfileQr::new(profile_link(pubkey, node_id)));
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
@@ -243,30 +230,18 @@ pub fn open_profile_qr(pubkey: &str, node_id: Option<&str>, window: &mut Window,
 #[cfg(test)]
 pub mod tests {
     use super::*;
-
-    #[test]
-    fn components_are_escaped_as_encode_uri_component() {
-        let kept = "ABCXYZabcxyz0189_-.!~*'()";
-        assert_eq!(encode_uri_component(kept), kept);
-        assert_eq!(
-            encode_uri_component(";/?:@&=+$,# %"),
-            "%3B%2F%3F%3A%40%26%3D%2B%24%2C%23%20%25"
-        );
-        assert_eq!(encode_uri_component("\u{e9}"), "%C3%A9");
-        assert_eq!(encode_uri_component("\u{20ac}"), "%E2%82%AC");
-        assert_eq!(encode_uri_component("\u{1f600}"), "%F0%9F%98%80");
-    }
+    use protocol::test_util::*;
 
     #[test]
     fn the_profile_link_names_the_first_device_when_known() {
-        let pubkey = "ab".repeat(32);
+        let (pubkey, node_id) = (pk("user"), pk("device"));
         assert_eq!(
             profile_link(&pubkey, None),
             format!("proscenium://profile/{pubkey}")
         );
         assert_eq!(
-            profile_link(&pubkey, Some("n0de")),
-            format!("proscenium://profile/{pubkey}?transport=n0de")
+            profile_link(&pubkey, Some(&node_id)),
+            format!("proscenium://profile/{pubkey}?transport={node_id}")
         );
     }
 
@@ -287,7 +262,7 @@ pub mod tests {
 
     #[test]
     fn the_drawn_code_reads_back_as_the_link() {
-        let link = profile_link(&"ab".repeat(32), Some(&"cd".repeat(32)));
+        let link = profile_link(&pk("user"), Some(&pk("device")));
         let matrix = QrMatrix::new(&link).expect("a code");
         assert_eq!(decode(&matrix), link);
         assert!(QrMatrix::new(&"x".repeat(4000)).is_none());

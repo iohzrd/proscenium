@@ -8,7 +8,7 @@ use crate::ingest::{
     verify_and_store_post,
 };
 use crate::storage::Storage;
-use protocol::{MAX_SYNC_TOMBSTONES, Post, SyncFrame};
+use protocol::{Id, MAX_SYNC_TOMBSTONES, Post, Pubkey, SyncFrame};
 
 /// Verifies and stores the frames of one sync stream as they arrive.
 ///
@@ -16,9 +16,9 @@ use protocol::{MAX_SYNC_TOMBSTONES, Post, SyncFrame};
 /// skipped; exceeding an item cap is an error.
 pub(super) struct FrameIngest<'a> {
     storage: &'a Storage,
-    pubkey: &'a str,
+    pubkey: &'a Pubkey,
     label: &'a str,
-    my_id: &'a str,
+    my_id: &'a Pubkey,
     host: &'a Host,
     posts_received: usize,
     interactions_received: usize,
@@ -33,7 +33,7 @@ pub(super) struct FrameIngest<'a> {
     new_posts: Vec<Post>,
     /// Ids of the valid interactions received. `Some` only while the responder sends its
     /// complete interaction set, which the caller then compares with the local rows.
-    interaction_ids: Option<Vec<String>>,
+    interaction_ids: Option<Vec<Id>>,
     /// False for a mirror, which sends no interactions: `Interactions` frames are then
     /// discarded, so a mirror cannot store again an interaction its author deleted.
     accept_interactions: bool,
@@ -42,9 +42,9 @@ pub(super) struct FrameIngest<'a> {
 impl<'a> FrameIngest<'a> {
     pub fn new(
         storage: &'a Storage,
-        pubkey: &'a str,
+        pubkey: &'a Pubkey,
         label: &'a str,
-        my_id: &'a str,
+        my_id: &'a Pubkey,
         host: &'a Host,
         collect_interaction_ids: bool,
         accept_interactions: bool,
@@ -159,7 +159,7 @@ impl<'a> FrameIngest<'a> {
     }
 
     /// Ids of the valid interactions received, if they were collected.
-    pub fn take_interaction_ids(&mut self) -> Option<Vec<String>> {
+    pub fn take_interaction_ids(&mut self) -> Option<Vec<Id>> {
         self.interaction_ids.take()
     }
 }
