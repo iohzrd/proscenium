@@ -1024,62 +1024,6 @@ async fn social_push_recipients_follow_visibility() {
     );
 }
 
-#[tokio::test]
-async fn social_migration_removes_rows_written_from_remote_lists() {
-    let s = test_storage().await;
-    // Local follow, verified follower, and four rows as the earlier remote list cache
-    // wrote them into social_graph.
-    s.follow("me", &remote_entry("followee", 100))
-        .await
-        .unwrap();
-    s.upsert_follower("me", "follower", 200).await.unwrap();
-    for (follower, followee, followed_at, first_seen) in [
-        ("remote", "third", Some(5), None),
-        ("remote", "me", Some(6), None),
-        ("third", "remote", None, Some(7)),
-        ("me", "remote", None, Some(8)),
-    ] {
-        sqlx::query(
-            "INSERT INTO social_graph (follower, followee, followed_at, state, last_changed_at, first_seen, last_seen, is_online)
-             VALUES (?1, ?2, ?3, 'active', 0, ?4, 0, 0)",
-        )
-        .bind(follower)
-        .bind(followee)
-        .bind(followed_at)
-        .bind(first_seen)
-        .execute(&s.pool)
-        .await
-        .unwrap();
-    }
-    // A remote follower list contained the local user as a follower of "followee".
-    sqlx::query("UPDATE social_graph SET first_seen=9 WHERE follower='me' AND followee='followee'")
-        .execute(&s.pool)
-        .await
-        .unwrap();
-
-    // 014 reads `peer_delegations`, which 002 creates and 017 drops.
-    sqlx::raw_sql(include_str!("../../migrations/002_peer_delegations.sql"))
-        .execute(&s.pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(include_str!("../../migrations/014_social.sql"))
-        .execute(&s.pool)
-        .await
-        .unwrap();
-
-    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM social_graph")
-        .fetch_one(&s.pool)
-        .await
-        .unwrap();
-    assert_eq!(rows, 2);
-    assert!(s.is_following("me", "followee").await.unwrap());
-    assert!(!s.is_following("me", "remote").await.unwrap());
-    assert!(s.is_follower("me", "follower").await.unwrap());
-    assert!(!s.is_follower("me", "remote").await.unwrap());
-    // The local follow row is not a follower row of "followee".
-    assert!(!s.is_follower("followee", "me").await.unwrap());
-}
-
 // ── Interactions ──────────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -2679,13 +2623,6 @@ async fn schema_has_content_indexes_and_no_unused_objects() {
     ] {
         assert!(names.iter().any(|n| n == index), "missing {index}");
     }
-    assert!(!names.iter().any(|n| n == "push_outbox"));
-    let server_columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('servers')")
-            .fetch_all(&s.pool)
-            .await
-            .unwrap();
-    assert!(!server_columns.iter().any(|c| c == "last_synced_at"));
 
     // Every migration is recorded once, with a millisecond timestamp.
     let applied: Vec<i64> = sqlx::query_scalar("SELECT applied_at FROM schema_migrations")
@@ -2697,65 +2634,26 @@ async fn schema_has_content_indexes_and_no_unused_objects() {
 }
 
 #[tokio::test]
-async fn migrations_upgrade_a_database_created_before_015() {
+async fn a_database_of_an_earlier_schema_history_is_refused() {
     use std::str::FromStr;
-    let opts = SqliteConnectOptions::from_str("sqlite::memory:")
-        .unwrap()
-        .foreign_keys(true);
+    let opts = SqliteConnectOptions::from_str("sqlite::memory:").unwrap();
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(opts)
         .await
         .unwrap();
-
-    // State left by the first 11 migrations, with `applied_at` in seconds.
     sqlx::raw_sql(
-        "CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)",
+        "CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
+         INSERT INTO schema_migrations (name, applied_at) VALUES ('001_profiles', 1);",
     )
     .execute(&pool)
     .await
     .unwrap();
-    for (name, sql) in Storage::MIGRATIONS.iter().take(11) {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(*sql))
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO schema_migrations (name, applied_at) VALUES (?1, 1700000000)")
-            .bind(name)
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-    sqlx::raw_sql(
-        "INSERT INTO servers (url, name, added_at, last_synced_at) VALUES ('https://a.test', 'A', 5, 7);
-         INSERT INTO push_outbox (recipient, created_at, expires_at) VALUES ('r', 1, 2);
-         INSERT INTO posts (id, author, content, timestamp) VALUES ('p1', 'a', 'text', 1000);",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    Storage::run_migrations(&pool).await.unwrap();
-    let s = Storage { pool };
-
-    let server = s.get_server("https://a.test").await.unwrap().unwrap();
-    assert_eq!(server.name, "A");
-    assert_eq!(server.added_at, 5);
-    assert!(s.get_post_by_id("p1").await.unwrap().is_some());
-    let old_rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM schema_migrations WHERE applied_at = 1700000000000",
-    )
-    .fetch_one(&s.pool)
-    .await
-    .unwrap();
-    assert_eq!(old_rows, 11);
-    let in_seconds: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM schema_migrations WHERE applied_at < 100000000000",
-    )
-    .fetch_one(&s.pool)
-    .await
-    .unwrap();
-    assert_eq!(in_seconds, 0);
+    let err = Storage::run_migrations(&pool)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("earlier version"), "{err}");
 }
 
 #[tokio::test]

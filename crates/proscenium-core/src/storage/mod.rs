@@ -92,112 +92,12 @@ impl Kept<'_> {
 }
 
 impl Storage {
-    const MIGRATIONS: &'static [(&'static str, &'static str)] = &[
-        (
-            "001_profiles",
-            include_str!("../../migrations/001_profiles.sql"),
-        ),
-        (
-            "002_peer_delegations",
-            include_str!("../../migrations/002_peer_delegations.sql"),
-        ),
-        (
-            "003_linked_devices",
-            include_str!("../../migrations/003_linked_devices.sql"),
-        ),
-        (
-            "004_social_graph",
-            include_str!("../../migrations/004_social_graph.sql"),
-        ),
-        (
-            "005_content",
-            include_str!("../../migrations/005_content.sql"),
-        ),
-        (
-            "006_notifications",
-            include_str!("../../migrations/006_notifications.sql"),
-        ),
-        (
-            "007_direct_messages",
-            include_str!("../../migrations/007_direct_messages.sql"),
-        ),
-        (
-            "008_bookmarks",
-            include_str!("../../migrations/008_bookmarks.sql"),
-        ),
-        (
-            "009_servers",
-            include_str!("../../migrations/009_servers.sql"),
-        ),
-        (
-            "010_push_outbox",
-            include_str!("../../migrations/010_push_outbox.sql"),
-        ),
-        (
-            "011_preferences",
-            include_str!("../../migrations/011_preferences.sql"),
-        ),
-        (
-            "012_profile_version",
-            include_str!("../../migrations/012_profile_version.sql"),
-        ),
-        (
-            "013_messaging",
-            include_str!("../../migrations/013_messaging.sql"),
-        ),
-        (
-            "014_social",
-            include_str!("../../migrations/014_social.sql"),
-        ),
-        (
-            "015_content",
-            include_str!("../../migrations/015_content.sql"),
-        ),
-        (
-            "016_devices",
-            include_str!("../../migrations/016_devices.sql"),
-        ),
-        (
-            "017_master_key_signing",
-            include_str!("../../migrations/017_master_key_signing.sql"),
-        ),
-        (
-            "018_random_transport_keys",
-            include_str!("../../migrations/018_random_transport_keys.sql"),
-        ),
-        (
-            "019_server_profile_sync",
-            include_str!("../../migrations/019_server_profile_sync.sql"),
-        ),
-        (
-            "020_follow_request_decisions",
-            include_str!("../../migrations/020_follow_request_decisions.sql"),
-        ),
-        (
-            "021_dm_messages_time_index",
-            include_str!("../../migrations/021_dm_messages_time_index.sql"),
-        ),
-        (
-            "022_removed_devices",
-            include_str!("../../migrations/022_removed_devices.sql"),
-        ),
-        (
-            "023_viewed_authors",
-            include_str!("../../migrations/023_viewed_authors.sql"),
-        ),
-        (
-            "024_pending_link_devices",
-            include_str!("../../migrations/024_pending_link_devices.sql"),
-        ),
-        (
-            "025_profile_public_confirmed",
-            include_str!("../../migrations/025_profile_public_confirmed.sql"),
-        ),
-        (
-            "026_server_profile_sent",
-            include_str!("../../migrations/026_server_profile_sent.sql"),
-        ),
-    ];
+    /// Schema migrations in the order they apply, by name. A database that recorded a
+    /// migration not listed here was made by an earlier schema history and is refused.
+    const MIGRATIONS: &'static [(&'static str, &'static str)] = &[(
+        "001_schema",
+        include_str!("../../migrations/001_schema.sql"),
+    )];
 
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
         // `secure_delete` overwrites the content of deleted rows with zeros.
@@ -337,6 +237,21 @@ impl Storage {
         )
         .execute(pool)
         .await?;
+
+        let applied: Vec<String> = sqlx::query_scalar("SELECT name FROM schema_migrations")
+            .fetch_all(pool)
+            .await?;
+        if applied
+            .iter()
+            .any(|name| !Self::MIGRATIONS.iter().any(|(known, _)| known == name))
+        {
+            return Err(AppError::Other(
+                "the database was created by an earlier version whose schema this version \
+                 does not upgrade. Move social.db out of the data directory to start with an \
+                 empty database; the key files keep the identity."
+                    .into(),
+            ));
+        }
 
         for (name, sql) in Self::MIGRATIONS {
             let already_applied: bool =
