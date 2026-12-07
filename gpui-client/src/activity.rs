@@ -560,12 +560,14 @@ impl ActivityView {
                     .into_any_element(),
             },
         };
-        // A post card ends with its own border.
+        // A post card ends with its own border. The list lays out a row at the width of its
+        // content unless the row sets one.
         let card = body_is_card;
         div()
             .id(SharedString::from(format!("notification-{nid}")))
             .test_support()
             .flex()
+            .w_full()
             .when(!card, |row| row.border_b_1().border_color(theme.border))
             .when(!notification.read, |row| {
                 row.child(
@@ -939,5 +941,52 @@ mod tests {
             assert_eq!(a.notifications().len(), total + 1);
             assert_eq!(a.notifications()[0].id, mentioned.id);
         });
+    }
+
+    /// In a phone-width window, a row is as wide as the list: a short row's border spans
+    /// the window, and a long post's text wraps inside it.
+    #[gpui_kit::test]
+    fn a_narrow_window_wraps_a_mentioning_post(cx: &mut TestAppContext) {
+        use crate::app::tests::open_sized;
+        use gpui_kit::{px, size};
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        node.befriend(&peer);
+        let (tess, bea) = (node.pubkey(), peer.pubkey());
+        let text = format!(
+            "Hey @{tess}, does this mention link to your profile? It is long enough to wrap \
+             onto several lines at phone width."
+        );
+        let post = peer.run(move |state| async move {
+            api::create_post(&state, text, None, None, None, None, None).await
+        });
+        node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        let mentioned = wait_for(cx, &node, "mention");
+        let followed = wait_for(cx, &node, "follower");
+
+        let width = px(400.);
+        let (window, _app) = open_sized(cx, node.take_events(), size(width, px(800.)));
+        click(window, "nav-activity", cx);
+        let text = SharedString::from(format!("text-{}", post.id));
+        wait_until(cx, |cx| shows(window, &text, cx));
+        let [mention_row, follow_row, text] = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                [
+                    format!("notification-{}", mentioned.id),
+                    format!("notification-{}", followed.id),
+                    text.to_string(),
+                ]
+                .map(|id| window.find(SharedString::from(id)).bounds())
+            })
+            .expect("app window");
+        for row in [mention_row, follow_row] {
+            assert_eq!(row.size.width, width, "{row:?}");
+        }
+        assert!(text.right() <= width, "{text:?}");
+        assert!(text.size.height > px(40.), "{text:?} is one line");
     }
 }

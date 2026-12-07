@@ -5,7 +5,7 @@ exclude = ["gpui-client", "server"]
 
 [workspace.package]
 edition = "2024"
-version = "0.2.135"
+version = "0.2.136"
 
 [workspace.dependencies]
 iroh-gossip = "0.103.0"
