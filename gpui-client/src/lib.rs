@@ -25,6 +25,7 @@ mod messages;
 mod microphone;
 mod node;
 mod notifications;
+mod pictures;
 #[cfg(not(target_os = "ios"))]
 mod player;
 mod post;
@@ -144,6 +145,23 @@ fn launch(
     links::listen(incoming, cx);
 }
 
+/// Makes glibc serve every allocation of 1 MiB or more with its own `mmap`, so that
+/// freeing it returns the memory to the system.
+///
+/// By default glibc raises this threshold to the size of each large block freed, up to
+/// 32 MiB, and then serves blocks below it from its heaps, which keep freed memory. The
+/// buffers of picture decoding (`pictures.rs`) are mostly below 32 MiB: with the default,
+/// scrolling past 24 twelve-megapixel photos left about 400 MB freed but kept.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn return_large_frees_to_the_system() {
+    const THRESHOLD: libc::c_int = 1 << 20;
+    // SAFETY: `mallopt` only changes allocator parameters; it is called before any other
+    // thread starts.
+    if unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, THRESHOLD) } == 0 {
+        log::warn!("setting the mmap threshold failed");
+    }
+}
+
 /// Runs the desktop app. The data directory is `$PROSCENIUM_DATA_DIR`, or
 /// `com.proscenium.gpui` in the platform data directory, so it never shares an identity
 /// with the Tauri app. With the platform's data directory, on Linux, a launch while the
@@ -158,6 +176,8 @@ pub fn run() -> Result<(), Error> {
         "info,iroh=warn,iroh_relay=warn,iroh_gossip=warn,tracing=warn,zbus=warn",
     ))
     .init();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    return_large_frees_to_the_system();
 
     let own_dir = std::env::var_os("PROSCENIUM_DATA_DIR");
     let args: Vec<String> = std::env::args_os()

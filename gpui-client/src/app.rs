@@ -311,7 +311,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let cache = cx.new(|_| Cache::new());
+        let cache = cx.new(Cache::new);
         let own = Node::global(cx).pubkey().to_string();
         cache.update(cx, |cache, cx| cache.load_profiles([own], cx));
         let feed = cx.new(|cx| FeedView::new(cache.clone(), window, cx));

@@ -937,12 +937,11 @@ mod tests {
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AnyWindowHandle, Bounds, ElementId, Image, ImageFormat, Point, TestAppContext,
-        VisualTestContext, WindowBounds, WindowOptions, px, size,
+        AnyWindowHandle, Bounds, ElementId, Point, TestAppContext, VisualTestContext, WindowBounds,
+        WindowOptions, px, size,
     };
     use proscenium_core::host::AppEvent;
     use proscenium_types::MediaAttachment;
-    use std::sync::Arc;
 
     struct Row {
         cache: Entity<Cache>,
@@ -978,10 +977,9 @@ mod tests {
     fn the_meta_line_follows_a_bubble_with_a_narrowed_image(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let window = cx.update(|cx| {
-            let cache = cx.new(|_| {
-                let mut cache = Cache::new();
-                let image = Image::from_bytes(ImageFormat::Png, Vec::new());
-                cache.insert_media("t".into(), Media::Ready(Arc::new(image), size(900, 600)));
+            let cache = cx.new(|cx| {
+                let mut cache = Cache::new(cx);
+                cache.insert_media("t".into(), Media::Ready(size(900, 600)));
                 cache
             });
             let options = WindowOptions {

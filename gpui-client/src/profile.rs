@@ -1060,7 +1060,7 @@ mod tests {
 
     fn open(pubkey: String, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ProfileView>) {
         cx.update(|cx| {
-            let cache = cx.new(|_| Cache::new());
+            let cache = cx.new(Cache::new);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),

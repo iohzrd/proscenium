@@ -1,11 +1,12 @@
 use crate::node::Node;
+use crate::pictures::{self, Fit, Pictures};
 #[cfg(not(target_os = "ios"))]
 use crate::player::{Player, PlayerEvent};
 use crate::util::probe_image;
 use crate::util::{AUTO_FETCH_MAX_BYTES, is_image};
+use gpui_kit::{AppContext, Context, Entity, ImageSource, SharedString, Size, Task};
 #[cfg(not(target_os = "ios"))]
-use gpui_kit::{AppContext, Entity, Subscription, Window};
-use gpui_kit::{Context, Image, SharedString, Size, Task};
+use gpui_kit::{Subscription, Window};
 use proscenium_core::api;
 #[cfg(not(target_os = "ios"))]
 use proscenium_types::MediaAttachment;
@@ -13,7 +14,6 @@ use proscenium_types::{Post, PostCounts, Profile, short_id};
 use std::collections::{HashMap, HashSet};
 #[cfg(not(target_os = "ios"))]
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Delay of a reload of all post counts after an event that names no post, as in the
@@ -27,8 +27,8 @@ const MEDIA_DIR_PREFIX: &str = "proscenium-media-";
 /// The state of an image blob.
 pub enum Media {
     Loading,
-    /// The image and its size in pixels as drawn.
-    Ready(Arc<Image>, Size<u32>),
+    /// The blob is stored and holds a picture of this size in pixels as drawn.
+    Ready(Size<u32>),
     Failed(SharedString),
 }
 
@@ -48,13 +48,14 @@ pub enum PostAction {
     Bookmark,
 }
 
-/// Profiles, decoded images and post engagement shared by every view. Views observe the
+/// Profiles, pictures and post engagement shared by every view. Views observe the
 /// cache and redraw when a load finishes.
 pub struct Cache {
     profiles: HashMap<String, Profile>,
     requested_profiles: HashSet<String>,
     /// Keyed by blob ticket.
     media: HashMap<String, Media>,
+    pictures: Entity<Pictures>,
     /// Keyed by post id.
     engagement: HashMap<String, Engagement>,
     /// Posts with an action of the user in progress.
@@ -84,11 +85,12 @@ enum Stored {
 }
 
 impl Cache {
-    pub fn new() -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             profiles: HashMap::new(),
             requested_profiles: HashSet::new(),
             media: HashMap::new(),
+            pictures: cx.new(Pictures::new),
             engagement: HashMap::new(),
             acting: HashSet::new(),
             engagement_reload: None,
@@ -118,10 +120,20 @@ impl Cache {
         self.profiles.get(pubkey)
     }
 
-    pub fn avatar(&self, pubkey: &str) -> Option<Arc<Image>> {
+    pub fn avatar(&self, pubkey: &str) -> Option<ImageSource> {
         let ticket = self.profiles.get(pubkey)?.avatar_ticket.as_ref()?;
+        self.picture(ticket, Fit::Avatar)
+    }
+
+    /// The picture in the image blob `ticket`, drawn for `fit`, once the blob is stored.
+    pub fn picture(&self, ticket: &str, fit: Fit) -> Option<ImageSource> {
         match self.media.get(ticket)? {
-            Media::Ready(image, _) => Some(image.clone()),
+            Media::Ready(natural) => Some(pictures::source(
+                self.pictures.downgrade(),
+                ticket.to_string().into(),
+                *natural,
+                fit,
+            )),
             _ => None,
         }
     }
@@ -484,9 +496,9 @@ impl Cache {
         self.load_profiles([pubkey], cx);
     }
 
-    /// Fetch and decode the image blob named by `ticket` unless it is loaded or loading.
-    /// `max_size` is passed to `api::fetch_blob_bytes`: `None` for a download the user
-    /// asked for.
+    /// Fetch the image blob named by `ticket` into the blob store and read the size of its
+    /// picture, unless it is loaded or loading. `max_size` is passed to
+    /// `api::fetch_blob_bytes`: `None` for a download the user asked for.
     pub fn load_image(&mut self, ticket: String, max_size: Option<u64>, cx: &mut Context<Self>) {
         if matches!(
             self.media.get(&ticket),
@@ -502,9 +514,7 @@ impl Cache {
         cx.spawn(async move |this, cx| {
             let media = match fetch.await {
                 Ok(bytes) => match probe_image(&bytes) {
-                    Some((format, size)) => {
-                        Media::Ready(Arc::new(Image::from_bytes(format, bytes)), size)
-                    }
+                    Some((_, size)) => Media::Ready(size),
                     None => Media::Failed("unsupported image format".into()),
                 },
                 Err(e) => Media::Failed(e.to_string().into()),
@@ -556,7 +566,7 @@ mod tests {
         let theirs = peer.run(|state| async move {
             api::create_post(&state, "Theirs".into(), None, None, None, None, None).await
         });
-        let cache = cx.new(|_| Cache::new());
+        let cache = cx.new(Cache::new);
         let (own, theirs) = (own.id, theirs.id);
         cache.update(cx, |cache, cx| {
             cache.load_posts([own.clone(), theirs.clone(), "unknown".into()], cx)

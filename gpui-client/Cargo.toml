@@ -40,6 +40,9 @@ gpui-video-player = { path = "vendor/gpui-video-player" }
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "6.6", default-features = false, features = ["default-rt", "service"] }
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"

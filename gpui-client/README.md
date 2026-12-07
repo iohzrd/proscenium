@@ -148,7 +148,7 @@ plays through a fakesink.
   post unavailable") and looks for them again after each feed update. Post and message text is a selectable gpui-component `TextView`, fed Markdown
   that `util::body_markdown` escapes so that the text renders literally; mentions become
   `@Name` links to the profile and web addresses become links that open in the browser. Images are
-  `gpui::Image`s from blob bytes, sized from their headers (`util::probe_image`).
+  sized from their headers (`util::probe_image`) and drawn through `pictures.rs`.
 - `composer.rs`: posts, replies and quotes: a `Textarea` that submits on Enter (Shift+Enter adds a line), with a
   mention list drawn with `deferred`. Capture-phase action handlers give the arrow keys,
   Enter and Escape to the list while it is open. A byte count warns at 90% of the core's
@@ -388,9 +388,26 @@ plays through a fakesink.
   the attachment says video and audio play on desktop and Android only. On Android the
   temporary directory is the app's cache directory; the app is stopped there without
   quitting, so the first Play of a run removes the directories of earlier runs.
-- `cache.rs`: profiles, images with their sizes, quoted posts, post counts and bookmark
-  state, the users offered for mentions, and the media players by blob ticket, shared by
-  all views; the post actions run here so every card of a post updates.
+- `pictures.rs`: pictures decoded at the size they are drawn at, not at full size: the
+  box of a post or message picture, the largest avatar, or the display for the lightbox,
+  in device pixels. `img` loads them through an `ImageSource::Custom`; the first draw
+  decodes the blob in the background (two at a time, each held at full size only while
+  it is resized), turned as its EXIF orientation says, GIF and WebP animations frame by
+  frame. Once the decoded pixels pass 64 MiB, the pictures the last draw left out are
+  released, drawn longest ago first, with `App::drop_image` for their atlas textures;
+  a picture scrolled back into view is decoded again. A draw is every picture loaded
+  between two turns of the event loop, and trimming runs between draws, so no picture on
+  screen is released. GPUI's own `Image` sources would keep every encoded file, its
+  full-size decode and its texture for the whole run: on Android, scrolling past 24
+  twelve-megapixel photos took the app from 360 MB to 1.4 GB, and on desktop from
+  390 MB to 1.4 GB plus 1 GB of GPU memory. With `pictures.rs` the app stays under 290 MB
+  on Android and under 240 MB (and 125 MB of GPU memory) on desktop. On Linux with glibc
+  that needs `lib.rs` to set glibc's mmap threshold to 1 MiB: with glibc's default, the
+  freed decoding buffers stay in its heaps, about 400 MB after the same scroll.
+- `cache.rs`: profiles, the sizes of images whose blobs are stored, quoted posts, post
+  counts and bookmark state, the users offered for mentions, and the media players by
+  blob ticket, shared by all views; the post actions run here so every card of a post
+  updates.
 
 ## Findings
 

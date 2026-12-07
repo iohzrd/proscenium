@@ -553,7 +553,7 @@ mod tests {
     #[gpui_kit::test]
     fn posts_stay_newest_first_without_duplicates(cx: &mut TestAppContext) {
         let holder = cx.new(|cx| Holder {
-            posts: PostList::new(cx.new(|_| Cache::new()), cx),
+            posts: PostList::new(cx.new(Cache::new), cx),
         });
         holder.update(cx, |holder, _| {
             let list = &mut holder.posts;
@@ -577,7 +577,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_fresh_first_page_replaces_the_start_of_the_list(cx: &mut TestAppContext) {
         let holder = cx.new(|cx| Holder {
-            posts: PostList::new(cx.new(|_| Cache::new()), cx),
+            posts: PostList::new(cx.new(Cache::new), cx),
         });
         holder.update(cx, |holder, _| {
             let list = &mut holder.posts;
@@ -602,7 +602,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_thread_keeps_its_post_and_orders_replies_oldest_first(cx: &mut TestAppContext) {
         let holder = cx.new(|cx| Holder {
-            posts: PostList::new(cx.new(|_| Cache::new()), cx).thread("p".into()),
+            posts: PostList::new(cx.new(Cache::new), cx).thread("p".into()),
         });
         holder.update(cx, |holder, _| {
             let list = &mut holder.posts;

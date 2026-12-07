@@ -1,6 +1,7 @@
 use crate::attachments::remove_picked_copy;
-use crate::cache::{Cache, Media};
+use crate::cache::Cache;
 use crate::node::Node;
+use crate::pictures::Fit;
 use crate::scale::ScaledAvatar;
 use crate::util::is_image;
 use gpui_kit::component::avatar::Avatar;
@@ -344,10 +345,12 @@ impl Render for ProfileEditor {
         } else {
             name.clone()
         });
-        if let Some(Media::Ready(image, _)) =
-            self.avatar.as_ref().and_then(|a| cache.media(&a.ticket))
+        if let Some(source) = self
+            .avatar
+            .as_ref()
+            .and_then(|a| cache.picture(&a.ticket, Fit::Avatar))
         {
-            preview = preview.src(image.clone());
+            preview = preview.src(source);
         }
         let label = |text: &'static str| {
             div()
@@ -554,7 +557,7 @@ mod tests {
         let node = TestNode::start(cx);
         node.set_profile("Tess");
         let pubkey = node.pubkey();
-        let cache = cx.new(|_| Cache::new());
+        let cache = cx.new(Cache::new);
         let (any, view) = cx
             .update(|cx| {
                 let options = WindowOptions {

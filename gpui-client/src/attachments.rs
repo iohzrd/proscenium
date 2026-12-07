@@ -278,7 +278,7 @@ mod tests {
         let _node = TestNode::start(cx);
         let dir = tempfile::tempdir().unwrap();
         let path = png_file(dir.path());
-        let attachments = cx.new(|cx| Attachments::new(cx.new(|_| Cache::new())));
+        let attachments = cx.new(|cx| Attachments::new(cx.new(Cache::new)));
         attachments.update(cx, |attachments, cx| {
             attachments.add_paths(vec![path.clone(); MAX_MEDIA_COUNT + 1], cx)
         });

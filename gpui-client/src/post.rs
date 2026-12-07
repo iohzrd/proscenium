@@ -2,9 +2,10 @@ use crate::app::{open_lightbox, open_profile, open_thread, post_deleted};
 use crate::cache::{Cache, Media, PostAction};
 use crate::lightbox::save_attachment;
 use crate::node::Node;
-use crate::scale::{self, ScaledAvatar};
+use crate::pictures::{Fit, preview_box};
+use crate::scale::ScaledAvatar;
 use crate::util::{
-    AUTO_FETCH_MAX_BYTES, body_markdown, fit, format_size, is_image, mention_link_pubkey, preview,
+    AUTO_FETCH_MAX_BYTES, body_markdown, format_size, is_image, mention_link_pubkey, preview,
     relative_time,
 };
 use gpui_kit::component::avatar::Avatar;
@@ -14,7 +15,7 @@ use gpui_kit::component::{ActiveTheme, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, PromptLevel, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt, Window, div, img, prelude::*, px, size,
+    TestSupportExt, Window, div, img, prelude::*,
 };
 use proscenium_core::api;
 use proscenium_types::{MediaAttachment, Post, short_id};
@@ -478,9 +479,26 @@ pub fn attachment_view(
     };
     let status = if image {
         match cache.read(cx).media(&attachment.ticket) {
-            Some(Media::Ready(image, natural)) => {
-                let factor = scale::factor(cx);
-                let size = fit(*natural, size(px(480.), px(360.))).map(|length| length * factor);
+            Some(Media::Ready(natural)) => {
+                let size = preview_box(*natural, cx);
+                let muted = theme.muted;
+                let picture = cache
+                    .read(cx)
+                    .picture(&attachment.ticket, Fit::Preview)
+                    .map(|source| {
+                        img(source)
+                            .size_full()
+                            .rounded_md()
+                            .with_loading(move || {
+                                div().size_full().rounded_md().bg(muted).into_any_element()
+                            })
+                            .with_fallback(|| {
+                                div()
+                                    .text_sm()
+                                    .child("Could not show the image")
+                                    .into_any_element()
+                            })
+                    });
                 // The box narrows with its container and keeps the image's aspect ratio.
                 // Directly inside a shrink-to-fit parent, such as a chat bubble, the parent
                 // takes the box's height at `size.width` and ends up too tall; inside this
@@ -500,7 +518,7 @@ pub fn attachment_view(
                             .w(size.width)
                             .max_w_full()
                             .aspect_ratio(natural.width as f32 / natural.height as f32)
-                            .child(img(image.clone()).size_full().rounded_md()),
+                            .children(picture),
                     )
                     .into_any_element();
             }
@@ -634,11 +652,10 @@ mod tests {
     use gpui_kit::component::{h_flex, v_flex};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AppContext, Bounds, Context, Image, ImageFormat, Pixels, Point, Render, Size,
-        TestAppContext, Window, WindowBounds, WindowOptions, point,
+        AppContext, Bounds, Context, Pixels, Point, Render, Size, TestAppContext, Window,
+        WindowBounds, WindowOptions, point, px, size,
     };
     use proscenium_types::MediaAttachment;
-    use std::sync::Arc;
 
     struct Body {
         cache: Entity<Cache>,
@@ -660,7 +677,7 @@ mod tests {
     fn dragging_over_a_body_selects_text_that_copies(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let window = cx.update(|cx| {
-            let cache = cx.new(|_| Cache::new());
+            let cache = cx.new(Cache::new);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -734,10 +751,9 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> Size<Pixels> {
         let window = cx.update(|cx| {
-            let cache = cx.new(|_| {
-                let mut cache = Cache::new();
-                let image = Image::from_bytes(ImageFormat::Png, Vec::new());
-                cache.insert_media("t".into(), Media::Ready(Arc::new(image), size(900, 600)));
+            let cache = cx.new(|cx| {
+                let mut cache = Cache::new(cx);
+                cache.insert_media("t".into(), Media::Ready(size(900, 600)));
                 cache
             });
             let options = WindowOptions {

@@ -486,7 +486,7 @@ mod tests {
     ) -> (AnyWindowHandle, Entity<Composer>, ElementId) {
         cx.update(gpui_kit::init);
         let (window, composer) = cx.update(|cx| {
-            let cache = cx.new(|_| Cache::new());
+            let cache = cx.new(Cache::new);
             cache.update(cx, |cache, cx| {
                 for (pubkey, name) in users {
                     cache.insert_profile(pubkey.clone(), profile(name), cx);

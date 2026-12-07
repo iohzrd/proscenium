@@ -1,5 +1,6 @@
 use crate::cache::{Cache, Media};
 use crate::node::Node;
+use crate::pictures::Fit;
 use crate::util::{fit, sanitize_filename};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
@@ -47,15 +48,17 @@ impl Render for Lightbox {
         let theme = cx.theme();
         let viewport = window.viewport_size();
         let room = size(viewport.width * 0.9, viewport.height * 0.8);
-        let picture = match self.cache.read(cx).media(&self.attachment.ticket) {
-            Some(Media::Ready(image, natural)) => {
+        let cache = self.cache.read(cx);
+        let picture = match cache.media(&self.attachment.ticket) {
+            Some(Media::Ready(natural)) => {
                 let shown = fit(*natural, room);
+                let picture = cache.picture(&self.attachment.ticket, Fit::Full);
                 div()
                     .id("lightbox-image")
                     .test_support()
                     .w(shown.width)
                     .h(shown.height)
-                    .child(img(image.clone()).size_full())
+                    .children(picture.map(|source| img(source).size_full()))
                     // A click on the picture itself does not close it.
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .into_any_element()
