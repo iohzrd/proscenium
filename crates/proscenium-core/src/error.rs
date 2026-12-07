@@ -57,6 +57,9 @@ pub enum AppError {
     ClosedStream(#[from] iroh::endpoint::ClosedStream),
 
     #[error("{0}")]
+    Frame(#[from] proscenium_types::FrameError),
+
+    #[error("{0}")]
     KeyParsing(#[from] iroh::KeyParsingError),
 
     // -- iroh gossip --

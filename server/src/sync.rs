@@ -2,13 +2,13 @@
 
 use crate::ingestion::{IngestionManager, is_public};
 use crate::storage::{ChangeError, RegistrationChange};
-use iroh::endpoint::{Connection, RecvStream};
+use iroh::endpoint::Connection;
 use proscenium_types::{
-    Interaction, MAX_SYNC_IDS, MAX_SYNC_TOMBSTONES, PEER_ALPN, PeerRequest, Post, PostTombstone,
-    SyncFrame, SyncMode, SyncRequest, SyncSummary, is_valid_id, now_millis, post_ids_digest,
-    sends_only_newer_interactions, short_id, validate_profile, verify_delete_post_signature,
-    verify_interaction_signature, verify_linked_devices_announcement, verify_post_signature,
-    verify_profile_signature,
+    Interaction, MAX_FRAME_SIZE, MAX_SYNC_IDS, MAX_SYNC_TOMBSTONES, PEER_ALPN, PeerRequest, Post,
+    PostTombstone, SyncFrame, SyncMode, SyncRequest, SyncSummary, is_valid_id, now_millis,
+    post_ids_digest, read_frame, sends_only_newer_interactions, short_id, validate_profile,
+    verify_delete_post_signature, verify_interaction_signature, verify_linked_devices_announcement,
+    verify_post_signature, verify_profile_signature,
 };
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -28,9 +28,6 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time allowed for one sync from connect to the last frame.
 const SYNC_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_SUMMARY_BYTES: usize = 64 * 1024;
-/// Largest accepted frame. Equal to the limit of the client's frame reader; a frame of
-/// 200 posts of maximum size is about 8 MB.
-const MAX_FRAME_BYTES: usize = 10_000_000;
 /// Data frames accepted in one sync. A responder sends at most 200 posts per frame.
 const MAX_SYNC_FRAMES: usize = 2_000;
 /// Frames without an item accepted in one sync. Without this limit a responder holds the
@@ -147,22 +144,6 @@ impl Drop for SyncSlot<'_> {
             .unwrap_or_else(|e| e.into_inner())
             .remove(self.pubkey);
     }
-}
-
-/// Read one `[u32 big-endian length][payload]` frame. `None` for a zero length.
-async fn read_frame(recv: &mut RecvStream) -> anyhow::Result<Option<Vec<u8>>> {
-    let mut len_buf = [0u8; 4];
-    recv.read_exact(&mut len_buf).await?;
-    let len = u32::from_be_bytes(len_buf) as usize;
-    if len == 0 {
-        return Ok(None);
-    }
-    if len > MAX_FRAME_BYTES {
-        anyhow::bail!("frame of {len} bytes exceeds {MAX_FRAME_BYTES}");
-    }
-    let mut buf = vec![0u8; len];
-    recv.read_exact(&mut buf).await?;
-    Ok(Some(buf))
 }
 
 impl IngestionManager {
@@ -411,7 +392,7 @@ impl IngestionManager {
 
         let (mut frames, mut empty_frames) = (0usize, 0usize);
         loop {
-            let frame = timeout(FRAME_TIMEOUT, read_frame(&mut recv))
+            let frame = timeout(FRAME_TIMEOUT, read_frame(&mut recv, MAX_FRAME_SIZE))
                 .await
                 .map_err(|_| anyhow::anyhow!("no frame within {}s", FRAME_TIMEOUT.as_secs()))??;
             let Some(frame) = frame else {

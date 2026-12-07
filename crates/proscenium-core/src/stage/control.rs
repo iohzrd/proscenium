@@ -177,7 +177,7 @@ impl ControlPlane {
 
     async fn broadcast_signed(&self, signed: &SignedStageControl) -> Result<(), AppError> {
         let payload = serde_json::to_vec(signed)?;
-        if payload.len() >= crate::constants::GOSSIP_MAX_MESSAGE_SIZE {
+        if payload.len() >= proscenium_types::GOSSIP_MAX_MESSAGE_SIZE {
             return Err(AppError::Other(format!(
                 "control message too large: {} bytes",
                 payload.len()

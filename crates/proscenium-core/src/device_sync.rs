@@ -54,8 +54,6 @@ use std::time::Duration;
 
 /// Time limit for connecting and for opening or accepting a stream.
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
-/// Time limit for reading or writing one frame.
-const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time limit for one device sync, in either role.
 const DEVICE_SYNC_TIMEOUT: Duration = Duration::from_secs(120);
 /// Data frames accepted from the other device in one sync.
@@ -194,17 +192,17 @@ async fn timed<T>(
 
 async fn write_sync_frame(send: &mut SendStream, frame: &DeviceSyncFrame) -> Result<(), AppError> {
     let bytes = serde_json::to_vec(frame)?;
-    timed("write frame", FRAME_TIMEOUT, write_frame(send, &bytes)).await?
+    write_frame(send, &bytes).await
 }
 
 /// Write the zero-length frame that ends a frame sequence.
 async fn write_end_frame(send: &mut SendStream) -> Result<(), AppError> {
-    timed("write end frame", FRAME_TIMEOUT, write_frame(send, &[])).await?
+    write_frame(send, &[]).await
 }
 
 /// Read one frame. Returns `None` for the zero-length frame that ends a sequence.
 async fn read_sync_frame(recv: &mut RecvStream) -> Result<Option<DeviceSyncFrame>, AppError> {
-    match timed("read frame", FRAME_TIMEOUT, read_frame(recv)).await?? {
+    match read_frame(recv).await? {
         Some(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
         None => Ok(None),
     }

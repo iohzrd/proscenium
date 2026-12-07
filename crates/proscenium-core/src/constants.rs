@@ -127,11 +127,8 @@ pub const DM_SEND_WAIT: Duration = Duration::from_secs(10);
 pub const OUTBOX_FIRST_ATTEMPT_MARGIN: Duration = Duration::from_secs(15);
 
 // Gossip
-/// Maximum size of one gossip frame. A serialized post (10,000 content bytes plus ten
-/// attachments with tickets of up to 2,048 bytes each) must fit.
-pub const GOSSIP_MAX_MESSAGE_SIZE: usize = 64 * 1024;
 /// Bytes of a gossip frame reserved for the iroh-gossip header; a payload larger than
-/// `GOSSIP_MAX_MESSAGE_SIZE - GOSSIP_FRAME_OVERHEAD` is not broadcast.
+/// `proscenium_types::GOSSIP_MAX_MESSAGE_SIZE - GOSSIP_FRAME_OVERHEAD` is not broadcast.
 pub const GOSSIP_FRAME_OVERHEAD: usize = 1024;
 /// Interval at which a subscription without neighbors calls `join_peers` again.
 pub const GOSSIP_REJOIN_INTERVAL: Duration = Duration::from_secs(30);

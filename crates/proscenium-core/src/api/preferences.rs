@@ -39,9 +39,11 @@ pub async fn wipe_all_data(state: &Arc<AppState>) -> CmdResult<()> {
     // The keys are kept, so the identity is not new: `get_seed_phrase` keeps asking for
     // confirmation although no profile remains.
     let marker = data_dir.join(crate::setup::SEED_CONFIRM_FILE);
-    tokio::task::spawn_blocking(move || crate::setup::write_secret_file(&marker, b"1"))
-        .await
-        .map_err(|e| format!("marker write task failed: {e}"))??;
+    tokio::task::spawn_blocking(move || {
+        proscenium_types::key_file::write_secret_file(&marker, b"1")
+    })
+    .await
+    .map_err(|e| format!("marker write task failed: {e}"))??;
 
     if tokio::time::timeout(WIPE_SHUTDOWN_TIMEOUT, crate::setup::stop_network(state))
         .await

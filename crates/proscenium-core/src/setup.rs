@@ -10,6 +10,7 @@ use crate::storage::Storage;
 use iroh::{Endpoint, SecretKey, protocol::Router};
 use iroh_blobs::{BlobsProtocol, store::fs::FsStore};
 use iroh_gossip::Gossip;
+use proscenium_types::key_file::{self, write_secret_file};
 use proscenium_types::{
     CALL_ALPN, DM_ALPN, DeviceEntry, LinkBundleData, PEER_ALPN, STAGE_ALPN, now_millis,
 };
@@ -34,8 +35,6 @@ pub(crate) const SEED_CONFIRM_FILE: &str = ".seed_confirm";
 /// Marker file written after another device removed this device and its data was
 /// deleted. `take_device_removed_notice` reads and deletes it.
 pub(crate) const DEVICE_REMOVED_FILE: &str = ".device_removed";
-/// Suffix of the temporary files created by `write_secret_file`.
-const TEMP_FILE_SUFFIX: &str = ".tmp";
 
 /// Time limit for the network shutdown when the application exits.
 const EXIT_SHUTDOWN_LIMIT: Duration = Duration::from_secs(3);
@@ -63,86 +62,24 @@ pub(crate) fn random_key() -> Result<[u8; 32], AppError> {
     Ok(key)
 }
 
-/// Write `bytes` to `path` so that `path` holds either its previous content or all of
-/// `bytes`.
-///
-/// Creates a temporary file in the same directory (mode 0600 on Unix), writes it, calls
-/// fsync, renames it over `path`, then calls fsync on the directory (Unix).
-pub(crate) fn write_secret_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let dir = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("path has no parent directory"))?;
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::other("path has no file name"))?;
-    let mut random = [0u8; 8];
-    getrandom::fill(&mut random).map_err(std::io::Error::other)?;
-    let mut tmp_name = file_name.to_os_string();
-    tmp_name.push(format!(".{}{TEMP_FILE_SUFFIX}", hex::encode(random)));
-    let tmp_path = dir.join(tmp_name);
-
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-
-    let written = (|| {
-        let mut file = options.open(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp_path, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-        return written;
-    }
-
-    #[cfg(unix)]
-    std::fs::File::open(dir)?.sync_all()?;
-    Ok(())
-}
-
 /// Delete temporary files that `write_secret_file` left behind when the process ended
 /// between creating the file and renaming it. Such a file can hold key material.
 fn remove_stale_temp_files(data_dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(data_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let is_temp = name.ends_with(TEMP_FILE_SUFFIX)
-            && [
-                MASTER_KEY_FILE,
-                TRANSPORT_KEY_FILE,
-                SEED_BACKED_UP_FILE,
-                SEED_CONFIRM_FILE,
-                DEVICE_REMOVED_FILE,
-            ]
-            .iter()
-            .any(|prefix| name.starts_with(&format!("{prefix}.")));
-        if is_temp && let Err(e) = std::fs::remove_file(entry.path()) {
-            log::warn!("[setup] failed to delete temporary file {name}: {e}");
+    let names = [
+        MASTER_KEY_FILE,
+        TRANSPORT_KEY_FILE,
+        SEED_BACKED_UP_FILE,
+        SEED_CONFIRM_FILE,
+        DEVICE_REMOVED_FILE,
+    ];
+    for path in key_file::stale_temp_files(data_dir, &names) {
+        if let Err(e) = std::fs::remove_file(&path) {
+            log::warn!(
+                "[setup] failed to delete temporary file {}: {e}",
+                path.display()
+            );
         }
     }
-}
-
-/// Remove the permission bits of `path` that are not in `mode`.
-#[cfg(unix)]
-fn restrict_permissions(path: &Path, mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let current = std::fs::metadata(path)?.permissions().mode() & 0o777;
-    if current & !mode != 0 {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(current & mode))?;
-    }
-    Ok(())
 }
 
 /// Create the data directory. On Unix a new directory gets mode 0700, and an existing
@@ -158,7 +95,7 @@ fn create_data_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)?;
 
     #[cfg(unix)]
-    if let Err(e) = restrict_permissions(path, 0o700) {
+    if let Err(e) = key_file::restrict_permissions(path, 0o700) {
         log::warn!(
             "[setup] failed to restrict permissions of {}: {e}",
             path.display()
@@ -170,34 +107,12 @@ fn create_data_dir(path: &Path) -> std::io::Result<()> {
 /// Read a key file. Returns `Ok(None)` if the file does not exist, and an error if it
 /// cannot be read or does not hold exactly 32 bytes.
 fn read_key_file(path: &Path) -> Result<Option<[u8; 32]>, AppError> {
-    let mut bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(AppError::Other(format!(
-                "failed to read {}: {e}",
-                path.display()
-            )));
+    key_file::read_key_file(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidData => {
+            AppError::Other(format!("{e}. Restore the file from a backup."))
         }
-    };
-    let key: Result<[u8; 32], _> = bytes.as_slice().try_into();
-    let len = bytes.len();
-    bytes.zeroize();
-    let key = key.map_err(|_| {
-        AppError::Other(format!(
-            "{} holds {len} bytes, expected 32. Restore the file from a backup.",
-            path.display()
-        ))
-    })?;
-
-    #[cfg(unix)]
-    if let Err(e) = restrict_permissions(path, 0o600) {
-        log::warn!(
-            "[setup] failed to restrict permissions of {}: {e}",
-            path.display()
-        );
-    }
-    Ok(Some(key))
+        _ => AppError::Other(format!("failed to read {}: {e}", path.display())),
+    })
 }
 
 /// Write a new random key to `path`.
@@ -334,7 +249,7 @@ async fn build_network_stack(
 
     let blobs = BlobsProtocol::new(&blob_store, None);
     let gossip = Gossip::builder()
-        .max_message_size(crate::constants::GOSSIP_MAX_MESSAGE_SIZE)
+        .max_message_size(proscenium_types::GOSSIP_MAX_MESSAGE_SIZE)
         .max_peer_streams(proscenium_types::GOSSIP_MAX_PEER_STREAMS)
         .spawn(endpoint.clone());
     log::info!("[setup] gossip started");
@@ -959,38 +874,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn write_secret_file_replaces_content_and_leaves_no_temp_file() {
-        let dir = TempDir::new();
-        let path = dir.0.join(MASTER_KEY_FILE);
-        write_secret_file(&path, &[1u8; 32]).unwrap();
-        write_secret_file(&path, &[2u8; 32]).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), vec![2u8; 32]);
-        let names: Vec<_> = std::fs::read_dir(&dir.0)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from(MASTER_KEY_FILE)]);
-    }
-
     #[cfg(unix)]
     #[test]
-    fn secret_file_and_data_dir_are_owner_only() {
+    fn data_dir_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = TempDir::new();
-        let path = dir.0.join(MASTER_KEY_FILE);
-        write_secret_file(&path, &[1u8; 32]).unwrap();
-        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(file_mode & 0o077, 0);
         let dir_mode = std::fs::metadata(&dir.0).unwrap().permissions().mode() & 0o777;
         assert_eq!(dir_mode & 0o077, 0);
-
-        // An existing file with wider permissions is narrowed when it is read.
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        read_key_file(&path).unwrap();
-        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(file_mode, 0o600);
     }
 
     #[test]

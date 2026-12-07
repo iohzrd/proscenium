@@ -2,13 +2,9 @@ use anyhow::Context;
 use iroh::protocol::Router;
 use iroh::{Endpoint, SecretKey};
 use iroh_gossip::Gossip;
-use std::io::Write;
+use proscenium_types::key_file;
 use std::path::Path;
 use std::time::Duration;
-
-/// Maximum size of one gossip frame. Must equal the client's `GOSSIP_MAX_MESSAGE_SIZE`:
-/// a peer drops the stream on which it receives a larger frame.
-pub const GOSSIP_MAX_MESSAGE_SIZE: usize = 64 * 1024;
 
 /// Time allowed for `Router::shutdown` before the process exits anyway.
 const ROUTER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -20,85 +16,34 @@ pub struct Node {
     router: Router,
 }
 
+/// File of the server's endpoint key in the data directory.
+const KEY_FILE: &str = "server.key";
+
 /// Read the 32-byte secret key at `path`, or create the file with a new random key.
-///
-/// A new key is written to a temporary file with mode 0600, synced, and renamed to
-/// `path`, so `path` never holds a partial key.
+/// A temporary file of an interrupted earlier write is deleted first.
 fn load_or_create_key(path: &Path) -> anyhow::Result<SecretKey> {
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            let bytes: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
-                anyhow::anyhow!(
-                    "{} holds {} bytes, expected 32",
-                    path.display(),
-                    bytes.len()
-                )
-            })?;
-            restrict_permissions(path)?;
-            Ok(SecretKey::from_bytes(&bytes))
+    if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
+        for stale in key_file::stale_temp_files(dir, &[&name.to_string_lossy()]) {
+            std::fs::remove_file(&stale)
+                .with_context(|| format!("failed to delete {}", stale.display()))?;
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let mut key_bytes = [0u8; 32];
-            getrandom::fill(&mut key_bytes)
-                .map_err(|e| anyhow::anyhow!("failed to generate random key: {e}"))?;
-            write_key_file(path, &key_bytes)
-                .with_context(|| format!("failed to write {}", path.display()))?;
-            Ok(SecretKey::from_bytes(&key_bytes))
-        }
-        Err(e) => Err(e).with_context(|| format!("failed to read {}", path.display())),
     }
-}
-
-fn write_key_file(path: &Path, key_bytes: &[u8; 32]) -> std::io::Result<()> {
-    let tmp_path = path.with_extension("key.tmp");
-    // A temporary file left by an interrupted earlier run is replaced.
-    match std::fs::remove_file(&tmp_path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
+    if let Some(bytes) = key_file::read_key_file(path)
+        .with_context(|| format!("failed to read {}", path.display()))?
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        return Ok(SecretKey::from_bytes(&bytes));
     }
-    let mut file = options.open(&tmp_path)?;
-    file.write_all(key_bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp_path, path)?;
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::File::open(dir)?.sync_all()?;
-    }
-    Ok(())
-}
-
-/// Remove group and other access from an existing key file.
-#[cfg(unix)]
-fn restrict_permissions(path: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(path)?.permissions().mode();
-    if mode & 0o077 != 0 {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        tracing::warn!(
-            "{} had mode {:o}; changed to 600",
-            path.display(),
-            mode & 0o777
-        );
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn restrict_permissions(_path: &Path) -> anyhow::Result<()> {
-    Ok(())
+    let mut key_bytes = [0u8; 32];
+    getrandom::fill(&mut key_bytes)
+        .map_err(|e| anyhow::anyhow!("failed to generate random key: {e}"))?;
+    key_file::write_secret_file(path, &key_bytes)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(SecretKey::from_bytes(&key_bytes))
 }
 
 impl Node {
     pub async fn start(data_dir: &Path) -> anyhow::Result<Self> {
-        let secret_key = load_or_create_key(&data_dir.join("server.key"))?;
+        let secret_key = load_or_create_key(&data_dir.join(KEY_FILE))?;
 
         let endpoint = Endpoint::builder(iroh::endpoint::presets::N0)
             .secret_key(secret_key)
@@ -116,7 +61,7 @@ impl Node {
     /// connections only.
     pub(crate) fn spawn(endpoint: Endpoint) -> Self {
         let gossip = Gossip::builder()
-            .max_message_size(GOSSIP_MAX_MESSAGE_SIZE)
+            .max_message_size(proscenium_types::GOSSIP_MAX_MESSAGE_SIZE)
             .max_peer_streams(proscenium_types::GOSSIP_MAX_PEER_STREAMS)
             .spawn(endpoint.clone());
 
@@ -162,11 +107,13 @@ mod tests {
     #[test]
     fn key_file_is_created_once_with_owner_only_mode() {
         let dir = temp_dir("key");
-        let path = dir.join("server.key");
+        let path = dir.join(KEY_FILE);
+        let stale = dir.join("server.key.0011223344556677.tmp");
+        std::fs::write(&stale, [1u8; 32]).unwrap();
         let created = load_or_create_key(&path).unwrap();
         let loaded = load_or_create_key(&path).unwrap();
         assert_eq!(created.to_bytes(), loaded.to_bytes());
-        assert!(!dir.join("server.key.tmp").exists());
+        assert!(!stale.exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -179,7 +126,7 @@ mod tests {
     #[test]
     fn malformed_key_file_is_an_error() {
         let dir = temp_dir("badkey");
-        let path = dir.join("server.key");
+        let path = dir.join(KEY_FILE);
         std::fs::write(&path, [1u8; 7]).unwrap();
         assert!(load_or_create_key(&path).is_err());
         std::fs::remove_dir_all(&dir).unwrap();

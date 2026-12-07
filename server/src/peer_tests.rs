@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::ingestion::IngestionManager;
-use crate::node::{GOSSIP_MAX_MESSAGE_SIZE, Node};
+use crate::node::Node;
 use crate::storage::{RegistrationChange, Storage};
 use crate::test_util::{TestUser, loopback_endpoint, node_id};
 use iroh::address_lookup::memory::MemoryLookup;
@@ -51,9 +51,7 @@ impl std::fmt::Debug for FakePeer {
 }
 
 async fn write_frame(send: &mut SendStream, frame: &SyncFrame) -> anyhow::Result<()> {
-    let bytes = serde_json::to_vec(frame)?;
-    send.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
-    send.write_all(&bytes).await?;
+    proscenium_types::write_frame(send, &serde_json::to_vec(frame)?).await?;
     Ok(())
 }
 
@@ -155,7 +153,7 @@ impl FakePeer {
                 };
                 write_frame(&mut send, &SyncFrame::Interactions(batch)).await?;
             }
-            send.write_all(&0u32.to_be_bytes()).await?;
+            proscenium_types::write_frame(&mut send, &[]).await?;
             send.finish()?;
         }
         conn.closed().await;
@@ -223,7 +221,7 @@ impl Harness {
 
         let content = Arc::new(Mutex::new(PeerContent::default()));
         let peer_gossip = Gossip::builder()
-            .max_message_size(GOSSIP_MAX_MESSAGE_SIZE)
+            .max_message_size(proscenium_types::GOSSIP_MAX_MESSAGE_SIZE)
             .spawn(peer_endpoint.clone());
         let peer_router = Router::builder(peer_endpoint)
             .accept(iroh_gossip::ALPN, peer_gossip.clone())

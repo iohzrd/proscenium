@@ -1,10 +1,10 @@
-use crate::constants::{GOSSIP_FRAME_OVERHEAD, GOSSIP_MAX_MESSAGE_SIZE};
+use crate::constants::GOSSIP_FRAME_OVERHEAD;
 use crate::error::AppError;
 use bytes::Bytes;
 use proscenium_types::{
-    GossipMessage, Interaction, LinkedDevicesAnnouncement, Post, PostTombstone, Profile,
-    PushMessage, StageAnnouncement, StageEnd, StageTicket, Visibility, now_millis, short_id,
-    sign_stage_announcement, sign_stage_ended,
+    GOSSIP_MAX_MESSAGE_SIZE, GossipMessage, Interaction, LinkedDevicesAnnouncement, Post,
+    PostTombstone, Profile, PushMessage, StageAnnouncement, StageEnd, StageTicket, Visibility,
+    now_millis, short_id, sign_stage_announcement, sign_stage_ended,
 };
 use tokio::task::JoinHandle;
 

@@ -1,4 +1,5 @@
 pub mod dm;
+pub mod key_file;
 pub mod protocol;
 pub mod registration;
 pub mod signing;
