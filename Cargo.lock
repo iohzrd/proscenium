@@ -5236,7 +5236,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium"
-version = "0.2.64"
+version = "0.2.65"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -5265,7 +5265,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium-core"
-version = "0.2.64"
+version = "0.2.65"
 dependencies = [
  "aec3",
  "base64 0.23.1",
@@ -5288,7 +5288,6 @@ dependencies = [
  "proscenium-types",
  "reqwest",
  "ringbuf",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -5304,7 +5303,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium-types"
-version = "0.2.64"
+version = "0.2.65"
 dependencies = [
  "hex",
  "iroh",

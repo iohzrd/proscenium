@@ -732,7 +732,7 @@ mod tests {
     /// HTTP client for tests. reqwest requires a process-wide rustls crypto provider,
     /// which `crate::start` installs in the app.
     fn test_client() -> reqwest::Client {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::setup::install_crypto_provider();
         reqwest::Client::new()
     }
 
