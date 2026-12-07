@@ -5236,7 +5236,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium"
-version = "0.2.65"
+version = "0.2.66"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -5265,7 +5265,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium-core"
-version = "0.2.65"
+version = "0.2.66"
 dependencies = [
  "aec3",
  "base64 0.23.1",
@@ -5286,6 +5286,7 @@ dependencies = [
  "ndk-context",
  "opus",
  "proscenium-types",
+ "redb",
  "reqwest",
  "ringbuf",
  "serde",
@@ -5303,7 +5304,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium-types"
-version = "0.2.65"
+version = "0.2.66"
 dependencies = [
  "hex",
  "iroh",
