@@ -514,6 +514,11 @@ impl ServersView {
         } else if let Some(info) = &detail.info {
             let stat = |value: String, label: &'static str| {
                 v_flex()
+                    .id(SharedString::from(format!(
+                        "server-stat-{}",
+                        label.to_lowercase()
+                    )))
+                    .test_support()
                     .items_center()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
                     .child(div().text_xs().text_color(muted).child(label))
@@ -522,10 +527,12 @@ impl ServersView {
                 h_flex()
                     .id("server-stats")
                     .test_support()
-                    .gap_6()
+                    .flex_wrap()
+                    .gap_x_6()
+                    .gap_y_2()
                     .child(stat(info.registered_users.to_string(), "Users"))
                     .child(stat(info.total_posts.to_string(), "Posts"))
-                    .child(stat(format!("v{}", info.version), "Version"))
+                    .child(stat(info.version.clone(), "Version"))
                     .child(stat(
                         if info.retention_days > 0 {
                             format!("{}d", info.retention_days)
@@ -863,5 +870,45 @@ mod tests {
         wait_until(cx, |cx| !shows(window, "server-open-0", cx));
         let stored = node.run(|state| async move { api::list_servers(&state).await });
         assert!(stored.is_empty());
+    }
+
+    /// In a phone-width window, a server's numbers, with a version that is a commit's date
+    /// and hash, each end inside the window.
+    #[gpui_kit::test]
+    fn a_narrow_window_fits_the_server_numbers(cx: &mut TestAppContext) {
+        use crate::app::tests::open_sized;
+        use gpui_kit::test::TestWindowExt;
+        use gpui_kit::{px, size};
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let server = discovery("Commons", Vec::new(), Vec::new());
+        let width = px(360.);
+        let (window, app) = open_sized(cx, node.take_events(), size(width, px(800.)));
+        let view = app.read_with(cx, |app, _| app.servers().clone());
+        click(window, "nav-discover", cx);
+        wait_until(cx, |cx| shows(window, "open-servers", cx));
+        click(window, "open-servers", cx);
+        cx.run_until_parked();
+        let input = view.read_with(cx, |view, _| view.input.clone());
+        let url = server.url().to_string();
+        act(window, cx, |window, cx| {
+            input.update(cx, |input, cx| input.set_value(url, window, cx))
+        });
+        click(window, "add-server", cx);
+        wait_until(cx, |cx| shows(window, "server-open-0", cx));
+        click(window, "server-open-0", cx);
+        wait_until(cx, |cx| shows(window, "server-stat-version", cx));
+        let ids = ["users", "posts", "version", "retention"]
+            .map(|stat| SharedString::from(format!("server-stat-{stat}")));
+        let bounds = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                ids.clone().map(|id| window.find(id).bounds())
+            })
+            .expect("app window");
+        for (id, bounds) in ids.iter().zip(bounds) {
+            assert!(bounds.right() <= width, "{id}: {bounds:?}");
+        }
     }
 }

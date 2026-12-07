@@ -148,7 +148,7 @@ pub fn discovery(
             json!({
                 "name": name,
                 "description": format!("{name} description"),
-                "version": "1.2",
+                "version": "2026.12.07+46a1b6e",
                 "node_id": "",
                 "registered_users": users.len(),
                 "total_posts": posts.len(),

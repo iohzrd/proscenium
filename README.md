@@ -131,6 +131,12 @@ npm run tauri build
 
 Produces a native desktop application in `src-tauri/target/release/`.
 
+## Versions
+
+- The app's version is `version` in `src-tauri/tauri.conf.json` (Android's version code is derived from it), with the same value in `package.json`. It changes only for a release: set both, commit, and push a `v<version>` tag, which starts `.github/workflows/release.yml`.
+- The discovery server reports the date (UTC) and short hash of the commit it was built from, for example `2026.12.06+abc1234` (`.modified` when `server/` or `crates/proscenium-types/` differed from that commit), at `/api/v1/info`. `scripts/server-version.sh` prints it, and `deploy-server.sh` and `provision-server.sh` build with it. A build without it reports `dev`.
+- The crates' own versions (`Cargo.toml`, `server/Cargo.toml`) stay `0.0.0`: nothing reads them, and a version that never changes leaves the lockfiles and build caches unchanged between commits.
+
 ## Android
 
 ### Prerequisites
@@ -246,7 +252,7 @@ Prepares a fresh Debian or Ubuntu host once: installs Caddy from its package rep
 DEPLOY_HOST=user@host DEPLOY_HEALTH_URL=https://example.org/api/v1/info scripts/deploy-server.sh
 ```
 
-Builds a static musl binary, uploads it to a temporary directory on the host, verifies its checksum, stops the systemd service, copies the database files, replaces the binary and starts the service. If the service does not start or the health check fails, the previous binary and the copied database are restored. Optional: `DEPLOY_SSH_KEY`, `DEPLOY_DIR`, `DEPLOY_DATA_DIR` (default `$DEPLOY_DIR/data`), `DEPLOY_SERVICE`.
+Builds a static musl binary, uploads it to a temporary directory on the host, verifies its checksum, stops the systemd service, copies the database files, replaces the binary and starts the service. The health check passes once `/api/v1/info` reports the version the binary was built with. If the service does not start or the health check fails, the previous binary and the copied database are restored. Optional: `DEPLOY_SSH_KEY`, `DEPLOY_DIR`, `DEPLOY_DATA_DIR` (default `$DEPLOY_DIR/data`), `DEPLOY_SERVICE`.
 
 ### API
 

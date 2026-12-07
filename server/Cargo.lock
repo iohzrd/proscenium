@@ -2656,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium-server"
-version = "0.2.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2681,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium-types"
-version = "0.2.136"
+version = "0.0.0"
 dependencies = [
  "hex",
  "iroh",

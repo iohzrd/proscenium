@@ -425,6 +425,9 @@ async fn response_headers() {
         .unwrap();
     let reply = app.send(request).await;
     assert_eq!(reply.status, StatusCode::OK);
+    // scripts/deploy-server.sh looks for this text to confirm that the new binary answers.
+    let version = format!("\"version\":\"{}\"", crate::api::VERSION);
+    assert!(reply.body.contains(&version), "{}", reply.body);
     assert_eq!(
         reply
             .headers

@@ -4,6 +4,14 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
 
+/// The version `/api/v1/info` reports: the date (UTC) and short hash of the commit the
+/// binary was built from, as `scripts/server-version.sh` prints it, or `dev` for a build
+/// without `PROSCENIUM_SERVER_VERSION`.
+pub(crate) const VERSION: &str = match option_env!("PROSCENIUM_SERVER_VERSION") {
+    Some(version) => version,
+    None => "dev",
+};
+
 #[derive(Serialize)]
 struct ServerInfo {
     name: String,
@@ -25,7 +33,7 @@ async fn info(State(state): State<AppState>) -> Json<ServerInfo> {
     Json(ServerInfo {
         name: state.config.server.name.clone(),
         description: state.config.server.description.clone(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: VERSION.to_string(),
         node_id: state.ingestion.node_id(),
         registered_users,
         total_posts,

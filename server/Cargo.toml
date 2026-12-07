@@ -1,6 +1,8 @@
 [package]
 name = "proscenium-server"
-version = "0.2.0"
+# Not reported: /api/v1/info reports the commit the binary was built from
+# (scripts/server-version.sh).
+version = "0.0.0"
 edition = "2024"
 
 [[bin]]

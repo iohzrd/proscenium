@@ -5,7 +5,9 @@ exclude = ["gpui-client", "server"]
 
 [workspace.package]
 edition = "2024"
-version = "0.2.136"
+# Fixed: nothing reads the version of these crates. The Tauri app's version is in
+# src-tauri/tauri.conf.json.
+version = "0.0.0"
 
 [workspace.dependencies]
 iroh-gossip = "0.103.0"

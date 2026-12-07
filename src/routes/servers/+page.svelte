@@ -257,7 +257,7 @@
           <span class="stat-label">Posts</span>
         </div>
         <div class="stat">
-          <span class="stat-value">v{serverInfo.version}</span>
+          <span class="stat-value">{serverInfo.version}</span>
           <span class="stat-label">Version</span>
         </div>
         <div class="stat">
@@ -587,7 +587,8 @@
 
   .server-stats {
     display: flex;
-    gap: 1.5rem;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.5rem;
   }
 
   .stat {

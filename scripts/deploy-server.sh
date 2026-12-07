@@ -2,8 +2,9 @@
 # Build the discovery server as a static musl binary, install it on a host over ssh,
 # restart its systemd unit and check that it answers. The unit is stopped while the
 # database files are copied, so a new binary that migrates the database can be rolled
-# back. If the unit does not start or the check fails, the previous binary and the copied
-# database are put back and the unit is started again.
+# back. The check passes once the server reports the version it was built with
+# (scripts/server-version.sh). If the unit does not start or the check fails, the
+# previous binary and the copied database are put back and the unit is started again.
 #
 # Required environment:
 #   DEPLOY_HOST        ssh destination, for example deploy@server.example
@@ -52,8 +53,13 @@ quote() {
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 BINARY="server/target/x86_64-unknown-linux-musl/release/proscenium-server"
 
-echo "Building server (musl)..."
-cargo build --release --target x86_64-unknown-linux-musl --manifest-path server/Cargo.toml
+VERSION="$(scripts/server-version.sh)"
+if [[ "$VERSION" == *.modified ]]; then
+    echo "warning: server/ or crates/proscenium-types/ differs from HEAD; deploying $VERSION" >&2
+fi
+echo "Building server $VERSION (musl)..."
+PROSCENIUM_SERVER_VERSION="$VERSION" cargo build --release --target x86_64-unknown-linux-musl \
+    --manifest-path server/Cargo.toml
 CHECKSUM="$(sha256sum "$BINARY" | cut -d' ' -f1)"
 
 echo "Uploading binary..."
@@ -108,12 +114,13 @@ trap - ERR
 sudo systemctl start "$service" || echo "systemctl start $service failed" >&2
 REMOTE
 
-echo "Checking $DEPLOY_HEALTH_URL..."
+echo "Checking that $DEPLOY_HEALTH_URL reports version $VERSION..."
 healthy=0
 for ((attempt = 1; attempt <= HEALTH_ATTEMPTS; attempt++)); do
     sleep "$HEALTH_INTERVAL_SECONDS"
     if remote "sudo systemctl is-active --quiet $(quote "$DEPLOY_SERVICE")" &&
-        body="$(curl --fail --silent --max-time 5 "$DEPLOY_HEALTH_URL")"; then
+        body="$(curl --fail --silent --max-time 5 "$DEPLOY_HEALTH_URL")" &&
+        [[ "$body" == *"\"version\":\"$VERSION\""* ]]; then
         echo "$body"
         healthy=1
         break
@@ -122,6 +129,9 @@ done
 
 if [[ "$healthy" -ne 1 ]]; then
     echo "Health check failed after $((HEALTH_ATTEMPTS * HEALTH_INTERVAL_SECONDS)) seconds." >&2
+    if [[ -n "${body:-}" ]]; then
+        echo "Last response: $body" >&2
+    fi
     remote "bash -s -- $(quote "$DEPLOY_DIR" "$DEPLOY_DATA_DIR" "$DEPLOY_SERVICE")" <<'REMOTE'
 set -euo pipefail
 dir=$1

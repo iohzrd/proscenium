@@ -5,6 +5,9 @@ mod server_info;
 mod trending;
 mod users;
 
+#[cfg(test)]
+pub(crate) use server_info::VERSION;
+
 use crate::config::Config;
 use crate::ingestion::IngestionManager;
 use crate::storage::Storage;

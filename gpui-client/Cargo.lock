@@ -8052,7 +8052,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium-core"
-version = "0.2.136"
+version = "0.0.0"
 dependencies = [
  "aec3",
  "base64 0.23.1",
@@ -8122,7 +8122,7 @@ dependencies = [
 
 [[package]]
 name = "proscenium-types"
-version = "0.2.136"
+version = "0.0.0"
 dependencies = [
  "hex",
  "iroh",
