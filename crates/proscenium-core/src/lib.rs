@@ -27,6 +27,7 @@ mod state;
 mod storage;
 mod sync;
 mod tasks;
+pub mod types;
 mod util;
 
 pub use setup::{shutdown, start};

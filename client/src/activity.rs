@@ -19,7 +19,8 @@ use gpui_kit::{
 };
 use proscenium_core::api;
 use proscenium_core::error::CmdResult;
-use proscenium_types::{Notification, Post};
+use proscenium_core::types::Notification;
+use proscenium_types::Post;
 use std::collections::{HashMap, HashSet};
 
 const PAGE_SIZE: usize = 30;

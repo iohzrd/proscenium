@@ -21,7 +21,8 @@ use gpui_kit::{
 };
 use jiff::tz::TimeZone;
 use proscenium_core::api;
-use proscenium_types::{ConversationMeta, StoredMessage, is_valid_pubkey, now_millis, short_id};
+use proscenium_core::types::ConversationMeta;
+use proscenium_types::{StoredMessage, is_valid_pubkey, now_millis, short_id};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 

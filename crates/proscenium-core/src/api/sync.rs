@@ -1,6 +1,7 @@
 use crate::error::CmdResult;
 use crate::state::{AppState, SyncCommand};
-use proscenium_types::{SyncPostsResult, SyncStatus, now_millis, short_id};
+use crate::types::{SyncPostsResult, SyncStatus};
+use proscenium_types::{now_millis, short_id};
 use std::sync::Arc;
 
 /// Sync the content of `pubkey` now. Returns the newest newly stored posts (at most

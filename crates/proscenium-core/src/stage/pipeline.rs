@@ -12,9 +12,10 @@ use crate::audio::{
     read_audio_frame, spawn_mic_thread, write_audio_frame,
 };
 use crate::host::{AppEvent, Host};
+use crate::types::StageEvent;
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, PublicKey};
-use proscenium_types::{STAGE_ALPN, SignedStageControl, StageEvent, short_id};
+use proscenium_types::{STAGE_ALPN, SignedStageControl, short_id};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},

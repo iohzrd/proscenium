@@ -1,12 +1,12 @@
 use crate::error::CmdResult;
 use crate::state::AppState;
 use crate::storage::Storage;
+use crate::types::ServerEntry;
 use proscenium_types::{
     Post, PostSearchResponse, PostsResponse, ProfileUpdateRequest, REGISTRATION_ACTION_UNREGISTER,
-    RegistrationPayload, RegistrationRequest, ServerEntry, ServerInfo, ServerUser,
-    TrendingResponse, UserListResponse, UserSearchResponse, Visibility, is_valid_pubkey,
-    now_millis, sign_profile_update, sign_registration, truncate_chars, validate_post,
-    verify_post_signature,
+    RegistrationPayload, RegistrationRequest, ServerInfo, ServerUser, TrendingResponse,
+    UserListResponse, UserSearchResponse, Visibility, is_valid_pubkey, now_millis,
+    sign_profile_update, sign_registration, truncate_chars, validate_post, verify_post_signature,
 };
 use reqwest::Url;
 use serde::de::DeserializeOwned;

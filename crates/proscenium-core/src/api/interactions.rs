@@ -1,9 +1,10 @@
 use super::{require_id, require_pubkey};
 use crate::error::CmdResult;
 use crate::state::AppState;
+use crate::types::PostCounts;
 use crate::util::generate_id;
 use proscenium_types::{
-    Interaction, InteractionKind, PostCounts, now_millis, sign_delete_interaction, sign_interaction,
+    Interaction, InteractionKind, now_millis, sign_delete_interaction, sign_interaction,
 };
 use std::sync::Arc;
 

@@ -1,6 +1,7 @@
 use crate::error::AppError;
+use crate::types::CallState;
 use iroh::EndpointId;
-use proscenium_types::{CallState, DmPayload, is_valid_id, short_id};
+use proscenium_types::{DmPayload, is_valid_id, short_id};
 
 use super::state::{ActiveCall, CONNECT_TIMEOUT, CallPhase, PeerNotice, RING_TIMEOUT};
 

@@ -12,9 +12,10 @@ use crate::stage::state::{
     MixedStreamServer, Participant, RoomRoles, SenderTable, SpeakerSession, StageRuntime,
 };
 use crate::stage::topology::TopologyManager;
+use crate::types::StageEvent;
 use iroh::EndpointId;
 use proscenium_types::{
-    MAX_STAGE_TITLE_CHARS, StageControl, StageEvent, StageRole, StageTicket, now_millis, short_id,
+    MAX_STAGE_TITLE_CHARS, StageControl, StageRole, StageTicket, now_millis, short_id,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{

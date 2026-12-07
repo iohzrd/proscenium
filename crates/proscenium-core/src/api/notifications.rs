@@ -2,7 +2,7 @@ use super::{as_storage_cursor, before_cursor};
 use crate::constants::DEFAULT_NOTIFICATION_LIMIT;
 use crate::error::CmdResult;
 use crate::state::AppState;
-use proscenium_types::Notification;
+use crate::types::Notification;
 use std::sync::Arc;
 
 /// Notifications, newest first. `before` and `before_id` are the timestamp and id of the

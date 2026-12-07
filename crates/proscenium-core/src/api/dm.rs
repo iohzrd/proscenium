@@ -2,9 +2,9 @@ use crate::constants::DEFAULT_DM_LIMIT;
 use crate::error::{AppError, CmdResult};
 use crate::state::AppState;
 use crate::storage::Storage;
+use crate::types::ConversationMeta;
 use proscenium_types::{
-    ConversationMeta, DmPayload, MediaAttachment, StoredMessage, is_valid_id, is_valid_pubkey,
-    now_millis, short_id,
+    DmPayload, MediaAttachment, StoredMessage, is_valid_id, is_valid_pubkey, now_millis, short_id,
 };
 use std::sync::Arc;
 

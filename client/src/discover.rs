@@ -17,7 +17,8 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::CmdResult;
-use proscenium_types::{Post, ServerEntry, ServerUser, TrendingHashtag, is_valid_pubkey, short_id};
+use proscenium_core::types::ServerEntry;
+use proscenium_types::{Post, ServerUser, TrendingHashtag, is_valid_pubkey, short_id};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 

@@ -1,6 +1,6 @@
 use crate::error::CmdResult;
 use crate::state::AppState;
-use proscenium_types::StageState;
+use crate::types::StageState;
 use std::sync::Arc;
 
 pub async fn create_stage(state: &Arc<AppState>, title: String) -> CmdResult<String> {

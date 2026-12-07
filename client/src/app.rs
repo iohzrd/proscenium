@@ -33,7 +33,8 @@ use gpui_kit::{
 };
 use proscenium_core::api;
 use proscenium_core::host::AppEvent;
-use proscenium_types::{CallEvent, CallState, MediaAttachment, NodeStatus, Post, short_id};
+use proscenium_core::types::{CallEvent, CallState, NodeStatus};
+use proscenium_types::{MediaAttachment, Post, short_id};
 use std::collections::BTreeSet;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;

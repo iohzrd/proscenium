@@ -1,5 +1,6 @@
 use crate::error::AppError;
-use proscenium_types::{Interaction, InteractionKind, PostCounts};
+use crate::types::PostCounts;
+use proscenium_types::{Interaction, InteractionKind};
 use sqlx::Row;
 
 use super::posts::IS_PURE_REPOST;

@@ -200,26 +200,6 @@ pub struct BookmarkEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PostCounts {
-    pub likes: u32,
-    pub replies: u32,
-    pub reposts: u32,
-    pub liked_by_me: bool,
-    pub reposted_by_me: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Notification {
-    pub id: String,
-    pub kind: String,
-    pub actor: String,
-    pub target_post_id: Option<String>,
-    pub post_id: Option<String>,
-    pub timestamp: u64,
-    pub read: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FollowRequestEntry {
     pub pubkey: String,
     pub timestamp: u64,
@@ -228,40 +208,6 @@ pub struct FollowRequestEntry {
     pub expires_at: u64,
     /// When the request was approved or denied (Unix ms); 0 while pending.
     pub decided_at: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ServerEntry {
-    pub url: String,
-    pub name: String,
-    pub description: String,
-    pub node_id: String,
-    pub registered_at: Option<i64>,
-    pub visibility: String,
-    pub added_at: i64,
-}
-
-// ── Node status and sync results ──────────────────────────────────────────────
-
-#[derive(Debug, Clone)]
-pub struct SyncPostsResult {
-    pub posts: Vec<Post>,
-    /// Post count the author's device reported; `None` if a mirror answered.
-    pub remote_total: Option<u64>,
-}
-
-#[derive(Debug, Clone)]
-pub struct SyncStatus {
-    pub local_count: u64,
-}
-
-#[derive(Debug, Clone)]
-pub struct NodeStatus {
-    pub node_id: String,
-    pub has_relay: bool,
-    pub relay_url: Option<String>,
-    pub follow_count: usize,
-    pub follower_count: usize,
 }
 
 /// Summary of one device's state, exchanged at the start of a device sync.

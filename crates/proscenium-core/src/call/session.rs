@@ -3,8 +3,9 @@ use crate::audio::{
     PLAYBACK_CAPACITY_FRAMES, SAMPLES_PER_FRAME, SharedPlayback, TAG_NORMAL, android, lock,
     read_audio_frame, spawn_mic_thread, write_audio_frame,
 };
+use crate::types::CallState;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use proscenium_types::{CallState, short_id};
+use proscenium_types::short_id;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;

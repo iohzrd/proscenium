@@ -14,7 +14,8 @@ use gpui_kit::{
 };
 use jiff::tz::TimeZone;
 use proscenium_core::api;
-use proscenium_types::{Post, ServerEntry, ServerInfo, TrendingHashtag, short_id};
+use proscenium_core::types::ServerEntry;
+use proscenium_types::{Post, ServerInfo, TrendingHashtag, short_id};
 use std::collections::HashSet;
 
 /// Recent posts and trending tags shown for a server.

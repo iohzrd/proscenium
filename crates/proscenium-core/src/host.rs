@@ -4,8 +4,9 @@
 //! A frontend implements `Frontend` and passes it to `crate::start`.
 
 use crate::state::AppState;
+use crate::types::{CallEvent, StageEvent};
 use futures_lite::future::Boxed;
-use proscenium_types::{CallEvent, Interaction, Post, StageEvent, StoredMessage};
+use proscenium_types::{Interaction, Post, StoredMessage};
 use std::sync::{Arc, OnceLock, Weak};
 
 /// A change the frontend may show.

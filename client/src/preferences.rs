@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use proscenium_core::api;
 use proscenium_core::error::CmdResult;
-use proscenium_types::ServerEntry;
+use proscenium_core::types::ServerEntry;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;

@@ -1,9 +1,8 @@
 use super::control::VerifiedControl;
 use super::state::{ActiveStage, Moderation, Participant};
 use super::{CLOSE_BANNED, Outcome};
-use proscenium_types::{
-    MAX_STAGE_PARTICIPANTS, StageControl, StageEvent, StageRole, now_millis, short_id,
-};
+use crate::types::StageEvent;
+use proscenium_types::{MAX_STAGE_PARTICIPANTS, StageControl, StageRole, now_millis, short_id};
 
 impl ActiveStage {
     /// Process a control message whose signature, payload limits and timestamp window

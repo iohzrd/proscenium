@@ -21,9 +21,8 @@ use gpui_kit::{
 };
 use proscenium_core::api;
 use proscenium_core::error::CmdResult;
-use proscenium_types::{
-    StageEvent, StageParticipant, StageRole, StageState, now_millis, truncate_chars,
-};
+use proscenium_core::types::{StageEvent, StageParticipant, StageState};
+use proscenium_types::{StageRole, now_millis, truncate_chars};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 

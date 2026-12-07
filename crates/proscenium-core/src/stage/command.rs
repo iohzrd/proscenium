@@ -1,8 +1,9 @@
 use crate::error::AppError;
 use crate::stage::control::VerifiedControl;
 use crate::stage::pipeline::IncomingAudio;
+use crate::types::StageState;
 use iroh::endpoint::Connection;
-use proscenium_types::{StageState, StageTicket};
+use proscenium_types::StageTicket;
 use tokio::sync::{mpsc, oneshot};
 
 // ---- Command enum -------------------------------------------------------

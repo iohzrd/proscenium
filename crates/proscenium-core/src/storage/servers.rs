@@ -1,6 +1,6 @@
 use crate::error::AppError;
 use crate::storage::Storage;
-use proscenium_types::ServerEntry;
+use crate::types::ServerEntry;
 use sqlx::Row;
 
 const SERVER_COLUMNS: &str = "url, name, description, node_id, registered_at, visibility, added_at";

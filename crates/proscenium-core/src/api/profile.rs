@@ -1,8 +1,7 @@
 use crate::error::CmdResult;
 use crate::state::AppState;
-use proscenium_types::{
-    NodeStatus, Profile, Visibility, now_millis, sign_profile, validate_profile,
-};
+use crate::types::NodeStatus;
+use proscenium_types::{Profile, Visibility, now_millis, sign_profile, validate_profile};
 use std::sync::Arc;
 
 pub async fn get_node_id(state: &Arc<AppState>) -> CmdResult<String> {

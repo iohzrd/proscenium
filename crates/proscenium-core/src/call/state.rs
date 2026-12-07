@@ -1,8 +1,9 @@
 use crate::audio::{SharedCapture, SharedPlayback, android, lock};
 use crate::error::AppError;
 use crate::preferences;
+use crate::types::CallState;
 use iroh::EndpointId;
-use proscenium_types::{CallState, DmPayload, short_id};
+use proscenium_types::{DmPayload, short_id};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;

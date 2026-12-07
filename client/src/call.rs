@@ -15,8 +15,8 @@ use gpui_kit::{
     Styled, Task, TestSupportExt, Window, div, hsla, prelude::*, rems,
 };
 use proscenium_core::error::CmdResult;
+use proscenium_core::types::CallState;
 use proscenium_core::{AppState, api};
-use proscenium_types::CallState;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -424,7 +424,8 @@ mod tests {
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::TestAppContext;
     use proscenium_core::host::AppEvent;
-    use proscenium_types::{CallEvent, short_id};
+    use proscenium_core::types::CallEvent;
+    use proscenium_types::short_id;
 
     /// Calls are not placed or answered here: answering opens the microphone. The node's
     /// call events are delivered as it would emit them.

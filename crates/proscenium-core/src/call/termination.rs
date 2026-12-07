@@ -1,5 +1,6 @@
 use crate::error::AppError;
-use proscenium_types::{CallState, short_id};
+use crate::types::CallState;
+use proscenium_types::short_id;
 
 use super::state::PeerNotice;
 

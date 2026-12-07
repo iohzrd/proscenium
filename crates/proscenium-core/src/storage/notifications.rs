@@ -2,7 +2,7 @@ use crate::error::AppError;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 
-use proscenium_types::Notification;
+use crate::types::Notification;
 
 use super::{Cursor, Storage, page_limit, sql_timestamp};
 

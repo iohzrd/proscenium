@@ -1,5 +1,6 @@
 use crate::error::AppError;
-use proscenium_types::{ConversationMeta, MediaAttachment, StoredMessage};
+use crate::types::ConversationMeta;
+use proscenium_types::{MediaAttachment, StoredMessage};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 

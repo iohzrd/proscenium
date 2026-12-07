@@ -77,39 +77,7 @@ pub struct DirectMessage {
     pub reply_to: Option<String>,
 }
 
-/// Call state emitted to the frontend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallState {
-    /// Outgoing call ringing (waiting for answer).
-    Ringing,
-    /// Incoming call offer received.
-    Incoming,
-    /// Call is active (audio flowing).
-    Active,
-    /// Call ended normally.
-    Ended,
-    /// Call failed (peer unreachable, timeout, etc.).
-    Failed,
-}
-
-/// Event payload emitted to the frontend for call state changes.
-#[derive(Debug, Clone)]
-pub struct CallEvent {
-    pub call_id: String,
-    pub peer_pubkey: String,
-    pub state: CallState,
-}
-
-// -- Frontend-facing types --
-
-#[derive(Debug, Clone)]
-pub struct ConversationMeta {
-    pub peer_pubkey: String,
-    pub last_message_at: u64,
-    pub last_message_preview: String,
-    pub unread_count: u32,
-}
-
+/// A direct message as the user's devices store it and copy it to each other.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredMessage {
     pub id: String,

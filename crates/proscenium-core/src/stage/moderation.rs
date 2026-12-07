@@ -1,9 +1,10 @@
 use super::state::{ActiveStage, Moderation};
 use super::{CLOSE_BANNED, CLOSE_NORMAL, Outcome};
 use crate::error::AppError;
+use crate::types::StageEvent;
 use proscenium_types::{
-    MAX_STAGE_CHAT_CHARS, MAX_STAGE_REACTION_CHARS, StageControl, StageEvent, StageRole,
-    is_valid_pubkey, now_millis, short_id, truncate_chars,
+    MAX_STAGE_CHAT_CHARS, MAX_STAGE_REACTION_CHARS, StageControl, StageRole, is_valid_pubkey,
+    now_millis, short_id, truncate_chars,
 };
 use std::sync::atomic::Ordering;
 

@@ -8,9 +8,10 @@ use gpui_kit::{AppContext, Context, Entity, ImageSource, SharedString, Size, Tas
 #[cfg(not(target_os = "ios"))]
 use gpui_kit::{Subscription, Window};
 use proscenium_core::api;
+use proscenium_core::types::PostCounts;
 #[cfg(not(target_os = "ios"))]
 use proscenium_types::MediaAttachment;
-use proscenium_types::{Post, PostCounts, Profile, short_id};
+use proscenium_types::{Post, Profile, short_id};
 use std::collections::{HashMap, HashSet};
 #[cfg(not(target_os = "ios"))]
 use std::path::PathBuf;
