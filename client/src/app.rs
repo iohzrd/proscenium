@@ -26,7 +26,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Size, TitleBar, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Decorations, Div, Entity, FontWeight, Global,
+    AnyElement, App, AppContext, ClickEvent, Context, Decorations, Div, Entity, FontWeight, Global,
     InteractiveElement, IntoElement, ParentElement, PromptLevel, Rems, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, WeakEntity, Window,
     div, prelude::FluentBuilder, rems,
@@ -903,19 +903,36 @@ impl AppView {
             let focus = scanner.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
         }
-        let own = Node::global(cx).pubkey().to_string();
-        let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
-        let activity_button = self.nav_button("nav-activity", "Activity", Page::Activity, cx);
-        let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
-        let discover_button = self.nav_button("nav-discover", "Discover", Page::Discover, cx);
-        let follows_button = self.nav_button("nav-follows", "Follows", Page::Follows, cx);
-        let stage_button = self.nav_button("nav-stage", "Stage", Page::Stage, cx);
-        let preferences_button =
-            self.nav_button("nav-preferences", "Preferences", Page::Preferences, cx);
-        let unread = self.messages.read(cx).unread();
-        let unread_notifications = self.activity.read(cx).unread() as usize;
         let theme = cx.theme();
-        let cache = self.cache.read(cx);
+        // Clear of the system bars, display cutouts and the soft keyboard on mobile.
+        let insets = window.insets().effective();
+        let root = div()
+            .relative()
+            .size_full()
+            .pt(insets.top)
+            .pr(insets.right)
+            .pb(insets.bottom)
+            .pl(insets.left)
+            .bg(theme.background)
+            .text_color(theme.foreground);
+        if let Some((acceptance, _)) = &self.terms {
+            return root.child(acceptance.clone()).into_any_element();
+        }
+        let page = self.page_area(cx);
+        let root = if window.viewport_size().width < NARROW_WIDTH.to_pixels(window.rem_size()) {
+            self.narrow_layout(root, page, window, cx)
+        } else {
+            root.child(self.wide_layout(page, window, cx))
+        };
+        root.children(lightbox)
+            .children(self.call.clone())
+            .children(scanner)
+            .into_any_element()
+    }
+
+    /// The current page under the relay banner and the stage indicator.
+    fn page_area(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
         let indicator = (!matches!(self.page, Page::Stage)
             && self.stage_indicator.read(cx).shown(cx))
         .then(|| self.stage_indicator.clone());
@@ -963,235 +980,231 @@ impl AppView {
                     .child(status_dot(false, cx))
                     .child("Relay disconnected \u{2014} messages and sync may not work")
             });
-        let page = v_flex()
+        v_flex()
             .size_full()
             .children(banner)
             .children(indicator)
-            .child(div().flex_1().w_full().min_h_0().child(page));
-        let own_profile = {
-            let own = own.clone();
-            cx.listener(move |this, _, _, cx| this.show_profile(own.clone(), cx))
-        };
-        let title = div()
-            .text_lg()
-            .font_weight(FontWeight::BOLD)
-            .child("Proscenium");
-        // Clear of the system bars, display cutouts and the soft keyboard on mobile.
+            .child(div().flex_1().w_full().min_h_0().child(page))
+    }
+
+    /// A narrow window: five pages in a bar below the page, and the user's profile,
+    /// Follows and Preferences in its More menu, which opens over `root`.
+    fn narrow_layout(&self, root: Div, page: Div, window: &Window, cx: &mut Context<Self>) -> Div {
+        let own = Node::global(cx).pubkey().to_string();
+        let unread = self.messages.read(cx).unread();
+        let unread_notifications = self.activity.read(cx).unread() as usize;
+        let own_profile = self.own_profile_listener(own.clone(), cx);
+        let theme = cx.theme();
         let insets = window.insets().effective();
         let rem = window.rem_size();
-        let root = div()
-            .relative()
-            .size_full()
-            .pt(insets.top)
-            .pr(insets.right)
-            .pb(insets.bottom)
-            .pl(insets.left)
-            .bg(theme.background)
-            .text_color(theme.foreground);
-        if let Some((acceptance, _)) = &self.terms {
-            return root.child(acceptance.clone()).into_any_element();
-        }
-
-        // A narrow window: five pages in a bar below the page, and the user's profile,
-        // Follows and Preferences in its More menu.
-        if window.viewport_size().width < NARROW_WIDTH.to_pixels(rem) {
-            let header = h_flex()
-                .w_full()
-                .px_4()
-                .py_2()
-                .border_b_1()
-                .border_color(theme.border)
+        let header = h_flex()
+            .w_full()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .items_center()
+            .child(app_title().flex_1().min_w_0().truncate())
+            .children(self.status.as_ref().map(|status| {
+                let label = if status.has_relay {
+                    "Relay connected"
+                } else {
+                    "No relay connection"
+                };
+                div()
+                    .id("relay-dot")
+                    .test_support()
+                    .p_1()
+                    .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                    .child(status_dot(status.has_relay, cx))
+            }));
+        let own_page = matches!(&self.page, Page::Profile(p) if p.read(cx).pubkey() == own);
+        let more_active = own_page || matches!(self.page, Page::Follows | Page::Preferences);
+        let (active, muted, badge) = (theme.primary, theme.muted_foreground, theme.red);
+        let tab = |id: &'static str, label: &'static str, icon: Icon, on: bool, count| {
+            let color = if on { active } else { muted };
+            v_flex()
+                .id(id)
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .gap_0p5()
                 .items_center()
-                .child(title.flex_1().min_w_0().truncate())
-                .children(self.status.as_ref().map(|status| {
-                    let label = if status.has_relay {
-                        "Relay connected"
-                    } else {
-                        "No relay connection"
-                    };
-                    div()
-                        .id("relay-dot")
-                        .test_support()
-                        .p_1()
-                        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-                        .child(status_dot(status.has_relay, cx))
-                }));
-            let own_page = matches!(&self.page, Page::Profile(p) if p.read(cx).pubkey() == own);
-            let more_active = own_page || matches!(self.page, Page::Follows | Page::Preferences);
-            let (active, muted, badge) = (theme.primary, theme.muted_foreground, theme.red);
-            let tab = |id: &'static str, label: &'static str, icon: Icon, on: bool, count| {
-                let color = if on { active } else { muted };
-                v_flex()
-                    .id(id)
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .gap_0p5()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(color)
-                    .child(count_badge(
-                        id,
-                        count,
-                        badge,
-                        icon.size_5().text_color(color),
-                    ))
-                    .child(div().max_w_full().truncate().child(label))
-            };
-            let page_tab = |id, label, icon: Icon, target: Page, count| {
-                tab(id, label, icon, self.page.same_kind(&target), count)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_page(target.clone(), cx)))
-            };
-            let bar = h_flex()
-                .w_full()
-                .h(TAB_BAR_HEIGHT)
-                .flex_none()
-                .bg(theme.sidebar)
-                .border_t_1()
-                .border_color(theme.sidebar_border)
-                .child(page_tab(
-                    "nav-feed",
-                    "Feed",
-                    Icon::new(assets::IconName::House),
-                    Page::Feed,
+                .justify_center()
+                .cursor_pointer()
+                .text_xs()
+                .text_color(color)
+                .child(count_badge(
+                    id,
+                    count,
+                    badge,
+                    icon.size_5().text_color(color),
+                ))
+                .child(div().max_w_full().truncate().child(label))
+        };
+        let page_tab = |id, label, icon: Icon, target: Page, count| {
+            tab(id, label, icon, self.page.same_kind(&target), count)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_page(target.clone(), cx)))
+        };
+        let bar = h_flex()
+            .w_full()
+            .h(TAB_BAR_HEIGHT)
+            .flex_none()
+            .bg(theme.sidebar)
+            .border_t_1()
+            .border_color(theme.sidebar_border)
+            .child(page_tab(
+                "nav-feed",
+                "Feed",
+                Icon::new(assets::IconName::House),
+                Page::Feed,
+                0,
+            ))
+            .child(page_tab(
+                "nav-activity",
+                "Activity",
+                Icon::new(IconName::Bell),
+                Page::Activity,
+                unread_notifications,
+            ))
+            .child(page_tab(
+                "nav-messages",
+                "Messages",
+                Icon::new(assets::IconName::MessageCircle),
+                Page::Messages,
+                unread,
+            ))
+            .child(page_tab(
+                "nav-discover",
+                "Discover",
+                Icon::new(assets::IconName::Compass),
+                Page::Discover,
+                0,
+            ))
+            .child(page_tab(
+                "nav-stage",
+                "Stage",
+                Icon::new(assets::IconName::Radio),
+                Page::Stage,
+                0,
+            ))
+            .child(
+                tab(
+                    "nav-more",
+                    "More",
+                    Icon::new(IconName::Ellipsis),
+                    more_active,
                     0,
-                ))
-                .child(page_tab(
-                    "nav-activity",
-                    "Activity",
-                    Icon::new(IconName::Bell),
-                    Page::Activity,
-                    unread_notifications,
-                ))
-                .child(page_tab(
-                    "nav-messages",
-                    "Messages",
-                    Icon::new(assets::IconName::MessageCircle),
-                    Page::Messages,
-                    unread,
-                ))
-                .child(page_tab(
-                    "nav-discover",
-                    "Discover",
-                    Icon::new(assets::IconName::Compass),
-                    Page::Discover,
-                    0,
-                ))
-                .child(page_tab(
-                    "nav-stage",
-                    "Stage",
-                    Icon::new(assets::IconName::Radio),
-                    Page::Stage,
-                    0,
-                ))
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.more_open = !this.more_open;
+                    cx.notify();
+                })),
+            );
+        let item = |id: &'static str, label: &'static str, icon: Icon, on: bool| {
+            h_flex()
+                .id(id)
+                .test_support()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .items_center()
+                .cursor_pointer()
+                .text_color(if on { active } else { theme.foreground })
+                .hover(|style| style.bg(theme.secondary))
+                .child(icon.size_4())
+                .child(label)
+        };
+        let more = self.more_open.then(|| {
+            v_flex()
+                .id("more-menu")
+                .test_support()
+                .absolute()
+                .right(insets.right + rems(0.5).to_pixels(rem))
+                .bottom(insets.bottom + (TAB_BAR_HEIGHT + rems(0.25)).to_pixels(rem))
+                .min_w(rems(11.25))
+                .p_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .occlude()
                 .child(
-                    tab(
-                        "nav-more",
-                        "More",
-                        Icon::new(IconName::Ellipsis),
-                        more_active,
-                        0,
+                    item(
+                        "nav-profile",
+                        "Profile",
+                        Icon::new(IconName::User),
+                        own_page,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.more_open = !this.more_open;
-                        cx.notify();
-                    })),
-                );
-            let item = |id: &'static str, label: &'static str, icon: Icon, on: bool| {
-                h_flex()
-                    .id(id)
-                    .test_support()
-                    .gap_3()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_color(if on { active } else { theme.foreground })
-                    .hover(|style| style.bg(theme.secondary))
-                    .child(icon.size_4())
-                    .child(label)
-            };
-            let more = self.more_open.then(|| {
-                v_flex()
-                    .id("more-menu")
+                    .on_click(own_profile),
+                )
+                .child(
+                    item(
+                        "nav-follows",
+                        "Follows",
+                        Icon::new(assets::IconName::Users),
+                        matches!(self.page, Page::Follows),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Follows, cx))),
+                )
+                .child(
+                    item(
+                        "nav-preferences",
+                        "Preferences",
+                        Icon::new(IconName::Settings),
+                        matches!(self.page, Page::Preferences),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Preferences, cx))),
+                )
+        });
+        root.child(
+            v_flex()
+                .size_full()
+                .child(header)
+                .child(div().flex_1().w_full().min_h_0().child(page))
+                .child(bar),
+        )
+        // Over the page, not the bar, whose tabs close the menu as they open a page.
+        .when(self.more_open, |root| {
+            root.child(
+                div()
+                    .id("more-backdrop")
                     .test_support()
                     .absolute()
-                    .right(insets.right + rems(0.5).to_pixels(rem))
-                    .bottom(insets.bottom + (TAB_BAR_HEIGHT + rems(0.25)).to_pixels(rem))
-                    .min_w(rems(11.25))
-                    .p_1()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom(insets.bottom + TAB_BAR_HEIGHT.to_pixels(rem))
                     .occlude()
-                    .child(
-                        item(
-                            "nav-profile",
-                            "Profile",
-                            Icon::new(IconName::User),
-                            own_page,
-                        )
-                        .on_click(own_profile),
-                    )
-                    .child(
-                        item(
-                            "nav-follows",
-                            "Follows",
-                            Icon::new(assets::IconName::Users),
-                            matches!(self.page, Page::Follows),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Follows, cx))),
-                    )
-                    .child(
-                        item(
-                            "nav-preferences",
-                            "Preferences",
-                            Icon::new(IconName::Settings),
-                            matches!(self.page, Page::Preferences),
-                        )
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.set_page(Page::Preferences, cx)),
-                        ),
-                    )
-            });
-            return root
-                .child(
-                    v_flex()
-                        .size_full()
-                        .child(header)
-                        .child(div().flex_1().w_full().min_h_0().child(page))
-                        .child(bar),
-                )
-                // Over the page, not the bar, whose tabs close the menu as they open a page.
-                .when(self.more_open, |root| {
-                    root.child(
-                        div()
-                            .id("more-backdrop")
-                            .test_support()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .bottom(insets.bottom + TAB_BAR_HEIGHT.to_pixels(rem))
-                            .occlude()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.more_open = false;
-                                cx.notify();
-                            })),
-                    )
-                })
-                .children(more)
-                .children(lightbox)
-                .children(self.call.clone())
-                .children(scanner)
-                .into_any_element();
-        }
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.more_open = false;
+                        cx.notify();
+                    })),
+            )
+        })
+        .children(more)
+    }
 
+    /// A wide window: the navigation in a sidebar, and live stages beside the page if
+    /// there is room.
+    fn wide_layout(&mut self, page: Div, window: &Window, cx: &mut Context<Self>) -> Div {
+        let own = Node::global(cx).pubkey().to_string();
+        let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
+        let activity_button = self.nav_button("nav-activity", "Activity", Page::Activity, cx);
+        let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
+        let discover_button = self.nav_button("nav-discover", "Discover", Page::Discover, cx);
+        let follows_button = self.nav_button("nav-follows", "Follows", Page::Follows, cx);
+        let stage_button = self.nav_button("nav-stage", "Stage", Page::Stage, cx);
+        let preferences_button =
+            self.nav_button("nav-preferences", "Preferences", Page::Preferences, cx);
+        let unread = self.messages.read(cx).unread();
+        let unread_notifications = self.activity.read(cx).unread() as usize;
+        let own_profile = self.own_profile_listener(own.clone(), cx);
+        let theme = cx.theme();
+        let cache = self.cache.read(cx);
+        let rem = window.rem_size();
         let sidebar = v_flex()
             .w(rems(13.75))
             .h_full()
@@ -1201,7 +1214,7 @@ impl AppView {
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(title.pb_3())
+            .child(app_title().pb_3())
             .child(feed_button.w_full())
             .child(count_at_end(
                 "sidebar-activity",
@@ -1270,18 +1283,29 @@ impl AppView {
         let panel = (window.viewport_size().width >= WIDE_WIDTH.to_pixels(rem))
             .then(|| stage::live_panel(self.stage.read(cx), cx))
             .flatten();
-        root.child(
-            h_flex()
-                .size_full()
-                .child(sidebar)
-                .child(div().flex_1().h_full().min_w_0().child(page))
-                .children(panel),
-        )
-        .children(lightbox)
-        .children(self.call.clone())
-        .children(scanner)
-        .into_any_element()
+        h_flex()
+            .size_full()
+            .child(sidebar)
+            .child(div().flex_1().h_full().min_w_0().child(page))
+            .children(panel)
     }
+
+    /// A click handler that opens the local user's profile.
+    fn own_profile_listener(
+        &self,
+        own: String,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, _: &ClickEvent, _, cx| this.show_profile(own.clone(), cx))
+    }
+}
+
+/// The app's name, at the top of the navigation.
+fn app_title() -> Div {
+    div()
+        .text_lg()
+        .font_weight(FontWeight::BOLD)
+        .child("Proscenium")
 }
 
 /// The dot that shows whether the node has a relay connection.
