@@ -16,17 +16,17 @@ iroh-gossip = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = "1"
-tokio = { version = "1", features = ["full"] }
+tokio = { workspace = true, features = ["full"] }
 axum = "0.8"
 tower = { version = "0.5", features = ["limit"] }
 tower-http = { version = "0.7", features = ["cors", "set-header", "timeout", "trace"] }
-sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }
+sqlx = { workspace = true }
 clap = { version = "4", features = ["derive"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-futures-lite = "2"
-getrandom = "0.4"
+futures-lite = { workspace = true }
+getrandom = { workspace = true }
 maud = { version = "0.27", features = ["axum"] }
-url = "2.5"
+url = { workspace = true }
 

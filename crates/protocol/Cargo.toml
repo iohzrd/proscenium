@@ -4,11 +4,11 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-getrandom = "0.4"
-hex = "0.4"
+getrandom = { workspace = true }
+hex = { workspace = true }
 iroh = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 iroh-gossip = { workspace = true }
-zeroize = "1"
+zeroize = { workspace = true }

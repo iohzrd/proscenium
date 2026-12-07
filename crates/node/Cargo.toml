@@ -11,16 +11,16 @@ base64 = "0.23"
 bip39 = { version = "3", features = ["zeroize"] }
 bytes = "1"
 cpal = "0.18"
-futures-lite = "2"
-getrandom = "0.4"
-hex = "0.4"
+futures-lite = { workspace = true }
+getrandom = { workspace = true }
+hex = { workspace = true }
 iroh = { workspace = true }
 # Without the default `rpc` feature, which adds noq's ring provider.
 iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-store"] }
 iroh-gossip = { workspace = true }
 iroh-mainline-address-lookup = "0.6"
 iroh-mdns-address-lookup = "0.6"
-log = "0.4"
+log = { workspace = true }
 mime_guess = "2"
 opus = "0.4"
 protocol = { path = "../protocol" }
@@ -29,13 +29,13 @@ ringbuf = "0.6"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }
+sqlx = { workspace = true }
 subtle = "2.6.1"
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
+tokio = { workspace = true, features = ["full"] }
 tokio-util = "0.7"
 urlencoding = "2"
-zeroize = "1"
+zeroize = { workspace = true }
 
 [dev-dependencies]
 # The major version of iroh-blobs' store database, which a test edits.

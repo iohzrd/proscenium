@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-futures-lite = "2"
+futures-lite = { workspace = true }
 gpui-kit = "0.12"
 image = { version = "0.25", default-features = false, features = [
     "bmp",
@@ -18,7 +18,7 @@ image = { version = "0.25", default-features = false, features = [
     "webp",
 ] }
 jiff = "1.1"
-log = "0.4"
+log = { workspace = true }
 node = { path = "../crates/node" }
 protocol = { path = "../crates/protocol" }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
@@ -26,8 +26,8 @@ rand = "0.10"
 rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "qrcode"] }
 serde_json = { workspace = true }
 tempfile = "3.27.0"
-tokio = { version = "1", features = ["fs", "rt-multi-thread", "sync"] }
-url = "2.5"
+tokio = { workspace = true, features = ["fs", "rt-multi-thread", "sync"] }
+url = { workspace = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 dirs = "7"
@@ -55,4 +55,4 @@ gpui-kit = { version = "0.12", features = ["test-support"] }
 png = "0.18"
 yuv = "0.8"
 iroh = { workspace = true }
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal"] }
