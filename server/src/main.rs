@@ -15,6 +15,7 @@ mod trending;
 mod web;
 
 use clap::Parser;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -116,10 +117,14 @@ async fn run_maintenance(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // ANSI colors only on a terminal: the journal stores escape codes as text.
+    let ansi = std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
+        .with_ansi(ansi)
         .init();
 
     let cli = Cli::parse();
