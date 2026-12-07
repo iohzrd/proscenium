@@ -204,9 +204,22 @@ mod tests {
         pipeline.set_state(gst::State::Null).unwrap();
     }
 
+    /// Rank the hardware video decoders (klass "Hardware", such as `nvvp8dec`) below
+    /// autoplugging, so `playbin` decodes in software whatever the machine's GPU.
+    fn software_decoders_only() {
+        let decoders = gst::ElementFactory::factories_with_type(
+            gst::ElementFactoryType::DECODER | gst::ElementFactoryType::MEDIA_VIDEO,
+            gst::Rank::NONE,
+        );
+        for decoder in decoders.iter().filter(|d| d.klass().contains("Hardware")) {
+            decoder.set_rank(gst::Rank::NONE);
+        }
+    }
+
     #[test]
     fn a_vp8_clip_plays_in_its_colors() {
         gst::init().unwrap();
+        software_decoders_only();
         let dir =
             std::env::temp_dir().join(format!("gpui-video-player-color-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -219,7 +232,7 @@ mod tests {
         let video =
             Video::new_with_options(&url::Url::from_file_path(&path).unwrap(), options).unwrap();
         let (frame_color, bgra) = first_frame(&video);
-        // GStreamer's VP8 decoder reports BT.601 limited range.
+        // libvpx's VP8 decoder reports BT.601 limited range.
         assert_eq!(frame_color, color(Limited, Bt601));
         assert_near(first_rgb(&bgra), RED);
         drop(video);
