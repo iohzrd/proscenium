@@ -206,23 +206,24 @@ impl Composer {
         }
         self.posting = true;
         self.error = None;
-        let (reply_to, reply_to_author, quote_of, quote_of_author) = match self.target.clone() {
-            None => (None, None, None, None),
-            Some(ComposeTarget::Reply { id, author }) => (Some(id), Some(author), None, None),
-            Some(ComposeTarget::Quote { id, author }) => (None, None, Some(id), Some(author)),
+        let mut new = api::NewPost {
+            content,
+            media: media.unwrap_or_default(),
+            ..Default::default()
         };
-        let create = Node::global(cx).call(move |state| async move {
-            api::create_post(
-                &state,
-                content,
-                media,
-                reply_to,
-                reply_to_author,
-                quote_of,
-                quote_of_author,
-            )
-            .await
-        });
+        match self.target.clone() {
+            None => {}
+            Some(ComposeTarget::Reply { id, author }) => {
+                new.reply_to = Some(id);
+                new.reply_to_author = Some(author);
+            }
+            Some(ComposeTarget::Quote { id, author }) => {
+                new.quote_of = Some(id);
+                new.quote_of_author = Some(author);
+            }
+        }
+        let create =
+            Node::global(cx).call(move |state| async move { api::create_post(&state, new).await });
         cx.spawn_in(window, async move |this, cx| {
             let result = create.await;
             let _ = this.update_in(cx, |this, window, cx| {

@@ -41,28 +41,49 @@ pub async fn repost(
     Ok(post)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn create_post(
-    state: &Arc<AppState>,
-    content: String,
-    media: Option<Vec<MediaAttachment>>,
-    reply_to: Option<String>,
-    reply_to_author: Option<String>,
-    quote_of: Option<String>,
-    quote_of_author: Option<String>,
-) -> CmdResult<Post> {
+/// The fields of a post the local user writes; the rest are set by `create_post`.
+#[derive(Debug, Default)]
+pub struct NewPost {
+    pub content: String,
+    pub media: Vec<MediaAttachment>,
+    pub reply_to: Option<String>,
+    pub reply_to_author: Option<String>,
+    pub quote_of: Option<String>,
+    pub quote_of_author: Option<String>,
+}
+
+impl NewPost {
+    /// A post of `content` alone: no media, not a reply and not a quote.
+    pub fn text(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Sign, store and broadcast a post of the local user.
+pub async fn create_post(state: &Arc<AppState>, new: NewPost) -> CmdResult<Post> {
+    let NewPost {
+        content,
+        media,
+        reply_to,
+        reply_to_author,
+        quote_of,
+        quote_of_author,
+    } = new;
     let (author, master_key) = {
         let id = state.identity.read().await;
         (id.master_pubkey.clone(), id.master_key.clone())
     };
-    let media_count = media.as_ref().map_or(0, |m| m.len());
+    let media_count = media.len();
     let mut post = Post {
         // Set by `sign_post` from the other fields.
         id: String::new(),
         author,
         content,
         timestamp: now_millis(),
-        media: media.unwrap_or_default(),
+        media,
         reply_to,
         reply_to_author,
         quote_of,

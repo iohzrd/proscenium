@@ -616,7 +616,15 @@ mod tests {
             .collect();
         let post = attachments.clone();
         node.run(move |state| async move {
-            api::create_post(&state, "Clips".into(), Some(post), None, None, None, None).await
+            api::create_post(
+                &state,
+                api::NewPost {
+                    content: "Clips".into(),
+                    media: post,
+                    ..Default::default()
+                },
+            )
+            .await
         });
         attachments
     }

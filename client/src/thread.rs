@@ -283,7 +283,16 @@ mod tests {
             let reply = reply_to.map(|p| (p.id.clone(), p.author.clone()));
             node.run(move |state| async move {
                 let (id, author) = reply.unzip();
-                api::create_post(&state, text, None, id, author, None, None).await
+                api::create_post(
+                    &state,
+                    api::NewPost {
+                        content: text,
+                        reply_to: id,
+                        reply_to_author: author,
+                        ..Default::default()
+                    },
+                )
+                .await
             })
         };
         let post = write(&peer, "From Bea", None);
@@ -386,12 +395,12 @@ mod tests {
         let quote = peer.run(move |state| async move {
             api::create_post(
                 &state,
-                "See this".into(),
-                None,
-                None,
-                None,
-                Some(id),
-                Some(author),
+                api::NewPost {
+                    content: "See this".into(),
+                    quote_of: Some(id),
+                    quote_of_author: Some(author),
+                    ..Default::default()
+                },
             )
             .await
         });
@@ -431,9 +440,10 @@ mod tests {
         let peer = TestNode::start_peer();
         node.set_profile("Tess");
         peer.set_profile("Bea");
-        let post = peer.run(|state| async move {
-            api::create_post(&state, "Later".into(), None, None, None, None, None).await
-        });
+        let post =
+            peer.run(
+                |state| async move { api::create_post(&state, api::NewPost::text("Later")).await },
+            );
         let (_window, app) = open(cx, node.take_events());
         let id = post.id.clone();
         cx.update(|cx| open_thread(id, cx));

@@ -324,12 +324,11 @@ mod tests {
         node.run(move |state| async move {
             api::create_post(
                 &state,
-                "Look".into(),
-                Some(vec![picture]),
-                None,
-                None,
-                None,
-                None,
+                api::NewPost {
+                    content: "Look".into(),
+                    media: vec![picture],
+                    ..Default::default()
+                },
             )
             .await
         });

@@ -174,8 +174,12 @@ async fn main() -> Result<()> {
             content.push_str(" A video. Unicode: cafe\u{301}, \u{4f60}\u{597d}, \u{05e9}\u{05dc}\u{05d5}\u{05dd}.");
             media_list.push(attach(&peer, &media, "clip.mp4").await?);
         }
-        let media_list = (!media_list.is_empty()).then_some(media_list);
-        api::create_post(&peer, content, media_list, None, None, None, None).await?;
+        let new = api::NewPost {
+            content,
+            media: media_list,
+            ..Default::default()
+        };
+        api::create_post(&peer, new).await?;
     }
 
     let peer_node = api::get_node_id(&peer).await?;

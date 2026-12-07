@@ -1551,9 +1551,10 @@ pub mod tests {
         cx.update(gpui_kit::init);
         let mut node = TestNode::start(cx);
         node.set_profile("Tess");
-        let post = node.run(|state| async move {
-            api::create_post(&state, "hello".into(), None, None, None, None, None).await
-        });
+        let post =
+            node.run(
+                |state| async move { api::create_post(&state, api::NewPost::text("hello")).await },
+            );
         let (window, app) = open(cx, node.take_events());
         let author = format!("author-{}", post.id);
         wait_until(cx, |cx| shows(window, &author, cx));
@@ -1630,7 +1631,7 @@ pub mod tests {
         node.set_profile("Tess");
         peer.set_profile("Bea");
         let post = peer.run(|state| async move {
-            api::create_post(&state, "From Bea".into(), None, None, None, None, None).await
+            api::create_post(&state, api::NewPost::text("From Bea")).await
         });
         node.befriend(&peer);
         let bea = peer.pubkey();
@@ -1705,7 +1706,7 @@ pub mod tests {
         node.set_profile("Tess");
         peer.set_profile("Bea");
         let post = peer.run(|state| async move {
-            api::create_post(&state, "From Bea".into(), None, None, None, None, None).await
+            api::create_post(&state, api::NewPost::text("From Bea")).await
         });
         node.befriend(&peer);
         let bea = peer.pubkey();
@@ -1808,9 +1809,8 @@ pub mod tests {
         cx.update(gpui_kit::init);
         let mut node = TestNode::start(cx);
         node.set_profile("Tess");
-        let post = node.run(|state| async move {
-            api::create_post(&state, "Oops".into(), None, None, None, None, None).await
-        });
+        let post = node
+            .run(|state| async move { api::create_post(&state, api::NewPost::text("Oops")).await });
         let (window, _app) = open(cx, node.take_events());
         let (author, delete) = (format!("author-{}", post.id), format!("delete-{}", post.id));
         wait_until(cx, |cx| shows(window, &delete, cx));
@@ -1838,9 +1838,8 @@ pub mod tests {
         cx.update(gpui_kit::init);
         let mut node = TestNode::start(cx);
         node.set_profile("Tess");
-        let post = node.run(|state| async move {
-            api::create_post(&state, "Mine".into(), None, None, None, None, None).await
-        });
+        let post = node
+            .run(|state| async move { api::create_post(&state, api::NewPost::text("Mine")).await });
         let width = px(360.);
         let (window, _app) = open_sized(cx, node.take_events(), size(width, px(700.)));
         let ids = ["like", "reply", "repost", "quote", "bookmark", "delete"]

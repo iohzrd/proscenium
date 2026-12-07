@@ -789,7 +789,7 @@ mod tests {
         let bea = TestNode::start_peer();
         node.set_profile("Tess");
         let post = bea.run(|state| async move {
-            api::create_post(&state, "On the server".into(), None, None, None, None, None).await
+            api::create_post(&state, api::NewPost::text("On the server")).await
         });
         let server = discovery(
             "Commons",

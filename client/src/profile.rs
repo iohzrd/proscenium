@@ -1116,7 +1116,7 @@ mod tests {
             )
             .await?;
             for i in 0..PAGE_SIZE + 5 {
-                api::create_post(&state, format!("post {i}"), None, None, None, None, None).await?;
+                api::create_post(&state, api::NewPost::text(format!("post {i}"))).await?;
             }
             Ok(())
         });
@@ -1230,24 +1230,22 @@ mod tests {
         node.set_profile("Tess");
         peer.set_profile("Bea");
         let theirs = peer.run(|state| async move {
-            api::create_post(&state, "From Bea".into(), None, None, None, None, None).await
+            api::create_post(&state, api::NewPost::text("From Bea")).await
         });
         node.befriend(&peer);
         let bea = peer.pubkey();
         node.run(move |state| async move { api::sync_posts(&state, bea).await });
-        let own = node.run(|state| async move {
-            api::create_post(&state, "Mine".into(), None, None, None, None, None).await
-        });
+        let own = node
+            .run(|state| async move { api::create_post(&state, api::NewPost::text("Mine")).await });
         let (id, author) = (theirs.id.clone(), theirs.author.clone());
         let repost = node.run(move |state| async move {
             api::create_post(
                 &state,
-                String::new(),
-                None,
-                None,
-                None,
-                Some(id),
-                Some(author),
+                api::NewPost {
+                    quote_of: Some(id),
+                    quote_of_author: Some(author),
+                    ..Default::default()
+                },
             )
             .await
         });
@@ -1273,7 +1271,7 @@ mod tests {
         node.set_profile("Tess");
         peer.set_profile("Bea");
         let post = peer.run(|state| async move {
-            api::create_post(&state, "From Bea".into(), None, None, None, None, None).await
+            api::create_post(&state, api::NewPost::text("From Bea")).await
         });
         node.befriend(&peer);
         // Fetch Bea's posts now instead of waiting for the background sync.
@@ -1337,16 +1335,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = crate::test_node::png_file(dir.path());
         node.run(move |state| async move {
-            api::create_post(&state, "Words".into(), None, None, None, None, None).await?;
+            api::create_post(&state, api::NewPost::text("Words")).await?;
             let picture = api::add_blob_from_file(&state, &path).await?;
             api::create_post(
                 &state,
-                "A picture".into(),
-                Some(vec![picture]),
-                None,
-                None,
-                None,
-                None,
+                api::NewPost {
+                    content: "A picture".into(),
+                    media: vec![picture],
+                    ..Default::default()
+                },
             )
             .await
         });

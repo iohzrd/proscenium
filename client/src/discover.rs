@@ -824,12 +824,10 @@ mod tests {
         let post = bea.run(|state| async move {
             api::create_post(
                 &state,
-                "Learning #rust".into(),
-                None,
-                None,
-                None,
-                None,
-                None,
+                api::NewPost {
+                    content: "Learning #rust".into(),
+                    ..Default::default()
+                },
             )
             .await
         });

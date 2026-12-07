@@ -385,7 +385,7 @@ mod tests {
         for n in 0..20 {
             std::thread::sleep(Duration::from_millis(2));
             node.run(move |state| async move {
-                api::create_post(&state, format!("Post {n}"), None, None, None, None, None).await
+                api::create_post(&state, api::NewPost::text(format!("Post {n}"))).await
             });
         }
         let (window, app) = open(cx, node.take_events());
@@ -544,7 +544,7 @@ mod tests {
         for n in 0..20 {
             std::thread::sleep(Duration::from_millis(2));
             node.run(move |state| async move {
-                api::create_post(&state, format!("Post {n}"), None, None, None, None, None).await
+                api::create_post(&state, api::NewPost::text(format!("Post {n}"))).await
             });
         }
         let (window, app) = open(cx, node.take_events());

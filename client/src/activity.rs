@@ -771,7 +771,7 @@ mod tests {
         peer.set_profile("Bea");
         node.befriend(&peer);
         let post = node.run(|state| async move {
-            api::create_post(&state, "From Tess".into(), None, None, None, None, None).await
+            api::create_post(&state, api::NewPost::text("From Tess")).await
         });
         let (tess, bea) = (node.pubkey(), peer.pubkey());
         let tess_ = tess.clone();
@@ -782,18 +782,18 @@ mod tests {
         let reply = peer.run(move |state| async move {
             api::create_post(
                 &state,
-                "Nice".into(),
-                None,
-                Some(id),
-                Some(author),
-                None,
-                None,
+                api::NewPost {
+                    content: "Nice".into(),
+                    reply_to: Some(id),
+                    reply_to_author: Some(author),
+                    ..Default::default()
+                },
             )
             .await
         });
         let mention = format!("Hello @{tess}");
         peer.run(move |state| async move {
-            api::create_post(&state, mention, None, None, None, None, None).await
+            api::create_post(&state, api::NewPost::text(mention)).await
         });
         let bea_ = bea.clone();
         node.run(move |state| async move { api::sync_posts(&state, bea_).await });
@@ -850,12 +850,12 @@ mod tests {
         peer.run(move |state| async move {
             api::create_post(
                 &state,
-                "Look".into(),
-                None,
-                None,
-                None,
-                Some(id),
-                Some(author),
+                api::NewPost {
+                    content: "Look".into(),
+                    quote_of: Some(id),
+                    quote_of_author: Some(author),
+                    ..Default::default()
+                },
             )
             .await
         });
@@ -898,7 +898,7 @@ mod tests {
         let mut posts = Vec::new();
         for n in 0..likes {
             posts.push(node.run(move |state| async move {
-                api::create_post(&state, format!("Post {n}"), None, None, None, None, None).await
+                api::create_post(&state, api::NewPost::text(format!("Post {n}"))).await
             }));
         }
         let tess_ = tess.clone();
@@ -930,7 +930,7 @@ mod tests {
         // A new notification goes on top of every loaded one.
         let mention = format!("Hello @{tess}");
         peer.run(move |state| async move {
-            api::create_post(&state, mention, None, None, None, None, None).await
+            api::create_post(&state, api::NewPost::text(mention)).await
         });
         let bea = peer.pubkey();
         node.run(move |state| async move { api::sync_posts(&state, bea).await });
@@ -962,7 +962,7 @@ mod tests {
              onto several lines at phone width."
         );
         let post = peer.run(move |state| async move {
-            api::create_post(&state, text, None, None, None, None, None).await
+            api::create_post(&state, api::NewPost::text(text)).await
         });
         node.run(move |state| async move { api::sync_posts(&state, bea).await });
         let mentioned = wait_for(cx, &node, "mention");

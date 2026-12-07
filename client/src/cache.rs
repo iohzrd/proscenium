@@ -622,11 +622,10 @@ mod tests {
         let peer = TestNode::start_peer();
         node.set_profile("Tess");
         peer.set_profile("Bea");
-        let own = node.run(|state| async move {
-            api::create_post(&state, "Mine".into(), None, None, None, None, None).await
-        });
+        let own = node
+            .run(|state| async move { api::create_post(&state, api::NewPost::text("Mine")).await });
         let theirs = peer.run(|state| async move {
-            api::create_post(&state, "Theirs".into(), None, None, None, None, None).await
+            api::create_post(&state, api::NewPost::text("Theirs")).await
         });
         let cache = cx.new(Cache::new);
         let (own, theirs) = (own.id, theirs.id);

@@ -1202,9 +1202,8 @@ mod tests {
         let server = discovery("Commons", Vec::new(), Vec::new());
         let url = server.url().to_string();
         node.run(move |state| async move { api::add_server(&state, url).await });
-        let post = node.run(|state| async move {
-            api::create_post(&state, "Kept".into(), None, None, None, None, None).await
-        });
+        let post = node
+            .run(|state| async move { api::create_post(&state, api::NewPost::text("Kept")).await });
         let (window, app) = open(cx, node.take_events());
         let view = app.read_with(cx, |app, _| app.preferences().clone());
         // The default accent colors the theme from the start.
