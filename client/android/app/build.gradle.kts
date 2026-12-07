@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace = "com.proscenium.gpui"
+    namespace = "com.proscenium.app"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.proscenium.gpui"
+        applicationId = "com.proscenium.app"
         // Vulkan 1.0 is available from API 26.
         minSdk = 26
         targetSdk = 36

@@ -11,7 +11,7 @@ use std::process::Command;
 
 /// The desktop entry's file name. It is not the app ID's, so that a desktop entry
 /// installed with the app is not hidden by this one, which is not shown in menus.
-const ENTRY: &str = "com.proscenium.gpui.handler.desktop";
+const ENTRY: &str = "com.proscenium.app.handler.desktop";
 
 /// Register the running executable (or the AppImage it runs from) as the handler.
 pub fn register() -> io::Result<()> {

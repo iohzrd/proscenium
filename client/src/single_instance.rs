@@ -8,9 +8,9 @@ use crate::links::{self, Incoming};
 use tokio::sync::mpsc::UnboundedSender;
 use zbus::{Connection, connection, interface};
 
-const NAME: &str = "com.proscenium.gpui.SingleInstance";
-const PATH: &str = "/com/proscenium/gpui/SingleInstance";
-const INTERFACE: &str = "com.proscenium.gpui.SingleInstance";
+const NAME: &str = "com.proscenium.app.SingleInstance";
+const PATH: &str = "/com/proscenium/app/SingleInstance";
+const INTERFACE: &str = "com.proscenium.app.SingleInstance";
 
 /// The outcome of `claim`.
 pub enum Claim {
@@ -24,7 +24,7 @@ struct Instance {
     incoming: UnboundedSender<Incoming>,
 }
 
-#[interface(name = "com.proscenium.gpui.SingleInstance")]
+#[interface(name = "com.proscenium.app.SingleInstance")]
 impl Instance {
     /// The command-line arguments of a later launch, the program first.
     fn relaunch(&self, args: Vec<String>) {

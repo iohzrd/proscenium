@@ -69,7 +69,7 @@ type Error = Box<dyn std::error::Error>;
 
 /// The app's identifier: its desktop app id and data directory, and the Android
 /// application id.
-const APP_ID: &str = "com.proscenium.gpui";
+const APP_ID: &str = "com.proscenium.app";
 
 /// The app's name, as the window title and notifications show it.
 const APP_NAME: &str = "Proscenium";
@@ -211,7 +211,7 @@ fn return_large_frees_to_the_system() {
 }
 
 /// Runs the desktop app. The data directory is `$PROSCENIUM_DATA_DIR`, or
-/// `com.proscenium.gpui` in the platform data directory. With the platform's data
+/// `com.proscenium.app` in the platform data directory. With the platform's data
 /// directory, on Linux, a launch while the app runs hands its arguments to the running
 /// app and exits (`single_instance`), and the app registers itself as the handler of
 /// `proscenium://` links (`scheme`); an app on a data directory of its own does neither.

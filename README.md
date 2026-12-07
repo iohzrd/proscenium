@@ -155,7 +155,7 @@ adb logcat -s proscenium
 - QR code scanning reads camera frames (Camera2); the CAMERA permission is asked on the first scan, and without a camera a link code can still be pasted
 - Deep links use the `proscenium://` scheme
 - App data, which holds the master and transport keys, is excluded from cloud backup and device-to-device transfer (`android:allowBackup="false"` and `res/xml/data_extraction_rules.xml`)
-- The application ID is `com.proscenium.gpui`
+- The application ID is `com.proscenium.app`
 
 ## Terms of Use and Privacy Policy
 

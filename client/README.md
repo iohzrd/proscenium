@@ -23,13 +23,13 @@ gst-plugins-base, -good for VP8/WebM and -bad or -libav for other formats) must 
 installed to build and run on desktop. On Android they play through Android's
 `MediaPlayer`.
 
-The node's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.gpui` under
+The node's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.app` under
 the platform data directory.
 
 On Linux, with the platform data directory, the client runs once per user: a second launch
 hands its arguments to the running client over the session bus and exits. It also makes
 itself the handler of `proscenium://` links each time it starts: it writes
-`com.proscenium.gpui.handler.desktop` to `~/.local/share/applications` and runs `xdg-mime
+`com.proscenium.app.handler.desktop` to `~/.local/share/applications` and runs `xdg-mime
 default`. A client run with `$PROSCENIUM_DATA_DIR` does neither, so it can run beside
 another one.
 
@@ -46,7 +46,7 @@ ABI with the NDK's clang, strips it into `android/app/src/main/jniLibs`, and run
 `android/`, which packages it with the Java half of `vendor/gpui-mobile`. It needs the
 Android SDK with an NDK (`$ANDROID_HOME`, else `~/Android/Sdk`), the Rust targets and
 Gradle. The first build downloads Noto Color Emoji 2.051 (checked by SHA-256) into the
-APK's assets. The app id is `com.proscenium.gpui` and the node's data lives in the app's
+APK's assets. The app id is `com.proscenium.app` and the node's data lives in the app's
 internal storage.
 
 ### Demo peer
@@ -272,7 +272,7 @@ plays through a fakesink.
   `on_open_urls` (Android intents through the fork, and macOS), from the command line, and
   from a second launch.
 - `single_instance.rs` (Linux): one running client per user. The first launch owns
-  `com.proscenium.gpui.SingleInstance` on the session bus (zbus, with name replacement
+  `com.proscenium.app.SingleInstance` on the session bus (zbus, with name replacement
   off) and serves an object there; a later launch calls it with its arguments and exits,
   and the running client comes to the front and opens the link among them.
 - `scheme.rs` (Linux): the desktop entry that runs the client for a link, with its `Exec`
@@ -290,7 +290,7 @@ plays through a fakesink.
 - `microphone.rs`: the microphone permission. On Android it asks for `RECORD_AUDIO` before
   creating a stage, raising a hand, and placing or answering a call, and fails the action
   if it is denied; elsewhere it does nothing.
-- `stage.rs`: stages. A model applies the node's stage events on every page: the snapshot,
+- `stage/`: stages. The model (`model.rs`) applies the node's stage events on every page: the snapshot,
   joins and departures, roles, mutes, raised hands, chat (200 messages of at most 500
   characters) and reactions (shown for two seconds), and the notice when the stage ends or
   the user is removed. The Stage page creates or joins a stage by ticket and shows the
@@ -300,9 +300,9 @@ plays through a fakesink.
   confirmation). Below 640 px at the default size the chat is under the participants and
   the reactions have a row of their own. Participants, chat senders and announcing hosts
   are named, with their avatars, from their stored profiles in `Cache`, as on other pages
-  (the node's `StageParticipant` carries no name). Other
-  pages show a bar with the stage, Mute and Leave. Stages announced by followed users are
-  shown above the feed with Join, which opens the Stage page with the ticket filled in,
+  (the node's `StageParticipant` carries no name). The room is `view.rs`. Other pages show
+  a bar with the stage, Mute and Leave (`indicator.rs`). Stages announced by followed users
+  are shown above the feed with Join (`live.rs`), which opens the Stage page with the ticket filled in,
   until the stage ends or its announcement is not repeated for two minutes; a window at
   least 1150 px wide at the default size also shows them beside every page.
 - `accent.rs`: the accent presets, applied to gpui-component's theme: primary buttons
