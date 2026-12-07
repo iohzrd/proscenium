@@ -3,7 +3,8 @@
 # its official package repository as the HTTPS reverse proxy, open its ports and UDP in
 # ufw if ufw is active, create the service user, the install directory, the config and
 # the systemd unit, install and start the server binary, and check that it answers on
-# 127.0.0.1. Later updates use deploy-server.sh.
+# 127.0.0.1. Later updates use deploy-server.sh. Nothing is uploaded unless the host's
+# glibc provides the versions the binary needs (scripts/check-glibc.sh).
 #
 # Running it again changes nothing that exists: an existing config, binary or database is
 # kept. The Caddyfile and the unit file are written again.
@@ -50,13 +51,19 @@ quote() {
 }
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-BINARY="target/x86_64-unknown-linux-musl/release/proscenium-server"
+BINARY="target/release/proscenium-server"
 
 VERSION="$(scripts/server-version.sh)"
-echo "Building server $VERSION (musl)..."
-PROSCENIUM_SERVER_VERSION="$VERSION" cargo build --release --target x86_64-unknown-linux-musl \
-    -p proscenium-server
+echo "Building server $VERSION..."
+PROSCENIUM_SERVER_VERSION="$VERSION" cargo build --release -p proscenium-server
 CHECKSUM="$(sha256sum "$BINARY" | cut -d' ' -f1)"
+
+echo "Checking the host's glibc..."
+HOST_GLIBC="$(remote getconf GNU_LIBC_VERSION)" || {
+    echo "could not read the glibc version of $PROVISION_HOST" >&2
+    exit 1
+}
+scripts/check-glibc.sh "$BINARY" "$HOST_GLIBC"
 
 echo "Uploading binary..."
 REMOTE_TMP="$(remote mktemp -d)"

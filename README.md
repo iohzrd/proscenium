@@ -191,7 +191,7 @@ The server speaks plain HTTP/1. Terminate TLS in a reverse proxy.
 PROVISION_HOST=root@host PUBLIC_HOSTNAME=discovery.example.org scripts/provision-server.sh
 ```
 
-Prepares a fresh Debian or Ubuntu host once: installs Caddy from its package repository as the TLS reverse proxy (it obtains the certificate when the name resolves to the host), opens 80, 443 and UDP in ufw if ufw is active, creates the `proscenium` user, `/opt/proscenium` with a config whose `public_url` is `https://$PUBLIC_HOSTNAME` and whose server listens on `127.0.0.1:3000`, and the systemd unit, then installs and starts the server and checks that it answers. An existing config, binary or database is kept. Optional: `PROVISION_SSH_KEY`, `SERVER_NAME`, `SERVER_DESCRIPTION`, `DEPLOY_DIR`, `DEPLOY_SERVICE`, `SERVER_PORT`.
+Prepares a fresh Debian or Ubuntu host once: installs Caddy from its package repository as the TLS reverse proxy (it obtains the certificate when the name resolves to the host), opens 80, 443 and UDP in ufw if ufw is active, creates the `proscenium` user, `/opt/proscenium` with a config whose `public_url` is `https://$PUBLIC_HOSTNAME` and whose server listens on `127.0.0.1:3000`, and the systemd unit, then installs and starts the server and checks that it answers. Nothing on the host changes unless its glibc provides the versions the binary needs (`scripts/check-glibc.sh`, which reads the binary with `objdump` from binutils). An existing config, binary or database is kept. Optional: `PROVISION_SSH_KEY`, `SERVER_NAME`, `SERVER_DESCRIPTION`, `DEPLOY_DIR`, `DEPLOY_SERVICE`, `SERVER_PORT`.
 
 ### Deploying
 
@@ -199,7 +199,7 @@ Prepares a fresh Debian or Ubuntu host once: installs Caddy from its package rep
 DEPLOY_HOST=user@host DEPLOY_HEALTH_URL=https://example.org/api/v1/info scripts/deploy-server.sh
 ```
 
-Builds a static musl binary, uploads it to a temporary directory on the host, verifies its checksum, stops the systemd service, copies the database files, replaces the binary and starts the service. The health check passes once `/api/v1/info` reports the version the binary was built with. If the service does not start or the health check fails, the previous binary and the copied database are restored. Optional: `DEPLOY_SSH_KEY`, `DEPLOY_DIR`, `DEPLOY_DATA_DIR` (default `$DEPLOY_DIR/data`), `DEPLOY_SERVICE`.
+Builds the binary, stops unless the host's glibc provides the versions the binary needs (`scripts/check-glibc.sh`), uploads it to a temporary directory on the host, verifies its checksum, stops the systemd service, copies the database files, replaces the binary and starts the service. The health check passes once `/api/v1/info` reports the version the binary was built with. If the service does not start or the health check fails, the previous binary and the copied database are restored. Optional: `DEPLOY_SSH_KEY`, `DEPLOY_DIR`, `DEPLOY_DATA_DIR` (default `$DEPLOY_DIR/data`), `DEPLOY_SERVICE`.
 
 ### API
 

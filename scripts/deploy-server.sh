@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Build the discovery server as a static musl binary, install it on a host over ssh,
-# restart its systemd unit and check that it answers. The unit is stopped while the
-# database files are copied, so a new binary that migrates the database can be rolled
-# back. The check passes once the server reports the version it was built with
-# (scripts/server-version.sh). If the unit does not start or the check fails, the
+# Build the discovery server, install it on a host over ssh, restart its systemd unit and
+# check that it answers. Nothing is uploaded unless the host's glibc provides the versions
+# the binary needs (scripts/check-glibc.sh). The unit is stopped while the database files
+# are copied, so a new binary that migrates the database can be rolled back. The health
+# check passes once the server reports the version it was built with
+# (scripts/server-version.sh). If the unit does not start or the health check fails, the
 # previous binary and the copied database are put back and the unit is started again.
 #
 # Required environment:
@@ -51,17 +52,23 @@ quote() {
 }
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-BINARY="target/x86_64-unknown-linux-musl/release/proscenium-server"
+BINARY="target/release/proscenium-server"
 
 VERSION="$(scripts/server-version.sh)"
 if [[ "$VERSION" == *.modified ]]; then
     echo "warning: server/, crates/proscenium-types/, Cargo.toml or Cargo.lock differs from HEAD;" \
         "deploying $VERSION" >&2
 fi
-echo "Building server $VERSION (musl)..."
-PROSCENIUM_SERVER_VERSION="$VERSION" cargo build --release --target x86_64-unknown-linux-musl \
-    -p proscenium-server
+echo "Building server $VERSION..."
+PROSCENIUM_SERVER_VERSION="$VERSION" cargo build --release -p proscenium-server
 CHECKSUM="$(sha256sum "$BINARY" | cut -d' ' -f1)"
+
+echo "Checking the host's glibc..."
+HOST_GLIBC="$(remote getconf GNU_LIBC_VERSION)" || {
+    echo "could not read the glibc version of $DEPLOY_HOST" >&2
+    exit 1
+}
+scripts/check-glibc.sh "$BINARY" "$HOST_GLIBC"
 
 echo "Uploading binary..."
 # mktemp -d creates a directory with mode 0700 owned by the ssh user, so no other
