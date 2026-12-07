@@ -17,9 +17,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::CmdResult;
-use proscenium_types::{
-    ServerEntry, ServerSearchPost, ServerUser, TrendingHashtag, is_valid_pubkey, short_id,
-};
+use proscenium_types::{Post, ServerEntry, ServerUser, TrendingHashtag, is_valid_pubkey, short_id};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
@@ -66,7 +64,7 @@ pub struct DiscoverView {
     tab: DiscoverTab,
     input: Entity<InputState>,
     users: Vec<ServerUser>,
-    posts: Vec<ServerSearchPost>,
+    posts: Vec<Post>,
     trending: Vec<TrendingHashtag>,
     loading_trending: bool,
     followed: HashSet<String>,
@@ -251,7 +249,7 @@ impl DiscoverView {
                     api::server_get_feed(&state, url, Some(RESULT_LIMIT), None).await
                 })
             },
-            |this, response| this.posts = dedupe(response.posts, |p| &p.id),
+            |this, posts| this.posts = dedupe(posts, |p| &p.id),
             cx,
         );
     }
@@ -531,7 +529,7 @@ impl DiscoverView {
             .into_any_element()
     }
 
-    fn post_row(&self, post: &ServerSearchPost, cx: &mut Context<Self>) -> AnyElement {
+    fn post_row(&self, post: &Post, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let name = self
             .users
@@ -540,13 +538,9 @@ impl DiscoverView {
             .and_then(|u| u.display_name.clone())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| short_id(&post.author).to_string());
-        let date = u64::try_from(post.timestamp)
-            .map(|ts| {
-                crate::util::local_date(ts, &TimeZone::system())
-                    .strftime("%b %-d, %Y")
-                    .to_string()
-            })
-            .unwrap_or_default();
+        let date = crate::util::local_date(post.timestamp, &TimeZone::system())
+            .strftime("%b %-d, %Y")
+            .to_string();
         let author = post.author.clone();
         v_flex()
             .id(SharedString::from(format!("discover-post-{}", post.id)))
@@ -804,7 +798,7 @@ mod tests {
     use super::*;
     use crate::app::tests::{click, open, shows};
     use crate::test_node::{TestNode, wait_until};
-    use crate::test_server::{TestServer, discovery, row, user};
+    use crate::test_server::{TestServer, discovery, user};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
 
@@ -847,7 +841,7 @@ mod tests {
                 user(&tess, "Tess", None),
                 user(nameless, "", None),
             ],
-            vec![row(&post)],
+            vec![post.clone()],
         );
         let second = discovery("Second", vec![user(nameless, "Other", None)], Vec::new());
         let (window, app) = open(cx, node.take_events());

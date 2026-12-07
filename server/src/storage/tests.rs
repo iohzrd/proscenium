@@ -359,7 +359,7 @@ async fn profile_is_replaced_only_by_a_newer_or_greater_signature() {
     .await
     .unwrap();
     assert!(outcome.profile_stored);
-    let name = |info: Option<UserInfo>| info.and_then(|u| u.display_name);
+    let name = |info: Option<proscenium_types::ServerUser>| info.and_then(|u| u.display_name);
     assert_eq!(
         name(storage.get_user_info(pk).await.unwrap()).as_deref(),
         Some("v10")
@@ -1233,7 +1233,7 @@ async fn feed_is_ordered_and_paginated_by_timestamp() {
         .unwrap();
 
     let contents =
-        |posts: Vec<StoredPost>| -> Vec<String> { posts.into_iter().map(|p| p.content).collect() };
+        |posts: Vec<Post>| -> Vec<String> { posts.into_iter().map(|p| p.content).collect() };
     assert_eq!(
         contents(storage.get_feed(50, None, None).await.unwrap()),
         ["a3", "b2", "a1"]

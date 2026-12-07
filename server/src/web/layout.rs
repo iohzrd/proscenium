@@ -38,9 +38,8 @@ pub fn page(title: &str, server_name: &str, content: Markup) -> Markup {
     }
 }
 
-pub fn format_time(timestamp_ms: i64) -> String {
-    let now_ms = i64::try_from(proscenium_types::now_millis()).unwrap_or(i64::MAX);
-    let diff = now_ms.saturating_sub(timestamp_ms) / 1000;
+pub fn format_time(timestamp_ms: u64) -> String {
+    let diff = proscenium_types::now_millis().saturating_sub(timestamp_ms) / 1000;
 
     if diff < 60 {
         "just now".to_string()

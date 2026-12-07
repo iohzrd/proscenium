@@ -3,7 +3,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use proscenium_types::{DevicesResponse, ServerUser, UserListResponse, UserSearchResponse};
+use serde::Deserialize;
 
 /// Maximum byte length of a user search query.
 const MAX_USER_QUERY_LEN: usize = 200;
@@ -18,21 +19,6 @@ struct ListParams {
 struct SearchParams {
     q: String,
     limit: Option<i64>,
-}
-
-#[derive(Serialize)]
-struct UserListResponse {
-    users: Vec<crate::storage::UserInfo>,
-    total: i64,
-    limit: i64,
-    offset: i64,
-}
-
-#[derive(Serialize)]
-struct UserSearchResponse {
-    users: Vec<crate::storage::UserInfo>,
-    total: usize,
-    query: String,
 }
 
 async fn list_users(
@@ -82,7 +68,7 @@ async fn search_users(
 async fn get_user(
     State(state): State<AppState>,
     Path(pubkey): Path<String>,
-) -> Result<Json<crate::storage::UserInfo>, StatusCode> {
+) -> Result<Json<ServerUser>, StatusCode> {
     let user = state
         .storage
         .get_user_info(&pubkey)
@@ -91,12 +77,6 @@ async fn get_user(
         .ok_or(StatusCode::NOT_FOUND)?;
 
     Ok(Json(user))
-}
-
-#[derive(Serialize)]
-struct DevicesResponse {
-    master_pubkey: String,
-    transport_node_ids: Vec<String>,
 }
 
 /// Transport NodeIds of a user's devices. Responds 404 unless the user has an active

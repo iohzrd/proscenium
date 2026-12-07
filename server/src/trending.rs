@@ -1,6 +1,7 @@
 use crate::content::extract_hashtags;
-use crate::storage::{Storage, TrendingHashtag};
+use crate::storage::Storage;
 use futures_lite::StreamExt;
+use proscenium_types::TrendingHashtag;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;

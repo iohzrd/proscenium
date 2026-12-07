@@ -3,8 +3,8 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use proscenium_types::is_valid_pubkey;
-use serde::{Deserialize, Serialize};
+use proscenium_types::{PostsResponse, is_valid_pubkey};
+use serde::Deserialize;
 
 /// Maximum number of pubkeys in the `authors` query parameter.
 const MAX_FEED_AUTHORS: usize = 100;
@@ -14,11 +14,6 @@ struct FeedParams {
     limit: Option<i64>,
     before: Option<i64>,
     authors: Option<String>,
-}
-
-#[derive(Serialize)]
-struct FeedResponse {
-    posts: Vec<crate::storage::StoredPost>,
 }
 
 /// Split a comma-separated `authors` parameter. `None` if an entry is not a canonical
@@ -37,7 +32,7 @@ fn parse_authors(authors: &str) -> Option<Vec<String>> {
 async fn get_feed(
     State(state): State<AppState>,
     Query(params): Query<FeedParams>,
-) -> Result<Json<FeedResponse>, StatusCode> {
+) -> Result<Json<PostsResponse>, StatusCode> {
     let limit = clamp_limit(params.limit, 50, 200);
     let authors = match params.authors.as_deref() {
         Some(authors) => Some(parse_authors(authors).ok_or(StatusCode::BAD_REQUEST)?),
@@ -50,7 +45,7 @@ async fn get_feed(
         .await
         .map_err(internal_error)?;
 
-    Ok(Json(FeedResponse { posts }))
+    Ok(Json(PostsResponse { posts }))
 }
 
 pub fn routes() -> Router<AppState> {

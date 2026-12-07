@@ -3,17 +3,12 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use proscenium_types::TrendingResponse;
+use serde::Deserialize;
 
 #[derive(Deserialize)]
 struct TrendingParams {
     limit: Option<i64>,
-}
-
-#[derive(Serialize)]
-struct TrendingResponse {
-    hashtags: Vec<crate::storage::TrendingHashtag>,
-    computed_at: Option<i64>,
 }
 
 async fn get_trending(

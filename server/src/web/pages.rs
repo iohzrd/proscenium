@@ -1,16 +1,16 @@
 use super::layout;
 use crate::api::{AppState, clamp_offset, internal_error};
 use crate::content::{extract_hashtags, fts_query, normalize_hashtag};
+use crate::storage::PostStats;
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Html;
 use axum::routing::get;
 use maud::html;
+use proscenium_types::Post;
 use serde::Deserialize;
 use std::collections::HashMap;
-
-use crate::storage::{PostStats, StoredPost};
 
 /// Posts per page on the feed, profile and hashtag pages.
 const PAGE_POSTS: i64 = 50;
@@ -24,11 +24,7 @@ type StatsMap = HashMap<(String, String), PostStats>;
 
 // --- Helpers ---
 
-fn render_post(
-    post: &StoredPost,
-    display_name: Option<&str>,
-    stats: Option<&PostStats>,
-) -> maud::Markup {
+fn render_post(post: &Post, display_name: Option<&str>, stats: Option<&PostStats>) -> maud::Markup {
     let short_key = layout::short_pubkey(&post.author);
 
     html! {
@@ -93,11 +89,7 @@ fn render_post(
     }
 }
 
-fn render_posts(
-    posts: &[StoredPost],
-    names: &HashMap<String, String>,
-    stats: &StatsMap,
-) -> maud::Markup {
+fn render_posts(posts: &[Post], names: &HashMap<String, String>, stats: &StatsMap) -> maud::Markup {
     html! {
         @for post in posts {
             (render_post(
@@ -112,7 +104,7 @@ fn render_posts(
 /// Display names of the authors of `posts`, in one query.
 async fn load_display_names(
     state: &AppState,
-    posts: &[StoredPost],
+    posts: &[Post],
 ) -> Result<HashMap<String, String>, StatusCode> {
     let mut authors: Vec<&str> = posts.iter().map(|p| p.author.as_str()).collect();
     authors.sort_unstable();
@@ -125,7 +117,7 @@ async fn load_display_names(
 }
 
 /// Like, repost, reply and quote counts of `posts`, in one query.
-async fn load_stats(state: &AppState, posts: &[StoredPost]) -> Result<StatsMap, StatusCode> {
+async fn load_stats(state: &AppState, posts: &[Post]) -> Result<StatsMap, StatusCode> {
     let keys: Vec<(&str, &str)> = posts
         .iter()
         .map(|p| (p.author.as_str(), p.id.as_str()))
@@ -215,7 +207,7 @@ async fn user_page(
                 @if is_public {
                     span { strong { (user.post_count) } " posts" }
                 }
-                span { "Joined " (layout::format_time(user.registered_at)) }
+                span { "Joined " (layout::format_time(u64::try_from(user.registered_at).unwrap_or(0))) }
             }
         }
         @if !is_public {
@@ -292,7 +284,7 @@ async fn tag_page(state: &AppState, tag: &str) -> Result<Html<String>, StatusCod
         .search_posts(&query, HASHTAG_CANDIDATES, 0)
         .await
         .map_err(internal_error)?;
-    let posts: Vec<StoredPost> = candidates
+    let posts: Vec<Post> = candidates
         .into_iter()
         .filter(|post| extract_hashtags(&post.content).contains(&tag))
         .take(PAGE_POSTS as usize)

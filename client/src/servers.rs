@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use jiff::tz::TimeZone;
 use proscenium_core::api;
-use proscenium_types::{ServerEntry, ServerFeedPost, ServerInfo, TrendingHashtag, short_id};
+use proscenium_types::{Post, ServerEntry, ServerInfo, TrendingHashtag, short_id};
 use std::collections::HashSet;
 
 /// Recent posts and trending tags shown for a server.
@@ -59,7 +59,7 @@ struct Detail {
     url: String,
     info: Option<ServerInfo>,
     loading_info: bool,
-    feed: Vec<ServerFeedPost>,
+    feed: Vec<Post>,
     trending: Vec<TrendingHashtag>,
     loading_feed: bool,
 }
@@ -277,7 +277,7 @@ impl ServersView {
                     Err(e) => log::warn!("fetching trending tags: {e}"),
                 }
                 match feed {
-                    Ok(response) => detail.feed = dedupe(response.posts, |p| &p.id),
+                    Ok(posts) => detail.feed = dedupe(posts, |p| &p.id),
                     Err(e) => this.show(format!("Failed to fetch server feed: {e}"), true),
                 }
                 cx.notify();
@@ -593,13 +593,9 @@ impl ServersView {
             );
             let tz = TimeZone::system();
             for post in &detail.feed {
-                let date = u64::try_from(post.timestamp)
-                    .map(|ts| {
-                        crate::util::local_date(ts, &tz)
-                            .strftime("%b %-d, %Y")
-                            .to_string()
-                    })
-                    .unwrap_or_default();
+                let date = crate::util::local_date(post.timestamp, &tz)
+                    .strftime("%b %-d, %Y")
+                    .to_string();
                 let author = post.author.clone();
                 rows.push(
                     v_flex()
@@ -772,7 +768,7 @@ mod tests {
     use super::*;
     use crate::app::tests::{click, open, shows};
     use crate::test_node::{TestNode, wait_until};
-    use crate::test_server::{discovery, row, user};
+    use crate::test_server::{discovery, user};
     use gpui_kit::{AnyWindowHandle, TestAppContext};
 
     fn act(
@@ -797,7 +793,7 @@ mod tests {
         let server = discovery(
             "Commons",
             vec![user(&bea.pubkey(), "Bea", None)],
-            vec![row(&post)],
+            vec![post.clone()],
         );
         let (window, app) = open(cx, node.take_events());
         let view = app.read_with(cx, |app, _| app.servers().clone());

@@ -1,13 +1,14 @@
 use futures_lite::Stream;
 use proscenium_types::{
     Interaction, InteractionKind, LinkedDevicesAnnouncement, Post, Profile, ProfileUpdateRequest,
-    RegistrationRequest, Visibility, announcement_replaces, now_millis,
+    RegistrationRequest, ServerUser, TrendingHashtag, Visibility, announcement_replaces,
+    now_millis,
 };
-use serde::Serialize;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
+    SqliteRow,
 };
-use sqlx::{Sqlite, Transaction};
+use sqlx::{Row, Sqlite, Transaction};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
@@ -17,46 +18,6 @@ mod tests;
 
 pub struct Storage {
     pool: SqlitePool,
-}
-
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
-pub struct UserInfo {
-    pub pubkey: String,
-    pub display_name: Option<String>,
-    pub bio: Option<String>,
-    pub avatar_hash: Option<String>,
-    pub visibility: String,
-    pub registered_at: i64,
-    pub post_count: i64,
-    pub latest_post_at: Option<i64>,
-    pub transport_node_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
-pub struct StoredPost {
-    pub id: String,
-    pub author: String,
-    pub content: String,
-    pub timestamp: i64,
-    pub media_json: Option<String>,
-    pub reply_to: Option<String>,
-    pub reply_to_author: Option<String>,
-    pub quote_of: Option<String>,
-    pub quote_of_author: Option<String>,
-    pub signature: String,
-    pub indexed_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
-pub struct StoredInteraction {
-    pub id: String,
-    pub author: String,
-    pub kind: String,
-    pub target_post_id: String,
-    pub target_author: String,
-    pub timestamp: i64,
-    pub signature: String,
-    pub indexed_at: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -74,16 +35,6 @@ impl PostStats {
     pub fn is_empty(&self) -> bool {
         self.likes == 0 && self.reposts == 0 && self.replies == 0 && self.quotes == 0
     }
-}
-
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
-pub struct TrendingHashtag {
-    pub tag: String,
-    pub post_count: i64,
-    pub unique_authors: i64,
-    pub latest_post_at: i64,
-    pub score: f64,
-    pub computed_at: i64,
 }
 
 /// One change to a registration. The caller has verified every signature in it.
@@ -278,6 +229,86 @@ fn effective_visibility(requested: Visibility, profile: Option<Visibility>) -> V
     } else {
         Visibility::Listed
     }
+}
+
+/// A column error for a stored value that does not convert to the field it fills.
+fn column_decode(column: &str, e: impl std::error::Error + Send + Sync + 'static) -> sqlx::Error {
+    sqlx::Error::ColumnDecode {
+        index: column.to_string(),
+        source: Box::new(e),
+    }
+}
+
+/// The signed post a `posts` row holds. `media_json` is NULL for a post without media.
+fn post_from_row(row: SqliteRow) -> Result<Post, sqlx::Error> {
+    let timestamp: i64 = row.try_get("timestamp")?;
+    let media = match row.try_get::<Option<String>, _>("media_json")? {
+        Some(json) => serde_json::from_str(&json).map_err(|e| column_decode("media_json", e))?,
+        None => Vec::new(),
+    };
+    Ok(Post {
+        id: row.try_get("id")?,
+        author: row.try_get("author")?,
+        content: row.try_get("content")?,
+        timestamp: u64::try_from(timestamp).map_err(|e| column_decode("timestamp", e))?,
+        media,
+        reply_to: row.try_get("reply_to")?,
+        reply_to_author: row.try_get("reply_to_author")?,
+        quote_of: row.try_get("quote_of")?,
+        quote_of_author: row.try_get("quote_of_author")?,
+        signature: row.try_get("signature")?,
+    })
+}
+
+/// The signed interaction an `interactions` row holds.
+fn interaction_from_row(row: SqliteRow) -> Result<Interaction, sqlx::Error> {
+    let kind: String = row.try_get("kind")?;
+    let kind = match kind.as_str() {
+        "Like" => InteractionKind::Like,
+        other => {
+            return Err(column_decode(
+                "kind",
+                std::io::Error::other(format!("unknown interaction kind {other}")),
+            ));
+        }
+    };
+    let timestamp: i64 = row.try_get("timestamp")?;
+    Ok(Interaction {
+        id: row.try_get("id")?,
+        author: row.try_get("author")?,
+        kind,
+        target_post_id: row.try_get("target_post_id")?,
+        target_author: row.try_get("target_author")?,
+        timestamp: u64::try_from(timestamp).map_err(|e| column_decode("timestamp", e))?,
+        signature: row.try_get("signature")?,
+    })
+}
+
+/// A user of `Storage::USER_INFO_SELECT`.
+fn user_from_row(row: SqliteRow) -> Result<ServerUser, sqlx::Error> {
+    Ok(ServerUser {
+        pubkey: row.try_get("pubkey")?,
+        display_name: row.try_get("display_name")?,
+        bio: row.try_get("bio")?,
+        avatar_hash: row.try_get("avatar_hash")?,
+        visibility: row.try_get("visibility")?,
+        registered_at: row.try_get("registered_at")?,
+        post_count: row.try_get("post_count")?,
+        latest_post_at: row.try_get("latest_post_at")?,
+        transport_node_id: row.try_get("transport_node_id")?,
+    })
+}
+
+/// A `trending_hashtags` row.
+fn trending_from_row(row: SqliteRow) -> Result<TrendingHashtag, sqlx::Error> {
+    Ok(TrendingHashtag {
+        tag: row.try_get("tag")?,
+        post_count: row.try_get("post_count")?,
+        unique_authors: row.try_get("unique_authors")?,
+        latest_post_at: row.try_get("latest_post_at")?,
+        score: row.try_get("score")?,
+        computed_at: row.try_get("computed_at")?,
+    })
 }
 
 fn interaction_kind_str(kind: InteractionKind) -> &'static str {
@@ -1041,13 +1072,14 @@ impl Storage {
     }
 
     /// The post `(author, id)`, if its author has an active public registration.
-    pub async fn get_post(&self, author: &str, id: &str) -> anyhow::Result<Option<StoredPost>> {
+    pub async fn get_post(&self, author: &str, id: &str) -> anyhow::Result<Option<Post>> {
         let sql = format!(
             "SELECT p.* FROM posts p {PUBLIC_AUTHOR_JOIN} WHERE p.author = ?1 AND p.id = ?2"
         );
-        let post = sqlx::query_as::<_, StoredPost>(sqlx::AssertSqlSafe(sql))
+        let post = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(author)
             .bind(id)
+            .try_map(post_from_row)
             .fetch_optional(&self.pool)
             .await?;
         Ok(post)
@@ -1060,16 +1092,17 @@ impl Storage {
         pubkey: &str,
         limit: i64,
         before: Option<i64>,
-    ) -> anyhow::Result<Vec<StoredPost>> {
+    ) -> anyhow::Result<Vec<Post>> {
         let sql = format!(
             "SELECT p.* FROM posts p {PUBLIC_AUTHOR_JOIN}
              WHERE p.author = ?1 AND p.timestamp < ?2
              ORDER BY p.timestamp DESC, p.id DESC LIMIT ?3"
         );
-        let posts = sqlx::query_as::<_, StoredPost>(sqlx::AssertSqlSafe(sql))
+        let posts = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(pubkey)
             .bind(before.unwrap_or(i64::MAX))
             .bind(limit)
+            .try_map(post_from_row)
             .fetch_all(&self.pool)
             .await?;
         Ok(posts)
@@ -1082,7 +1115,7 @@ impl Storage {
         limit: i64,
         before: Option<i64>,
         authors: Option<&[String]>,
-    ) -> anyhow::Result<Vec<StoredPost>> {
+    ) -> anyhow::Result<Vec<Post>> {
         let before = before.unwrap_or(i64::MAX);
         let posts = match authors {
             Some([]) => vec![],
@@ -1092,10 +1125,11 @@ impl Storage {
                      WHERE p.timestamp < ?1 AND p.author IN (SELECT value FROM json_each(?3))
                      ORDER BY p.timestamp DESC, p.id DESC LIMIT ?2"
                 );
-                sqlx::query_as::<_, StoredPost>(sqlx::AssertSqlSafe(sql))
+                sqlx::query(sqlx::AssertSqlSafe(sql))
                     .bind(before)
                     .bind(limit)
                     .bind(serde_json::to_string(authors)?)
+                    .try_map(post_from_row)
                     .fetch_all(&self.pool)
                     .await?
             }
@@ -1105,9 +1139,10 @@ impl Storage {
                      WHERE p.timestamp < ?1
                      ORDER BY p.timestamp DESC, p.id DESC LIMIT ?2"
                 );
-                sqlx::query_as::<_, StoredPost>(sqlx::AssertSqlSafe(sql))
+                sqlx::query(sqlx::AssertSqlSafe(sql))
                     .bind(before)
                     .bind(limit)
+                    .try_map(post_from_row)
                     .fetch_all(&self.pool)
                     .await?
             }
@@ -1126,7 +1161,7 @@ impl Storage {
         fts_query: &str,
         limit: i64,
         offset: i64,
-    ) -> anyhow::Result<(Vec<StoredPost>, i64)> {
+    ) -> anyhow::Result<(Vec<Post>, i64)> {
         let count_sql = format!(
             "SELECT COUNT(*) FROM (
                  SELECT 1 FROM posts_fts f JOIN posts p ON f.rowid = p.seq {PUBLIC_AUTHOR_JOIN}
@@ -1150,11 +1185,12 @@ impl Storage {
              JOIN posts p ON p.seq = m.seq {PUBLIC_AUTHOR_JOIN}
              ORDER BY p.timestamp DESC, p.id DESC LIMIT ?2 OFFSET ?3"
         );
-        let posts = sqlx::query_as::<_, StoredPost>(sqlx::AssertSqlSafe(sql))
+        let posts = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(fts_query)
             .bind(limit)
             .bind(offset)
             .bind(MAX_SEARCH_COUNT)
+            .try_map(post_from_row)
             .fetch_all(&self.pool)
             .await?;
 
@@ -1295,7 +1331,7 @@ impl Storage {
         target_author: &str,
         target_post_id: &str,
         limit: i64,
-    ) -> anyhow::Result<Option<(Vec<StoredInteraction>, i64)>> {
+    ) -> anyhow::Result<Option<(Vec<Interaction>, i64)>> {
         if self
             .get_post(target_author, target_post_id)
             .await?
@@ -1303,7 +1339,7 @@ impl Storage {
         {
             return Ok(None);
         }
-        let interactions = sqlx::query_as::<_, StoredInteraction>(
+        let interactions = sqlx::query(
             "SELECT i.* FROM interactions i
              JOIN registrations r ON r.pubkey = i.author AND r.is_active = 1 AND r.visibility = 'public'
              WHERE i.target_author = ?1 AND i.target_post_id = ?2
@@ -1312,6 +1348,7 @@ impl Storage {
         .bind(target_author)
         .bind(target_post_id)
         .bind(limit)
+        .try_map(interaction_from_row)
         .fetch_all(&self.pool)
         .await?;
         let like_count: i64 = sqlx::query_scalar(
@@ -1369,40 +1406,43 @@ impl Storage {
         &self,
         limit: i64,
         offset: i64,
-    ) -> anyhow::Result<(Vec<UserInfo>, i64)> {
+    ) -> anyhow::Result<(Vec<ServerUser>, i64)> {
         let total = self.registration_count().await?;
         let sql = format!(
             "{} ORDER BY r.last_seen DESC, r.pubkey LIMIT ?1 OFFSET ?2",
             Self::USER_INFO_SELECT
         );
-        let users = sqlx::query_as::<_, UserInfo>(sqlx::AssertSqlSafe(sql))
+        let users = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(limit)
             .bind(offset)
+            .try_map(user_from_row)
             .fetch_all(&self.pool)
             .await?;
         Ok((users, total))
     }
 
     /// Active registrations whose display name contains `query` as a substring.
-    pub async fn search_users(&self, query: &str, limit: i64) -> anyhow::Result<Vec<UserInfo>> {
+    pub async fn search_users(&self, query: &str, limit: i64) -> anyhow::Result<Vec<ServerUser>> {
         let pattern = format!("%{}%", escape_like(query));
         let sql = format!(
             "{} AND r.display_name LIKE ?1 ESCAPE '\\'
              ORDER BY r.last_seen DESC, r.pubkey LIMIT ?2",
             Self::USER_INFO_SELECT
         );
-        let users = sqlx::query_as::<_, UserInfo>(sqlx::AssertSqlSafe(sql))
+        let users = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&pattern)
             .bind(limit)
+            .try_map(user_from_row)
             .fetch_all(&self.pool)
             .await?;
         Ok(users)
     }
 
-    pub async fn get_user_info(&self, pubkey: &str) -> anyhow::Result<Option<UserInfo>> {
+    pub async fn get_user_info(&self, pubkey: &str) -> anyhow::Result<Option<ServerUser>> {
         let sql = format!("{} AND r.pubkey = ?1", Self::USER_INFO_SELECT);
-        let user = sqlx::query_as::<_, UserInfo>(sqlx::AssertSqlSafe(sql))
+        let user = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(pubkey)
+            .try_map(user_from_row)
             .fetch_optional(&self.pool)
             .await?;
         Ok(user)
@@ -1431,12 +1471,11 @@ impl Storage {
     // --- Trending ---
 
     pub async fn get_trending_hashtags(&self, limit: i64) -> anyhow::Result<Vec<TrendingHashtag>> {
-        let tags = sqlx::query_as::<_, TrendingHashtag>(
-            "SELECT * FROM trending_hashtags ORDER BY score DESC, tag LIMIT ?1",
-        )
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
+        let tags = sqlx::query("SELECT * FROM trending_hashtags ORDER BY score DESC, tag LIMIT ?1")
+            .bind(limit)
+            .try_map(trending_from_row)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(tags)
     }
 

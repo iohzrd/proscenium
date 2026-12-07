@@ -116,30 +116,13 @@ pub fn user(pubkey: &str, name: &str, node_id: Option<&str>) -> serde_json::Valu
     })
 }
 
-/// The server's row of `post`.
-pub fn row(post: &proscenium_types::Post) -> proscenium_types::ServerFeedPost {
-    proscenium_types::ServerFeedPost {
-        id: post.id.clone(),
-        author: post.author.clone(),
-        content: post.content.clone(),
-        timestamp: post.timestamp as i64,
-        media_json: None,
-        reply_to: None,
-        reply_to_author: None,
-        quote_of: None,
-        quote_of_author: None,
-        signature: post.signature.clone(),
-        indexed_at: 0,
-    }
-}
-
 /// A discovery server named `name` that lists `users` (a user search finds the first),
 /// has `posts` (a post search finds them all), trends #rust and accepts every
 /// registration.
 pub fn discovery(
     name: &str,
     users: Vec<serde_json::Value>,
-    posts: Vec<proscenium_types::ServerFeedPost>,
+    posts: Vec<proscenium_types::Post>,
 ) -> TestServer {
     use serde_json::json;
     let name = name.to_string();
@@ -159,14 +142,21 @@ pub fn discovery(
         } else if path.starts_with("/api/v1/users/search") {
             json!({ "users": users[..1], "total": 1, "query": "" })
         } else if path.starts_with("/api/v1/users") {
-            json!({ "users": users, "total": users.len() })
+            json!({ "users": users, "total": users.len(), "limit": 20, "offset": 0 })
         } else if path.starts_with("/api/v1/feed") {
             json!({ "posts": posts })
         } else if path.starts_with("/api/v1/posts/search") {
             json!({ "posts": posts, "total": posts.len(), "query": "" })
         } else if path.starts_with("/api/v1/trending") {
             json!({
-                "hashtags": [{ "tag": "rust", "post_count": 3, "computed_at": 0 }],
+                "hashtags": [{
+                    "tag": "rust",
+                    "post_count": 3,
+                    "unique_authors": 2,
+                    "latest_post_at": 0,
+                    "score": 1.0,
+                    "computed_at": 0,
+                }],
                 "computed_at": null,
             })
         } else if path.starts_with("/api/v1/register") {

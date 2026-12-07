@@ -4,7 +4,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use proscenium_types::{InteractionsResponse, PostSearchResponse, PostsResponse};
+use serde::Deserialize;
 
 /// Maximum number of interactions returned for one post.
 const MAX_INTERACTIONS: i64 = 500;
@@ -20,24 +21,6 @@ struct SearchParams {
     q: String,
     limit: Option<i64>,
     offset: Option<i64>,
-}
-
-#[derive(Serialize)]
-struct PostsResponse {
-    posts: Vec<crate::storage::StoredPost>,
-}
-
-#[derive(Serialize)]
-struct PostSearchResponse {
-    posts: Vec<crate::storage::StoredPost>,
-    total: i64,
-    query: String,
-}
-
-#[derive(Serialize)]
-struct InteractionsResponse {
-    interactions: Vec<crate::storage::StoredInteraction>,
-    like_count: i64,
 }
 
 /// Posts of one user. Empty unless the user has an active public registration.

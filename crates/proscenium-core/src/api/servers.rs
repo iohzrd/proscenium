@@ -2,14 +2,13 @@ use crate::error::CmdResult;
 use crate::state::AppState;
 use crate::storage::Storage;
 use proscenium_types::{
-    Post, PostSearchResponse, ProfileUpdateRequest, REGISTRATION_ACTION_UNREGISTER,
-    RegistrationPayload, RegistrationRequest, ServerEntry, ServerFeedPost, ServerFeedResponse,
-    ServerInfo, ServerUser, TrendingResponse, UserSearchResponse, Visibility, is_valid_pubkey,
+    Post, PostSearchResponse, PostsResponse, ProfileUpdateRequest, REGISTRATION_ACTION_UNREGISTER,
+    RegistrationPayload, RegistrationRequest, ServerEntry, ServerInfo, ServerUser,
+    TrendingResponse, UserListResponse, UserSearchResponse, Visibility, is_valid_pubkey,
     now_millis, sign_profile_update, sign_registration, truncate_chars, validate_post,
     verify_post_signature,
 };
 use reqwest::Url;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -183,23 +182,19 @@ fn check_server_users(users: Vec<ServerUser>) -> Vec<ServerUser> {
         .collect()
 }
 
-/// Rebuild the signed `Post` from a server row. Returns `None` if the row cannot be
-/// rebuilt, the post fails `validate_post` (which requires the id to be the hash of the
-/// content and author), or its author did not sign it.
-fn verified_post(server_post: &ServerFeedPost) -> Option<Post> {
-    let post = server_post.to_post()?;
-    validate_post(&post).ok()?;
-    verify_post_signature(&post).ok()?;
-    Some(post)
+/// Whether a server-supplied post passes `validate_post` (which requires the id to be the
+/// hash of the content and author) and its author signed it.
+fn is_verified_post(post: &Post) -> bool {
+    validate_post(post).is_ok() && verify_post_signature(post).is_ok()
 }
 
 /// Check server-supplied posts before they reach the frontend. A post is dropped if
-/// `verified_post` rejects it or it repeats an earlier id.
-fn check_server_posts(posts: Vec<ServerFeedPost>) -> Vec<ServerFeedPost> {
+/// `is_verified_post` rejects it or it repeats an earlier id.
+fn check_server_posts(posts: Vec<Post>) -> Vec<Post> {
     let mut seen = HashSet::new();
     posts
         .into_iter()
-        .filter(|server_post| verified_post(server_post).is_some_and(|post| seen.insert(post.id)))
+        .filter(|post| is_verified_post(post) && seen.insert(post.id.clone()))
         .collect()
 }
 
@@ -360,13 +355,13 @@ pub async fn unregister_from_server(state: &Arc<AppState>, url: String) -> CmdRe
     state.storage.mark_server_unregistered(&url).await
 }
 
-/// Posts from the server's feed. Each post has passed `verified_post`.
+/// Posts from the server's feed, newest first. Each post has passed `is_verified_post`.
 pub async fn server_get_feed(
     state: &Arc<AppState>,
     url: String,
     limit: Option<i64>,
     before: Option<i64>,
-) -> CmdResult<ServerFeedResponse> {
+) -> CmdResult<Vec<Post>> {
     let url = stored_server_url(&state.storage, &url).await?;
     let mut endpoint = format!(
         "{url}/api/v1/feed?limit={}",
@@ -375,11 +370,8 @@ pub async fn server_get_feed(
     if let Some(b) = before.filter(|b| *b >= 0) {
         endpoint.push_str(&format!("&before={b}"));
     }
-    let response: ServerFeedResponse =
-        get_json(&state.http_client, endpoint, "feed request").await?;
-    Ok(ServerFeedResponse {
-        posts: check_server_posts(response.posts),
-    })
+    let response: PostsResponse = get_json(&state.http_client, endpoint, "feed request").await?;
+    Ok(check_server_posts(response.posts))
 }
 
 pub async fn server_get_trending(
@@ -426,7 +418,7 @@ pub async fn server_search_users(
     })
 }
 
-/// Posts matching `query` on the server. Each post has passed `verified_post`.
+/// Posts matching `query` on the server. Each post has passed `is_verified_post`.
 pub async fn server_search_posts(
     state: &Arc<AppState>,
     url: String,
@@ -458,12 +450,6 @@ pub async fn server_list_users(
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> CmdResult<UserSearchResponse> {
-    #[derive(Deserialize)]
-    struct UserListResponse {
-        users: Vec<ServerUser>,
-        total: Option<u64>,
-    }
-
     let url = stored_server_url(&state.storage, &url).await?;
     let endpoint = format!(
         "{url}/api/v1/users?limit={}&offset={}",
@@ -472,10 +458,7 @@ pub async fn server_list_users(
     );
     let response: UserListResponse = get_json(&state.http_client, endpoint, "user list").await?;
     let users = check_server_users(response.users);
-    let total = response
-        .total
-        .and_then(|total| usize::try_from(total).ok())
-        .unwrap_or(users.len());
+    let total = usize::try_from(response.total).unwrap_or(users.len());
     Ok(UserSearchResponse {
         total,
         users,
@@ -621,7 +604,7 @@ mod tests {
         );
     }
 
-    fn signed_server_post(key: &SecretKey, content: &str) -> ServerFeedPost {
+    fn signed_server_post(key: &SecretKey, content: &str) -> Post {
         let mut post = Post {
             id: String::new(),
             author: key.public().to_string(),
@@ -641,32 +624,20 @@ mod tests {
             signature: String::new(),
         };
         proscenium_types::sign_post(&mut post, key);
-        ServerFeedPost {
-            id: post.id,
-            author: post.author,
-            content: post.content,
-            timestamp: post.timestamp as i64,
-            media_json: Some(serde_json::to_string(&post.media).unwrap()),
-            reply_to: None,
-            reply_to_author: None,
-            quote_of: None,
-            quote_of_author: None,
-            signature: post.signature,
-            indexed_at: 0,
-        }
+        post
     }
 
     #[test]
-    fn server_post_is_rebuilt_and_verified() {
+    fn server_post_is_verified() {
         let key = SecretKey::from_bytes(&[4u8; 32]);
         let server_post = signed_server_post(&key, "hello");
-        assert!(verified_post(&server_post).is_some());
+        assert!(is_verified_post(&server_post));
 
         // A signature that its author did not make.
         let mut forged = signed_server_post(&key, "hello");
         forged.signature =
             signed_server_post(&SecretKey::from_bytes(&[5u8; 32]), "hello").signature;
-        assert!(verified_post(&forged).is_none());
+        assert!(!is_verified_post(&forged));
 
         // Repeated ids are dropped.
         let checked = check_server_posts(vec![server_post.clone(), server_post, forged]);
@@ -680,26 +651,17 @@ mod tests {
         // Content that the id does not cover.
         let mut changed = signed_server_post(&key, "hello");
         changed.content = "other text".to_string();
-        assert!(verified_post(&changed).is_none());
+        assert!(!is_verified_post(&changed));
 
         // Author replaced by another identity.
         let mut reattributed = signed_server_post(&key, "hello");
         reattributed.author = SecretKey::from_bytes(&[5u8; 32]).public().to_string();
-        assert!(verified_post(&reattributed).is_none());
+        assert!(!is_verified_post(&reattributed));
 
-        let mut negative_time = signed_server_post(&key, "hello");
-        negative_time.timestamp = -1;
-        assert!(verified_post(&negative_time).is_none());
-
-        let mut bad_media = signed_server_post(&key, "hello");
-        bad_media.media_json = Some("{not json".to_string());
-        assert!(verified_post(&bad_media).is_none());
-
-        // The server stores no `media_json` for a post without media; here the signed
-        // post had one attachment, so the rebuilt post has a different id.
+        // Attachments the server left out.
         let mut dropped_media = signed_server_post(&key, "hello");
-        dropped_media.media_json = None;
-        assert!(verified_post(&dropped_media).is_none());
+        dropped_media.media.clear();
+        assert!(!is_verified_post(&dropped_media));
     }
 
     /// Serve `response` (a complete HTTP/1.1 response) to every connection on an ephemeral
@@ -780,7 +742,7 @@ mod tests {
         let info = serde_json::json!({
             "name": "n".repeat(500), "description": "d", "version": "1", "node_id": "x",
             "registered_users": 1, "total_posts": 2, "uptime_seconds": 3,
-            "registration_open": true,
+            "registration_open": true, "retention_days": 0,
         });
         let url =
             serve_canned_response(http_response("200 OK", true, info.to_string().as_bytes())).await;
