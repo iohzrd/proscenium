@@ -24,11 +24,12 @@ use crate::welcome::{Finished, WelcomeView};
 use gpui_kit::assets;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Size, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Size, TitleBar, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, FontWeight, Global, InteractiveElement, IntoElement,
-    ParentElement, PromptLevel, Rems, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, TestSupportExt, WeakEntity, Window, div, prelude::FluentBuilder, rems,
+    AnyElement, App, AppContext, Context, Decorations, Div, Entity, FontWeight, Global,
+    InteractiveElement, IntoElement, ParentElement, PromptLevel, Rems, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, WeakEntity, Window,
+    div, prelude::FluentBuilder, rems,
 };
 use proscenium_core::api;
 use proscenium_core::host::AppEvent;
@@ -871,6 +872,24 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.content(window, cx);
+        // Without server-side decorations (GNOME on Wayland), the app draws the title
+        // bar and its window controls. The bar has no title: the sidebar and the narrow
+        // header show the app's name.
+        if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+            return content;
+        }
+        v_flex()
+            .size_full()
+            .child(TitleBar::new())
+            .child(div().flex_1().w_full().min_h_0().child(content))
+            .into_any_element()
+    }
+}
+
+impl AppView {
+    /// The page, the navigation and the overlays.
+    fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let lightbox = self.lightbox.as_ref().map(|(lightbox, _)| lightbox.clone());
         if let Some(lightbox) = lightbox.as_ref().filter(|_| self.focus_lightbox) {
             self.focus_lightbox = false;
@@ -1282,7 +1301,7 @@ pub mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         AnyWindowHandle, Bounds, Pixels, Point, ScrollDelta, SharedString, Size, TestAppContext,
-        WindowBounds, WindowOptions, point, px, size,
+        Tiling, WindowBounds, WindowOptions, point, px, size,
     };
 
     /// Open the app's window, fed by `node_messages`.
@@ -1404,6 +1423,24 @@ pub mod tests {
         });
         assert!(!shows(window, "relay-banner", cx));
         assert!(shows(window, "relay-status", cx));
+    }
+
+    /// The app draws a title bar with window controls only while the window has no
+    /// server-side decorations.
+    #[gpui_kit::test]
+    fn a_client_decorated_window_shows_a_title_bar(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let (window, _) = open(cx, node.take_events());
+        assert!(!shows(window, "title-bar", cx));
+
+        let tiling = Tiling::default();
+        cx.simulate_window_decorations_change(window, Decorations::Client { tiling });
+        assert!(shows(window, "title-bar", cx));
+        assert!(shows(window, "close", cx));
+
+        cx.simulate_window_decorations_change(window, Decorations::Server);
+        assert!(!shows(window, "title-bar", cx));
     }
 
     #[gpui_kit::test]
