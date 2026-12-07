@@ -1,8 +1,8 @@
 use crate::align::AlignLabel;
 use crate::attachments::{Attachments, take_paste};
+use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::clock::{date_time_tooltip, time_ago};
-use crate::node::Node;
 use crate::post::{attachment_view, author, avatar, body};
 use crate::scale::ScaledAvatar;
 use crate::util::{AUTO_FETCH_MAX_BYTES, clock_time, day_label, is_image, local_date};
@@ -20,9 +20,9 @@ use gpui_kit::{
     prelude::*, rems,
 };
 use jiff::tz::TimeZone;
-use proscenium_core::api;
-use proscenium_core::types::ConversationMeta;
-use proscenium_types::{StoredMessage, is_valid_pubkey, now_millis, short_id};
+use node::api;
+use node::types::ConversationMeta;
+use protocol::{StoredMessage, is_valid_pubkey, now_millis, short_id};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,7 @@ const PAGE_SIZE: usize = 50;
 
 /// Bound on remembered delivery notices whose message is not in the list yet.
 const MAX_DELIVERED_EARLY: usize = 200;
-/// Most bytes of message text the core sends.
+/// Most bytes of message text the node sends.
 const MAX_MESSAGE_BYTES: usize = 10_000;
 
 /// An own message without a delivery acknowledgement this long after it was sent is shown
@@ -938,16 +938,16 @@ impl Render for MessagesView {
 mod tests {
     use super::*;
     use crate::app::tests::{click, open, shows};
+    use crate::bridge::UiMessage;
     use crate::cache::Media;
-    use crate::node::UiMessage;
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         AnyWindowHandle, Bounds, ElementId, Point, TestAppContext, VisualTestContext, WindowBounds,
         WindowOptions, px, size,
     };
-    use proscenium_core::host::AppEvent;
-    use proscenium_types::MediaAttachment;
+    use node::host::AppEvent;
+    use protocol::MediaAttachment;
 
     struct Row {
         cache: Entity<Cache>,

@@ -1,7 +1,7 @@
 //! The recovery phrase parts shared by Preferences and Welcome: the words in a numbered
 //! grid, and the check that the phrase was written down.
 
-use crate::node::Node;
+use crate::bridge::Node;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -10,7 +10,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, rems,
 };
-use proscenium_core::api;
+use node::api;
 
 /// How many words the check asks for, as many as the node requires.
 const CHECKED_WORDS: usize = 3;

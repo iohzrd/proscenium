@@ -1,6 +1,6 @@
 use crate::attachments::remove_picked_copy;
+use crate::bridge::Node;
 use crate::cache::Cache;
-use crate::node::Node;
 use crate::pictures::Fit;
 use crate::scale::ScaledAvatar;
 use crate::util::is_image;
@@ -14,8 +14,8 @@ use gpui_kit::{
     PathPromptOptions, Render, SharedString, Styled, Subscription, TestSupportExt, Window, div,
     prelude::*, rems,
 };
-use proscenium_core::api;
-use proscenium_types::{Profile, Visibility};
+use node::api;
+use protocol::{Profile, Visibility};
 
 pub enum EditorEvent {
     Saved,

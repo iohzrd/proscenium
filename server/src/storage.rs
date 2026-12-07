@@ -1,5 +1,5 @@
 use futures_lite::Stream;
-use proscenium_types::{
+use protocol::{
     Interaction, InteractionKind, LinkedDevicesAnnouncement, Post, Profile, ProfileUpdateRequest,
     RegistrationRequest, ServerUser, TrendingHashtag, Visibility, announcement_replaces,
     now_millis,
@@ -755,7 +755,7 @@ impl Storage {
     /// `verify_linked_devices_announcement`, for an active registration.
     ///
     /// A stored list is replaced only under the rule of
-    /// `proscenium_types::announcement_replaces`. If the announcement removes the registering device, its NodeId is
+    /// `protocol::announcement_replaces`. If the announcement removes the registering device, its NodeId is
     /// cleared, so only the devices of the list are dialed.
     pub async fn cache_announcement(
         &self,

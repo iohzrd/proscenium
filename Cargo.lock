@@ -6492,6 +6492,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "node"
+version = "0.0.0"
+dependencies = [
+ "aec3",
+ "base64 0.23.1",
+ "bip39",
+ "bytes",
+ "cpal",
+ "futures-lite",
+ "getrandom 0.4.4",
+ "hex",
+ "iroh",
+ "iroh-blobs",
+ "iroh-gossip",
+ "iroh-mainline-address-lookup",
+ "iroh-mdns-address-lookup",
+ "jni 0.22.4",
+ "log",
+ "mime_guess",
+ "ndk-context",
+ "opus",
+ "protocol",
+ "redb",
+ "reqwest",
+ "ringbuf",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "urlencoding",
+ "webpki-root-certs",
+ "zeroize",
+]
+
+[[package]]
 name = "nohash-hasher"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8082,9 +8122,9 @@ dependencies = [
  "jiff",
  "libc",
  "log",
+ "node",
  "png",
- "proscenium-core",
- "proscenium-types",
+ "protocol",
  "qrcode",
  "rand 0.10.4",
  "rust-embed",
@@ -8095,46 +8135,6 @@ dependencies = [
  "url",
  "yuv",
  "zbus 6.6.0",
-]
-
-[[package]]
-name = "proscenium-core"
-version = "0.0.0"
-dependencies = [
- "aec3",
- "base64 0.23.1",
- "bip39",
- "bytes",
- "cpal",
- "futures-lite",
- "getrandom 0.4.4",
- "hex",
- "iroh",
- "iroh-blobs",
- "iroh-gossip",
- "iroh-mainline-address-lookup",
- "iroh-mdns-address-lookup",
- "jni 0.22.4",
- "log",
- "mime_guess",
- "ndk-context",
- "opus",
- "proscenium-types",
- "redb",
- "reqwest",
- "ringbuf",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "sqlx",
- "subtle",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "urlencoding",
- "webpki-root-certs",
- "zeroize",
 ]
 
 [[package]]
@@ -8149,7 +8149,7 @@ dependencies = [
  "iroh",
  "iroh-gossip",
  "maud",
- "proscenium-types",
+ "protocol",
  "serde",
  "serde_json",
  "sqlx",
@@ -8163,7 +8163,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "proscenium-types"
+name = "protocol"
 version = "0.0.0"
 dependencies = [
  "getrandom 0.4.4",

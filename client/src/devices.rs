@@ -4,9 +4,9 @@
 
 use crate::align::AlignLabel;
 use crate::app::{close_scanner, go_back, show_scanner};
+use crate::bridge::Node;
 use crate::clock::{date_time_tooltip, time_ago};
 use crate::haptics;
-use crate::node::Node;
 use crate::qr::{QrMatrix, code_element};
 use crate::scanner::{self, ScanEvent, Scanner};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -18,9 +18,9 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, TestSupportExt,
     Window, div, prelude::*, rems,
 };
-use proscenium_core::api;
-use proscenium_core::host::LinkProgress;
-use proscenium_types::{DeviceEntry, LinkQrPayload, is_valid_pubkey, now_millis, short_id};
+use node::api;
+use node::host::LinkProgress;
+use protocol::{DeviceEntry, LinkQrPayload, is_valid_pubkey, now_millis, short_id};
 use std::sync::Arc;
 use std::time::Duration;
 

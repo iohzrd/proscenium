@@ -6,8 +6,8 @@ use crate::accent::{self, ACCENTS};
 use crate::align::AlignLabel;
 use crate::app::{open_devices, open_servers};
 use crate::audio_route::AudioRoute;
+use crate::bridge::Node;
 use crate::legal::{Document, open_document};
-use crate::node::Node;
 use crate::recovery::{Verification, VerificationEvent, word_grid};
 use crate::scale::{self, SCALES};
 use gpui_kit::component::WindowExt;
@@ -22,9 +22,9 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, TestSupportExt,
     Window, div, prelude::*, rems,
 };
-use proscenium_core::api;
-use proscenium_core::error::CmdResult;
-use proscenium_core::types::ServerEntry;
+use node::api;
+use node::error::CmdResult;
+use node::types::ServerEntry;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;

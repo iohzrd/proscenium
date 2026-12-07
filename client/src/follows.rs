@@ -3,10 +3,10 @@
 //! muted and blocked users.
 
 use crate::app::{close_scanner, open_profile, reload_feed, show_scanner};
+use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::haptics;
 use crate::links::{ProfileLink, parse_scanned};
-use crate::node::Node;
 use crate::post::avatar;
 use crate::scale::ScaledAvatar;
 use crate::scanner::{self, ScanEvent, Scanner, Unavailable};
@@ -19,9 +19,9 @@ use gpui_kit::{
     ParentElement, PromptLevel, Render, SharedString, Styled, Subscription, Task, TestSupportExt,
     Window, div, prelude::*,
 };
-use proscenium_core::api::{self, FollowOutcome};
-use proscenium_core::error::CmdResult;
-use proscenium_types::{FollowRequestEntry, SocialGraphEntry, is_valid_pubkey, short_id};
+use node::api::{self, FollowOutcome};
+use node::error::CmdResult;
+use protocol::{FollowRequestEntry, SocialGraphEntry, is_valid_pubkey, short_id};
 use std::collections::HashSet;
 use std::future::Future;
 use std::time::Duration;

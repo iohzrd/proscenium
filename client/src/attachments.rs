@@ -1,5 +1,5 @@
+use crate::bridge::Node;
 use crate::cache::Cache;
-use crate::node::Node;
 use crate::post::attachment_view;
 use crate::util::is_image;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -9,10 +9,10 @@ use gpui_kit::{
     IntoElement, ParentElement, PathPromptOptions, Render, SharedString, Styled, Window, div,
     prelude::*,
 };
-use proscenium_core::api;
-use proscenium_core::error::AppError;
-use proscenium_types::MediaAttachment;
-use proscenium_types::validation::MAX_MEDIA_COUNT;
+use node::api;
+use node::error::AppError;
+use protocol::MediaAttachment;
+use protocol::validation::MAX_MEDIA_COUNT;
 use std::path::{Path, PathBuf};
 
 /// Files the user picked, dropped or pasted to send with a post or a message, added to the
@@ -205,9 +205,9 @@ pub fn take_paste(attachments: &Entity<Attachments>, item: &ClipboardItem, cx: &
 /// Add pasted image bytes to the blob store through a file named for their format, which
 /// sets the attachment's name and type.
 async fn add_pasted(
-    state: &std::sync::Arc<proscenium_core::AppState>,
+    state: &std::sync::Arc<node::AppState>,
     image: Image,
-) -> proscenium_core::error::CmdResult<MediaAttachment> {
+) -> node::error::CmdResult<MediaAttachment> {
     let extension = match image.format {
         ImageFormat::Png => "png",
         ImageFormat::Jpeg => "jpg",

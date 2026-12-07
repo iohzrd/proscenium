@@ -1,7 +1,7 @@
 //! The size of the interface. gpui-component sets the window's rem to the theme's font
 //! size, so the scale sets the font sizes and every length given in rems follows them.
 
-use crate::node::Node;
+use crate::bridge::Node;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{Sizable, Size, h_flex, white};
@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, Div, FontWeight, Global, Hsla, IntoElement, KeyBinding,
     ParentElement, SharedString, Styled, TestSupportExt, div, prelude::*, px, relative, rems,
 };
-use proscenium_core::api;
+use node::api;
 
 /// The sizes offered, in percent of the default size.
 pub const SCALES: [u32; 9] = [75, 80, 90, 100, 110, 125, 150, 175, 200];

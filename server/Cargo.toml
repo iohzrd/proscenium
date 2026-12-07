@@ -10,7 +10,7 @@ name = "proscenium-server"
 path = "src/main.rs"
 
 [dependencies]
-proscenium-types = { path = "../crates/proscenium-types" }
+protocol = { path = "../crates/protocol" }
 iroh = { workspace = true }
 iroh-gossip = { workspace = true }
 serde = { workspace = true }

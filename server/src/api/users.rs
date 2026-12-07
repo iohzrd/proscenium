@@ -3,7 +3,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use proscenium_types::{DevicesResponse, ServerUser, UserListResponse, UserSearchResponse};
+use protocol::{DevicesResponse, ServerUser, UserListResponse, UserSearchResponse};
 use serde::Deserialize;
 
 /// Maximum byte length of a user search query.

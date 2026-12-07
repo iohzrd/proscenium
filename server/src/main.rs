@@ -75,7 +75,7 @@ async fn run_maintenance(
     retention_days: u64,
     registration_expiry_days: u64,
 ) {
-    let now = proscenium_types::now_millis();
+    let now = protocol::now_millis();
     let cutoff = |age_ms: u64| i64::try_from(now.saturating_sub(age_ms)).unwrap_or(i64::MAX);
     let days_ms = |days: u64| days.saturating_mul(24 * 60 * 60 * 1000);
 

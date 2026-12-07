@@ -1,7 +1,7 @@
 //! The terms of use and the privacy policy (`docs/`), and the acceptance the app asks for
 //! before it is used.
 
-use crate::node::Node;
+use crate::bridge::Node;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
@@ -9,7 +9,7 @@ use gpui_kit::{
     App, Context, EventEmitter, FontWeight, IntoElement, ParentElement, Render, SharedString,
     Styled, TestSupportExt, Window, div, prelude::*, rems,
 };
-use proscenium_core::api;
+use node::api;
 use std::sync::LazyLock;
 
 const TERMS_SOURCE: &str = include_str!("../../docs/terms-of-use.md");

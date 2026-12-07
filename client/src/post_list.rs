@@ -9,7 +9,7 @@ use gpui_kit::{
     ListAlignment, ListOffset, ListState, ParentElement, Styled, Subscription, TestSupportExt,
     Window, div, list, prelude::*, px,
 };
-use proscenium_types::Post;
+use protocol::Post;
 use std::collections::HashSet;
 
 /// A new page is wanted when the last visible post is this close to the end.

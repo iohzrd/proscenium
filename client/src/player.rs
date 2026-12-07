@@ -14,7 +14,7 @@ use android::Clip;
 #[cfg(not(target_os = "android"))]
 use gstreamer::Clip;
 
-use crate::node::Node;
+use crate::bridge::Node;
 use crate::scale;
 use crate::util::fit;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -26,9 +26,9 @@ use gpui_kit::{
 };
 #[cfg(target_os = "android")]
 use gpui_kit::{ObjectFit, RenderImage, StyledImage, img};
-use proscenium_core::api;
-use proscenium_core::error::AppError;
-use proscenium_types::MediaAttachment;
+use node::api;
+use node::error::AppError;
+use protocol::MediaAttachment;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "android")]
 use std::sync::Arc;
@@ -554,8 +554,8 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext, point};
     use gpui_video_player::gst;
     use gpui_video_player::gst::prelude::*;
-    use proscenium_core::api;
-    use proscenium_types::MediaAttachment;
+    use node::api;
+    use protocol::MediaAttachment;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 

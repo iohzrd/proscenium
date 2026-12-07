@@ -2,7 +2,7 @@ use anyhow::Context;
 use iroh::protocol::Router;
 use iroh::{Endpoint, SecretKey};
 use iroh_gossip::Gossip;
-use proscenium_types::key_file;
+use protocol::key_file;
 use std::path::Path;
 use std::time::Duration;
 
@@ -61,8 +61,8 @@ impl Node {
     /// connections only.
     pub(crate) fn spawn(endpoint: Endpoint) -> Self {
         let gossip = Gossip::builder()
-            .max_message_size(proscenium_types::GOSSIP_MAX_MESSAGE_SIZE)
-            .max_peer_streams(proscenium_types::GOSSIP_MAX_PEER_STREAMS)
+            .max_message_size(protocol::GOSSIP_MAX_MESSAGE_SIZE)
+            .max_peer_streams(protocol::GOSSIP_MAX_PEER_STREAMS)
             .spawn(endpoint.clone());
 
         let router = Router::builder(endpoint.clone())

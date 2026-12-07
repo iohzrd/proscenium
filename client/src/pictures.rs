@@ -4,7 +4,7 @@
 //! drawn longest ago are released; one drawn again is decoded again. A picture downloaded
 //! again (`replace`) is decoded from the downloaded bytes, which are kept.
 
-use crate::node::Node;
+use crate::bridge::Node;
 use crate::scale;
 use crate::util::fit;
 use gpui_kit::{
@@ -16,7 +16,7 @@ use image::codecs::webp::WebPDecoder;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageReader, Rgba};
-use proscenium_core::api;
+use node::api;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;

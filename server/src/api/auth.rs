@@ -5,7 +5,7 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
-use proscenium_types::{
+use protocol::{
     ProfileUpdateRequest, REGISTRATION_ACTION_UNREGISTER, RegistrationRequest, Visibility,
     is_recent_timestamp, verify_profile_update, verify_registration_signature,
 };
@@ -211,7 +211,7 @@ pub fn routes() -> Router<AppState> {
 mod tests {
     use super::*;
     use crate::test_util::TestUser;
-    use proscenium_types::{MAX_TIMESTAMP_DRIFT_MS, now_millis};
+    use protocol::{MAX_TIMESTAMP_DRIFT_MS, now_millis};
 
     const URL: &str = "https://server.test";
 

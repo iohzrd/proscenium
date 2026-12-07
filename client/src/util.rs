@@ -245,7 +245,7 @@ pub struct Mention<'a> {
 }
 
 /// The mentions in `text`: `@` followed by exactly 64 hex digits, as
-/// `proscenium_types::parse_mentions` reads them.
+/// `protocol::parse_mentions` reads them.
 pub fn mentions(text: &str) -> Vec<Mention<'_>> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();

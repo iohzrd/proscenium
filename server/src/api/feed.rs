@@ -3,7 +3,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use proscenium_types::{PostsResponse, is_valid_pubkey};
+use protocol::{PostsResponse, is_valid_pubkey};
 use serde::Deserialize;
 
 /// Maximum number of pubkeys in the `authors` query parameter.

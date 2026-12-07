@@ -2,7 +2,7 @@ use super::AppState;
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
-use proscenium_types::ServerInfo;
+use protocol::ServerInfo;
 
 /// The version `/api/v1/info` reports: the date (UTC) and short hash of the commit the
 /// binary was built from, as `scripts/server-version.sh` prints it, or `dev` for a build

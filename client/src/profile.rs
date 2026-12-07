@@ -1,8 +1,8 @@
 use crate::align::AlignLabel;
 use crate::app::{go_back, open_conversation, reload_feed};
+use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::microphone;
-use crate::node::Node;
 use crate::post::{author, avatar, body};
 use crate::post_list::{PostList, PostListOwner, load_related};
 use crate::profile_editor::{EditorEvent, ProfileEditor};
@@ -14,9 +14,9 @@ use gpui_kit::{
     PromptLevel, Rems, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window,
     div, prelude::*, rems,
 };
-use proscenium_core::api::{self, FollowOutcome};
-use proscenium_core::error::{AppError, CmdResult};
-use proscenium_types::{Post, Profile, Visibility, short_id};
+use node::api::{self, FollowOutcome};
+use node::error::{AppError, CmdResult};
+use protocol::{Post, Profile, Visibility, short_id};
 use std::time::Duration;
 
 const PAGE_SIZE: usize = 30;
@@ -482,7 +482,7 @@ impl ProfileView {
         );
     }
 
-    /// Block or unblock the user. Blocking also unfollows them, as in the core.
+    /// Block or unblock the user. Blocking also unfollows them, as in the node.
     fn toggle_block(&mut self, cx: &mut Context<Self>) {
         let Some(moderation) = self.moderation.filter(|_| !self.moderating) else {
             return;

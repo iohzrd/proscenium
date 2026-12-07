@@ -2,7 +2,7 @@
 
 use iroh::endpoint::presets;
 use iroh::{Endpoint, SecretKey};
-use proscenium_types::{
+use protocol::{
     DeviceEntry, Interaction, InteractionKind, LinkedDevicesAnnouncement, Post, Profile,
     ProfileUpdateRequest, RegistrationPayload, RegistrationRequest, Visibility, sign_interaction,
     sign_linked_devices_announcement, sign_post, sign_profile, sign_profile_update,

@@ -4,7 +4,7 @@
 
 use crate::align::AlignLabel;
 use crate::app::open_profile;
-use crate::node::Node;
+use crate::bridge::Node;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
@@ -13,9 +13,9 @@ use gpui_kit::{
     Render, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*,
 };
 use jiff::tz::TimeZone;
-use proscenium_core::api;
-use proscenium_core::types::ServerEntry;
-use proscenium_types::{Post, ServerInfo, TrendingHashtag, short_id};
+use node::api;
+use node::types::ServerEntry;
+use protocol::{Post, ServerInfo, TrendingHashtag, short_id};
 use std::collections::HashSet;
 
 /// Recent posts and trending tags shown for a server.

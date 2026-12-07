@@ -1,6 +1,6 @@
 //! The client for the Proscenium node, built on GPUI through gpui-kit.
 //!
-//! It runs the node from `proscenium-core` on its own Tokio runtime and shows its pages;
+//! It runs the node of the `node` crate on its own Tokio runtime and shows its pages;
 //! see the README. On the desktop `run` starts it; on Android the vendored gpui-mobile
 //! supplies the platform and `android_main` starts it.
 
@@ -13,6 +13,7 @@ mod app;
 mod assets;
 mod attachments;
 mod audio_route;
+mod bridge;
 mod cache;
 mod call;
 mod clock;
@@ -27,7 +28,6 @@ mod lightbox;
 mod links;
 mod messages;
 mod microphone;
-mod node;
 mod notifications;
 mod pictures;
 #[cfg(not(target_os = "ios"))]
@@ -56,10 +56,10 @@ mod thread;
 mod util;
 mod welcome;
 
+use bridge::{GpuiFrontend, Node, UiMessage};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, AppContext, Application, WindowOptions};
 use links::Incoming;
-use node::{GpuiFrontend, Node, UiMessage};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
@@ -95,10 +95,10 @@ fn start_node(data_dir: PathBuf) -> Result<Started, Error> {
         .enable_all()
         .build()?;
     let (tx, messages) = tokio::sync::mpsc::unbounded_channel();
-    let state = runtime.block_on(proscenium_core::start(data_dir, Arc::new(GpuiFrontend(tx))))?;
-    let pubkey = runtime.block_on(proscenium_core::api::get_pubkey(&state))?;
+    let state = runtime.block_on(node::start(data_dir, Arc::new(GpuiFrontend(tx))))?;
+    let pubkey = runtime.block_on(node::api::get_pubkey(&state))?;
     let scale = runtime
-        .block_on(proscenium_core::api::get_ui_scale(&state))
+        .block_on(node::api::get_ui_scale(&state))
         .unwrap_or_else(|e| {
             log::warn!("loading the interface scale: {e}");
             None

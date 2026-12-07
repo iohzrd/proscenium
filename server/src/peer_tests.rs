@@ -12,7 +12,7 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, SecretKey, TransportAddr};
 use iroh_gossip::Gossip;
 use iroh_gossip::GossipTopic;
-use proscenium_types::{
+use protocol::{
     GossipMessage, Interaction, LinkedDevicesAnnouncement, MediaAttachment, PEER_ALPN, PeerRequest,
     Post, PostTombstone, Profile, SyncFrame, SyncMode, SyncSummary, Visibility, now_millis,
     post_ids_digest, sign_delete_post, sign_post, user_feed_topic,
@@ -51,7 +51,7 @@ impl std::fmt::Debug for FakePeer {
 }
 
 async fn write_frame(send: &mut SendStream, frame: &SyncFrame) -> anyhow::Result<()> {
-    proscenium_types::write_frame(send, &serde_json::to_vec(frame)?).await?;
+    protocol::write_frame(send, &serde_json::to_vec(frame)?).await?;
     Ok(())
 }
 
@@ -153,7 +153,7 @@ impl FakePeer {
                 };
                 write_frame(&mut send, &SyncFrame::Interactions(batch)).await?;
             }
-            proscenium_types::write_frame(&mut send, &[]).await?;
+            protocol::write_frame(&mut send, &[]).await?;
             send.finish()?;
         }
         conn.closed().await;
@@ -221,7 +221,7 @@ impl Harness {
 
         let content = Arc::new(Mutex::new(PeerContent::default()));
         let peer_gossip = Gossip::builder()
-            .max_message_size(proscenium_types::GOSSIP_MAX_MESSAGE_SIZE)
+            .max_message_size(protocol::GOSSIP_MAX_MESSAGE_SIZE)
             .spawn(peer_endpoint.clone());
         let peer_router = Router::builder(peer_endpoint)
             .accept(iroh_gossip::ALPN, peer_gossip.clone())

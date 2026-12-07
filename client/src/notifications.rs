@@ -6,10 +6,10 @@
 //! The tag of a message's notification names its conversation, so a newer message from
 //! the same peer replaces it where the platform supports that (Android).
 
-use crate::node::Node;
+use crate::bridge::Node;
 use gpui_kit::{App, SystemNotification};
-use proscenium_core::api;
-use proscenium_types::{Post, StoredMessage, short_id, truncate_chars};
+use node::api;
+use protocol::{Post, StoredMessage, short_id, truncate_chars};
 
 /// Most characters of a message or post that a notification shows.
 const BODY_CHARS: usize = 100;
@@ -108,7 +108,7 @@ mod tests {
     use crate::app::tests::{click, open, shows};
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::{AnyWindowHandle, AppContext, TestAppContext, VisualTestContext};
-    use proscenium_core::host::AppEvent;
+    use node::host::AppEvent;
 
     /// The notifications shown so far, as (tag, title, body).
     fn shown(cx: &TestAppContext) -> Vec<(String, String, String)> {

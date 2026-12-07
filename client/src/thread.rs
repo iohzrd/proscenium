@@ -1,8 +1,8 @@
 use crate::align::AlignLabel;
 use crate::app::go_back;
+use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::composer::{ComposeTarget, Composer, ComposerEvent};
-use crate::node::Node;
 use crate::post_list::{PostList, PostListOwner, load_related};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Size, h_flex, v_flex};
@@ -10,8 +10,8 @@ use gpui_kit::{
     AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
     Subscription, Window, div,
 };
-use proscenium_core::api;
-use proscenium_types::Post;
+use node::api;
+use protocol::Post;
 
 const PAGE_SIZE: usize = 50;
 /// Most replies one refresh reads again.

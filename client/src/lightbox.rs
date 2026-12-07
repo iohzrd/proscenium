@@ -1,5 +1,5 @@
+use crate::bridge::Node;
 use crate::cache::{Cache, Media};
-use crate::node::Node;
 use crate::pictures::Fit;
 use crate::util::{fit, sanitize_filename};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -8,9 +8,9 @@ use gpui_kit::{
     PromptLevel, Render, SharedString, Styled, TestSupportExt, Window, div, hsla, img, prelude::*,
     size,
 };
-use proscenium_core::api;
-use proscenium_core::error::AppError;
-use proscenium_types::MediaAttachment;
+use node::api;
+use node::error::AppError;
+use protocol::MediaAttachment;
 use std::future::Future;
 #[cfg(not(target_os = "android"))]
 use std::path::PathBuf;
@@ -264,7 +264,7 @@ mod tests {
     use crate::test_node::{TestNode, png_file, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AnyWindowHandle, AppContext, TestAppContext, point, px};
-    use proscenium_core::api;
+    use node::api;
 
     fn press(window: AnyWindowHandle, key: &str, cx: &mut TestAppContext) {
         cx.update_window(window, |_, window, cx| window.press(key, cx))

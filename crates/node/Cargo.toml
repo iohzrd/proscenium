@@ -1,0 +1,48 @@
+[package]
+name = "node"
+version.workspace = true
+description = "Proscenium node: storage, networking and the operations a frontend calls"
+authors = ["iohzrd"]
+edition.workspace = true
+
+[dependencies]
+aec3 = "0.5.0"
+base64 = "0.23"
+bip39 = { version = "3", features = ["zeroize"] }
+bytes = "1"
+cpal = "0.18"
+futures-lite = "2"
+getrandom = "0.4"
+hex = "0.4"
+iroh = { workspace = true }
+# Without the default `rpc` feature, which adds noq's ring provider.
+iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-store"] }
+iroh-gossip = { workspace = true }
+iroh-mainline-address-lookup = "0.6"
+iroh-mdns-address-lookup = "0.6"
+log = "0.4"
+mime_guess = "2"
+opus = "0.4"
+protocol = { path = "../protocol" }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+ringbuf = "0.6"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }
+subtle = "2.6.1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+urlencoding = "2"
+zeroize = "1"
+
+[dev-dependencies]
+# The major version of iroh-blobs' store database, which a test edits.
+redb = "4.6"
+rustls = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
+ndk-context = "0.1"
+webpki-root-certs = "1.0.12"

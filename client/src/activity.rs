@@ -3,9 +3,9 @@
 //! were loaded are marked out.
 
 use crate::app::open_profile;
+use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::clock::{date_time_tooltip, time_ago};
-use crate::node::Node;
 use crate::post::{CardActions, avatar, post_card};
 use crate::post_list::load_related;
 use crate::scale::ScaledAvatar;
@@ -17,10 +17,10 @@ use gpui_kit::{
     ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt, Window, div, list,
     prelude::*, px,
 };
-use proscenium_core::api;
-use proscenium_core::error::CmdResult;
-use proscenium_core::types::Notification;
-use proscenium_types::Post;
+use node::api;
+use node::error::CmdResult;
+use node::types::Notification;
+use protocol::Post;
 use std::collections::{HashMap, HashSet};
 
 const PAGE_SIZE: usize = 30;

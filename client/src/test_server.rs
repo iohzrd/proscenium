@@ -1,5 +1,5 @@
 //! A stand-in discovery server for headless tests: answers each HTTP request on a local
-//! port with what a test's routing function returns, as the core's server client tests
+//! port with what a test's routing function returns, as the node's server client tests
 //! do with canned responses.
 
 use std::sync::{Arc, Mutex};
@@ -122,7 +122,7 @@ pub fn user(pubkey: &str, name: &str, node_id: Option<&str>) -> serde_json::Valu
 pub fn discovery(
     name: &str,
     users: Vec<serde_json::Value>,
-    posts: Vec<proscenium_types::Post>,
+    posts: Vec<protocol::Post>,
 ) -> TestServer {
     use serde_json::json;
     let name = name.to_string();

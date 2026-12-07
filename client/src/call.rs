@@ -2,9 +2,9 @@
 //! Mute, the audio devices and Hang up.
 
 use crate::audio_route::AudioRoute;
+use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::microphone;
-use crate::node::Node;
 use crate::post::avatar;
 use crate::scale::ScaledAvatar;
 use gpui_kit::base::Selectable;
@@ -14,9 +14,9 @@ use gpui_kit::{
     AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString,
     Styled, Task, TestSupportExt, Window, div, hsla, prelude::*, rems,
 };
-use proscenium_core::error::CmdResult;
-use proscenium_core::types::CallState;
-use proscenium_core::{AppState, api};
+use node::error::CmdResult;
+use node::types::CallState;
+use node::{AppState, api};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -423,9 +423,9 @@ mod tests {
     use crate::app::tests::{click, open, shows};
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::TestAppContext;
-    use proscenium_core::host::AppEvent;
-    use proscenium_core::types::CallEvent;
-    use proscenium_types::short_id;
+    use node::host::AppEvent;
+    use node::types::CallEvent;
+    use protocol::short_id;
 
     /// Calls are not placed or answered here: answering opens the microphone. The node's
     /// call events are delivered as it would emit them.

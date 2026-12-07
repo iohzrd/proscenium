@@ -3,14 +3,14 @@
 //! there and restarts the streams of a call in progress. Android lists these devices from
 //! API 31; below that the list is empty.
 
-use crate::node::Node;
+use crate::bridge::Node;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
     AppContext, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
     Window, div, prelude::FluentBuilder,
 };
-use proscenium_core::api;
+use node::api;
 
 /// A device audio can be routed to.
 #[derive(Clone, Debug, PartialEq)]

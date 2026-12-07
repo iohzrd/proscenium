@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["client", "crates/proscenium-core", "crates/proscenium-types", "server"]
+members = ["client", "crates/node", "crates/protocol", "server"]
 default-members = ["client"]
 
 [workspace.package]

@@ -1,12 +1,12 @@
 //! A real node, in a temporary directory, for headless tests of views that call it.
 
-use crate::node::{GpuiFrontend, Node, UiMessage};
+use crate::bridge::{GpuiFrontend, Node, UiMessage};
 use gpui_kit::TestAppContext;
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::{EndpointAddr, TransportAddr};
-use proscenium_core::AppState;
-use proscenium_core::api::{self, FollowOutcome};
-use proscenium_core::error::CmdResult;
+use node::AppState;
+use node::api::{self, FollowOutcome};
+use node::error::CmdResult;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,13 +48,13 @@ impl TestNode {
             .expect("tokio runtime");
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();
         let state = runtime
-            .block_on(proscenium_core::start(
+            .block_on(node::start(
                 dir.path().to_path_buf(),
                 Arc::new(GpuiFrontend(tx.clone())),
             ))
             .expect("start the node");
         let pubkey = runtime
-            .block_on(proscenium_core::api::get_pubkey(&state))
+            .block_on(node::api::get_pubkey(&state))
             .expect("pubkey");
         Self {
             node: Node::new(state, runtime.handle().clone(), pubkey),
@@ -76,7 +76,7 @@ impl TestNode {
 
     /// Deliver `event` to the app as if the node had emitted it, for views of states that
     /// tests do not create, such as calls and stages, which open audio devices.
-    pub fn emit(&self, event: proscenium_core::host::AppEvent) {
+    pub fn emit(&self, event: node::host::AppEvent) {
         self.sender
             .send(UiMessage::Event(event))
             .expect("the app receives events");

@@ -11,7 +11,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use iroh::SecretKey;
-use proscenium_types::{REGISTRATION_ACTION_UNREGISTER, Visibility, now_millis};
+use protocol::{REGISTRATION_ACTION_UNREGISTER, Visibility, now_millis};
 use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;

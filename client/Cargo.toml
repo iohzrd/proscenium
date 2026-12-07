@@ -19,8 +19,8 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 jiff = "1.1"
 log = "0.4"
-proscenium-core = { path = "../crates/proscenium-core" }
-proscenium-types = { path = "../crates/proscenium-types" }
+node = { path = "../crates/node" }
+protocol = { path = "../crates/protocol" }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rand = "0.10"
 rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "qrcode"] }

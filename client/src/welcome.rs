@@ -2,8 +2,8 @@
 //! introduces the identity, shows the recovery phrase and checks that it was written
 //! down, recovers another identity from its phrase, and sets up the profile.
 
+use crate::bridge::Node;
 use crate::cache::Cache;
-use crate::node::Node;
 use crate::profile_editor::{EditorEvent, ProfileEditor};
 use crate::recovery::{Verification, VerificationEvent, word_grid};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -14,7 +14,7 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, TestSupportExt,
     Window, div, prelude::*, rems,
 };
-use proscenium_core::api;
+use node::api;
 use std::time::Duration;
 
 /// The discovery server the profile setup offers by default.
@@ -606,7 +606,7 @@ mod tests {
     use crate::test_server::{TestServer, discovery};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
-    use proscenium_types::Visibility;
+    use protocol::Visibility;
     use std::cell::Cell;
     use std::rc::Rc;
 

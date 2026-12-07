@@ -78,7 +78,7 @@ navigation and direct message tests also start real nodes in temporary directori
 (`test_node.rs`) and wait for their answers, a second or two each. Two nodes reach each
 other over loopback, with each endpoint told the other's address, so no network is needed.
 Discovery servers are stood in for by `test_server.rs`, a local HTTP listener that answers
-each request with what the test routes it to, as the core's server client tests do.
+each request with what the test routes it to, as the node's server client tests do.
 The devices tests link a second node to the window's node, and the window's node to a
 second node's identity, answering the second node's questions from a thread.
 Calls and stages are never placed, answered, created or joined in tests, as that opens
@@ -101,9 +101,9 @@ plays through a fakesink.
   bundle with rust-embed, which reads the files from the cargo registry at runtime in
   debug builds; the Android build turns on rust-embed's `debug-embed` so a debug APK
   carries them.
-- `node.rs`: the node runs on its own Tokio runtime. GPUI has its own executors, so views
+- `bridge.rs`: the node (the `node` crate) runs on its own Tokio runtime. GPUI has its own executors, so views
   start node operations on that runtime and await the `JoinHandle`, which any executor can
-  poll. `GpuiFrontend` implements `proscenium_core::host::Frontend` by sending events,
+  poll. `GpuiFrontend` implements `node::host::Frontend` by sending events,
   confirmations and restart requests over a channel that the window's task drains.
 - `app.rs`: navigation (a sidebar, with `scale::count_at_end` counting unread
   notifications and messages inside the right end of the Activity and Messages buttons; in
@@ -159,7 +159,7 @@ plays through a fakesink.
 - `composer.rs`: posts, replies and quotes: a `Textarea` that submits on Enter
   (Shift+Enter adds a line), with a mention list drawn with `deferred`. Capture-phase
   action handlers give the arrow keys, Enter and Escape to the list while it is open. A
-  byte count warns at 90% of the core's 10,000-byte limit and Post is disabled over it;
+  byte count warns at 90% of the node's 10,000-byte limit and Post is disabled over it;
   the message input shows the count only over its limit.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
   following, prepending older pages) with `Bubble`s; below 900 px at the default size, one
@@ -221,7 +221,7 @@ plays through a fakesink.
   and "Delete all data". The audio devices are listed only once "Choose devices" is
   pressed, since listing them opens each one (cpal's `supported_input_configs` opens the
   PCM). On Android the page also has the output choice (`audio_route.rs`), listed once
-  "Choose output" is pressed. Deleting all data asks through the core's own confirmation
+  "Choose output" is pressed. Deleting all data asks through the node's own confirmation
   (`Frontend::confirm`, a `Window::prompt`). The recovery phrase is shown once the node's
   confirmation is accepted, in a dialog that alone holds the words; while the phrase is
   not backed up the page says so and the dialog offers to verify it.
@@ -300,7 +300,7 @@ plays through a fakesink.
   confirmation). Below 640 px at the default size the chat is under the participants and
   the reactions have a row of their own. Participants, chat senders and announcing hosts
   are named, with their avatars, from their stored profiles in `Cache`, as on other pages
-  (the core's `StageParticipant` carries no name). Other
+  (the node's `StageParticipant` carries no name). Other
   pages show a bar with the stage, Mute and Leave. Stages announced by followed users are
   shown above the feed with Join, which opens the Stage page with the ticket filled in,
   until the stage ends or its announcement is not repeated for two minutes; a window at
@@ -446,7 +446,7 @@ the headless tests.
 
 What works well:
 
-- **Driving the core.** No glue beyond `node.rs`: every operation is an `api::*` call, and
+- **Driving the node.** No glue beyond `bridge.rs`: every operation is an `api::*` call, and
   events, confirmations, restart and shutdown map directly onto GPUI.
 - **Feed and images.** A virtual list with mixed row heights, pagination, scrollbar,
   avatars, PNG/JPEG/GIF images fetched from a peer, the "Load" button for images above the
@@ -615,7 +615,7 @@ Problems and gaps:
     its last frame), and starting a sound pauses the video, through audio focus. The
     emulator has no sound output, so nothing was heard, and a played post (rather than
     the composer's attachments) has not been tried.
-  - The core's own JNI code (`audio/android.rs`) reaches the JVM through `ndk_context`,
+  - The node's own JNI code (`audio/android.rs`) reaches the JVM through `ndk_context`,
     which android-activity 0.6.1, the base of gpui-mobile, initializes (`src/init.rs`).
 - **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
   0.3.9, so it is vendored in `vendor/gpui-video-player`, moved to 0.3.15 (its README
@@ -648,10 +648,10 @@ Problems and gaps:
   stride, without an error, while Android's buffers may end with their last pixel, so the
   planes are padded to whole rows. Playing asks for audio focus (`USAGE_MEDIA`) and
   pauses on losing it, and the activity pauses every player when it is paused.
-- **Stage and calls.** The core captures, encodes and plays their audio itself (cpal and
+- **Stage and calls.** The node captures, encodes and plays their audio itself (cpal and
   Opus, `audio/` and `stage/`), so the client only adds their UI. That UI is tested from
   the node's events alone: creating or joining a stage, or placing or answering a call,
-  opens the system's default microphone and speakers, and the core has no stand-in device
+  opens the system's default microphone and speakers, and the node has no stand-in device
   that would let a headless test do it. Neither has been used with real audio.
 - **Fonts.** The default UI font on Linux had no bold face on the test machine, and text
   in scripts without an installed font (CJK here) renders as boxes. On Android the system
@@ -682,7 +682,7 @@ Problems and gaps:
   exchange, and rustls 0.23.48 deprecates its ring provider. The workspace's `iroh`
   dependency leaves out the default `tls-ring`, because iroh uses ring whenever that
   feature is on. With aws-lc-rs, rustls offers X25519MLKEM768 (X25519 combined with
-  ML-KEM-768) first and X25519 to peers without it. `proscenium-core` installs the same
+  ML-KEM-768) first and X25519 to peers without it. The `node` crate installs the same
   provider (`iroh::tls::default_provider`) for reqwest, so QUIC, relays and HTTPS use one
   provider; `setup::tests::quic_handshakes_negotiate_post_quantum_key_exchange` checks the
   negotiation. iroh-blobs is built without its `rpc` feature, which adds noq's ring

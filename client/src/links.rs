@@ -202,7 +202,7 @@ mod tests {
         use crate::app::tests::{click, open, shows};
         use crate::test_node::{TestNode, wait_until};
         use gpui_kit::{AppContext, TestAppContext};
-        use proscenium_core::api;
+        use node::api;
 
         cx.update(gpui_kit::init);
         let mut node = TestNode::start(cx);

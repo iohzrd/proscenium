@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::Html;
 use axum::routing::get;
 use maud::html;
-use proscenium_types::Post;
+use protocol::Post;
 use serde::Deserialize;
 use std::collections::HashMap;
 

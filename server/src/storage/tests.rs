@@ -2,7 +2,7 @@ use super::*;
 use crate::content::fts_query;
 use crate::test_util::{TestUser, node_id};
 use futures_lite::StreamExt;
-use proscenium_types::REGISTRATION_ACTION_UNREGISTER;
+use protocol::REGISTRATION_ACTION_UNREGISTER;
 
 const URL: &str = "https://server.test";
 const OPEN: RegistrationPolicy = RegistrationPolicy {
@@ -359,7 +359,7 @@ async fn profile_is_replaced_only_by_a_newer_or_greater_signature() {
     .await
     .unwrap();
     assert!(outcome.profile_stored);
-    let name = |info: Option<proscenium_types::ServerUser>| info.and_then(|u| u.display_name);
+    let name = |info: Option<protocol::ServerUser>| info.and_then(|u| u.display_name);
     assert_eq!(
         name(storage.get_user_info(pk).await.unwrap()).as_deref(),
         Some("v10")

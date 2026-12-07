@@ -3,7 +3,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use proscenium_types::TrendingResponse;
+use protocol::TrendingResponse;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

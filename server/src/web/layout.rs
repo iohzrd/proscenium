@@ -1,6 +1,6 @@
 use crate::content::{Token, tokenize};
 use maud::{DOCTYPE, Markup, PreEscaped, html};
-use proscenium_types::truncate_chars;
+use protocol::truncate_chars;
 
 pub fn page(title: &str, server_name: &str, content: Markup) -> Markup {
     html! {
@@ -39,7 +39,7 @@ pub fn page(title: &str, server_name: &str, content: Markup) -> Markup {
 }
 
 pub fn format_time(timestamp_ms: u64) -> String {
-    let diff = proscenium_types::now_millis().saturating_sub(timestamp_ms) / 1000;
+    let diff = protocol::now_millis().saturating_sub(timestamp_ms) / 1000;
 
     if diff < 60 {
         "just now".to_string()

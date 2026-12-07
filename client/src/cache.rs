@@ -1,4 +1,4 @@
-use crate::node::Node;
+use crate::bridge::Node;
 use crate::pictures::{self, Fit, Pictures};
 #[cfg(not(target_os = "ios"))]
 use crate::player::{Player, PlayerEvent};
@@ -7,11 +7,11 @@ use crate::util::{AUTO_FETCH_MAX_BYTES, is_image};
 use gpui_kit::{AppContext, Context, Entity, ImageSource, SharedString, Size, Task};
 #[cfg(not(target_os = "ios"))]
 use gpui_kit::{Subscription, Window};
-use proscenium_core::api;
-use proscenium_core::types::PostCounts;
+use node::api;
+use node::types::PostCounts;
 #[cfg(not(target_os = "ios"))]
-use proscenium_types::MediaAttachment;
-use proscenium_types::{Post, Profile, short_id};
+use protocol::MediaAttachment;
+use protocol::{Post, Profile, short_id};
 use std::collections::{HashMap, HashSet};
 #[cfg(not(target_os = "ios"))]
 use std::path::PathBuf;

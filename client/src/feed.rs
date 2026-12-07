@@ -1,8 +1,8 @@
 use crate::align::AlignLabel;
+use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::composer::{Composer, ComposerEvent};
 use crate::haptics;
-use crate::node::Node;
 use crate::post_list::{PostList, PostListOwner, load_related};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -12,8 +12,8 @@ use gpui_kit::{
     ScrollEvent, ScrollSource, SharedString, Styled, Subscription, Task, TestSupportExt,
     TouchPhase, Window, div, prelude::*, px, radians,
 };
-use proscenium_core::api;
-use proscenium_types::Post;
+use node::api;
+use protocol::Post;
 use std::time::{Duration, Instant};
 
 const PAGE_SIZE: usize = 30;
@@ -374,7 +374,7 @@ mod tests {
         AnyWindowHandle, AppContext, Bounds, Pixels, PlatformInput, Point, ScrollDelta,
         SharedString, TestAppContext, TouchEvent, TouchId, TouchPhase, point, px,
     };
-    use proscenium_core::api;
+    use node::api;
     use std::time::Duration;
 
     #[gpui_kit::test]

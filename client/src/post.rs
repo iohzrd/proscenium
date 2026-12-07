@@ -1,8 +1,8 @@
 use crate::app::{open_lightbox, open_profile, open_thread, post_deleted};
+use crate::bridge::Node;
 use crate::cache::{Cache, Media, PostAction};
 use crate::clock::{date_time_tooltip, time_ago};
 use crate::lightbox::save_attachment;
-use crate::node::Node;
 use crate::pictures::{Fit, preview_box};
 use crate::scale::ScaledAvatar;
 use crate::util::{
@@ -17,8 +17,8 @@ use gpui_kit::{
     IntoElement, ParentElement, PromptLevel, SharedString, StatefulInteractiveElement, Styled,
     TestSupportExt, Window, div, img, prelude::*,
 };
-use proscenium_core::api;
-use proscenium_types::{MediaAttachment, Post, short_id};
+use node::api;
+use protocol::{MediaAttachment, Post, short_id};
 
 /// Characters of a replied-to post shown above the reply.
 const REPLY_PREVIEW_CHARS: usize = 100;
@@ -723,7 +723,7 @@ mod tests {
         AppContext, Bounds, Context, Pixels, Point, Render, Size, TestAppContext, Window,
         WindowBounds, WindowOptions, point, px, size,
     };
-    use proscenium_types::MediaAttachment;
+    use protocol::MediaAttachment;
 
     struct Body {
         cache: Entity<Cache>,
@@ -1039,7 +1039,7 @@ mod tests {
         let (window, view) = cx.update(|cx| {
             let cache = cx.new(|cx| {
                 let mut cache = Cache::new(cx);
-                let profile = proscenium_types::Profile {
+                let profile = protocol::Profile {
                     display_name: "Bea Demo".into(),
                     bio: String::new(),
                     avatar_hash: None,
@@ -1055,7 +1055,7 @@ mod tests {
                 id: "p".into(),
                 author: author.clone(),
                 content: "Post".into(),
-                timestamp: proscenium_types::now_millis() - 13 * 60_000,
+                timestamp: protocol::now_millis() - 13 * 60_000,
                 media: Vec::new(),
                 reply_to: None,
                 reply_to_author: None,

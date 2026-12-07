@@ -4,7 +4,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use proscenium_types::{InteractionsResponse, PostSearchResponse, PostsResponse};
+use protocol::{InteractionsResponse, PostSearchResponse, PostsResponse};
 use serde::Deserialize;
 
 /// Maximum number of interactions returned for one post.

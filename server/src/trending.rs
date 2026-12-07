@@ -1,7 +1,7 @@
 use crate::content::extract_hashtags;
 use crate::storage::Storage;
 use futures_lite::StreamExt;
-use proscenium_types::TrendingHashtag;
+use protocol::TrendingHashtag;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,7 +83,7 @@ impl TrendingStats {
 
 /// Recompute the trending table from the posts of the last `window_hours` hours.
 pub async fn compute_trending(storage: &Storage, window_hours: u64) -> anyhow::Result<()> {
-    let now = i64::try_from(proscenium_types::now_millis()).unwrap_or(i64::MAX);
+    let now = i64::try_from(protocol::now_millis()).unwrap_or(i64::MAX);
     let window_ms = i64::try_from(window_hours.saturating_mul(3_600_000)).unwrap_or(i64::MAX);
     let cutoff = now.saturating_sub(window_ms);
 

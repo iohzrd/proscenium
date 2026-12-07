@@ -8,7 +8,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{AnyView, App, Global, Task, Window};
 use jiff::tz::TimeZone;
-use proscenium_types::now_millis;
+use protocol::now_millis;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 

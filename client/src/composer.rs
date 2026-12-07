@@ -1,7 +1,7 @@
 use crate::align::AlignLabel;
 use crate::attachments::{Attachments, take_paste};
+use crate::bridge::Node;
 use crate::cache::Cache;
-use crate::node::Node;
 use crate::post::avatar;
 use crate::scale::ScaledAvatar;
 use crate::util::mention_query;
@@ -15,9 +15,9 @@ use gpui_kit::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     TestSupportExt, Window, deferred, div, prelude::*, rems,
 };
-use proscenium_core::api;
-use proscenium_types::validation::MAX_POST_CONTENT_LEN;
-use proscenium_types::{Post, short_id};
+use node::api;
+use protocol::validation::MAX_POST_CONTENT_LEN;
+use protocol::{Post, short_id};
 use std::ops::Range;
 
 /// Most users shown in the mention list.
@@ -51,7 +51,7 @@ struct MentionPopup {
 }
 
 /// Writes a post, a reply or a quote. Typing `@` lists followed users and followers by
-/// name; choosing one inserts `@<pubkey>`, the format `proscenium_types::parse_mentions`
+/// name; choosing one inserts `@<pubkey>`, the format `protocol::parse_mentions`
 /// reads.
 pub struct Composer {
     input: Entity<TextareaState>,
@@ -244,7 +244,7 @@ impl Composer {
         cx.notify();
     }
 
-    /// Bytes of the text, which the core limits to `MAX_POST_CONTENT_LEN`.
+    /// Bytes of the text, which the node limits to `MAX_POST_CONTENT_LEN`.
     fn content_bytes(&self, cx: &App) -> usize {
         self.input.read(cx).value().len()
     }
@@ -462,7 +462,7 @@ mod tests {
         AnyWindowHandle, App, Bounds, ElementId, ElementInputHandler, Point, TestAppContext,
         WindowBounds, WindowOptions, px, size,
     };
-    use proscenium_types::Profile;
+    use protocol::Profile;
 
     fn pubkey(digit: char) -> String {
         digit.to_string().repeat(64)

@@ -56,7 +56,7 @@ BINARY="target/release/proscenium-server"
 
 VERSION="$(scripts/server-version.sh)"
 if [[ "$VERSION" == *.modified ]]; then
-    echo "warning: server/, crates/proscenium-types/, Cargo.toml or Cargo.lock differs from HEAD;" \
+    echo "warning: server/, crates/protocol/, Cargo.toml or Cargo.lock differs from HEAD;" \
         "deploying $VERSION" >&2
 fi
 echo "Building server $VERSION..."

@@ -9,7 +9,7 @@ use futures_lite::StreamExt;
 use iroh::{Endpoint, EndpointId};
 use iroh_gossip::Gossip;
 use iroh_gossip::{Event, GossipReceiver, GossipSender};
-use proscenium_types::{
+use protocol::{
     GossipMessage, Interaction, Post, Visibility, is_valid_id, now_millis, short_id,
     truncate_chars, user_feed_topic, validate_interaction, validate_post, validate_profile,
     verify_delete_interaction_signature, verify_delete_post_signature,

@@ -3,7 +3,7 @@
 use crate::ingestion::{IngestionManager, is_public};
 use crate::storage::{ChangeError, RegistrationChange};
 use iroh::endpoint::Connection;
-use proscenium_types::{
+use protocol::{
     Interaction, MAX_FRAME_SIZE, MAX_SYNC_IDS, MAX_SYNC_TOMBSTONES, PEER_ALPN, PeerRequest, Post,
     PostTombstone, SyncFrame, SyncMode, SyncRequest, SyncSummary, is_valid_id, now_millis,
     post_ids_digest, read_frame, sends_only_newer_interactions, short_id, validate_profile,

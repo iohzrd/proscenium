@@ -2,7 +2,7 @@
 //! added, with search.
 
 use crate::app::{open_profile, open_servers, reload_feed};
-use crate::node::Node;
+use crate::bridge::Node;
 use crate::scale::ScaledAvatar;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -15,10 +15,10 @@ use gpui_kit::{
     div, prelude::*,
 };
 use jiff::tz::TimeZone;
-use proscenium_core::api::{self, FollowOutcome};
-use proscenium_core::error::CmdResult;
-use proscenium_core::types::ServerEntry;
-use proscenium_types::{Post, ServerUser, TrendingHashtag, is_valid_pubkey, short_id};
+use node::api::{self, FollowOutcome};
+use node::error::CmdResult;
+use node::types::ServerEntry;
+use protocol::{Post, ServerUser, TrendingHashtag, is_valid_pubkey, short_id};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 

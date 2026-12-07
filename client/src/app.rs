@@ -1,5 +1,6 @@
 use crate::accent;
 use crate::activity::ActivityView;
+use crate::bridge::{Node, UiMessage};
 use crate::cache::Cache;
 use crate::call::{self, CallView};
 use crate::devices::DevicesView;
@@ -9,7 +10,6 @@ use crate::follows::{FollowsTab, FollowsView};
 use crate::legal::{self, Accepted, TermsAcceptance};
 use crate::lightbox::{Lightbox, LightboxEvent};
 use crate::messages::MessagesView;
-use crate::node::{Node, UiMessage};
 use crate::notifications;
 use crate::post::avatar;
 use crate::post_list::PostListOwner;
@@ -31,10 +31,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, WeakEntity, Window,
     div, prelude::FluentBuilder, rems,
 };
-use proscenium_core::api;
-use proscenium_core::host::AppEvent;
-use proscenium_core::types::{CallEvent, CallState, NodeStatus};
-use proscenium_types::{MediaAttachment, Post, short_id};
+use node::api;
+use node::host::AppEvent;
+use node::types::{CallEvent, CallState, NodeStatus};
+use protocol::{MediaAttachment, Post, short_id};
 use std::collections::BTreeSet;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;

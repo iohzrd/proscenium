@@ -4,9 +4,9 @@
 
 use crate::align::AlignLabel;
 use crate::app::open_stage;
+use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::microphone;
-use crate::node::Node;
 use crate::post::avatar;
 use crate::scale::ScaledAvatar;
 use gpui_kit::component::avatar::Avatar;
@@ -19,10 +19,10 @@ use gpui_kit::{
     ParentElement, Rems, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window,
     div, prelude::*, relative, rems,
 };
-use proscenium_core::api;
-use proscenium_core::error::CmdResult;
-use proscenium_core::types::{StageEvent, StageParticipant, StageState};
-use proscenium_types::{StageRole, now_millis, truncate_chars};
+use node::api;
+use node::error::CmdResult;
+use node::types::{StageEvent, StageParticipant, StageState};
+use protocol::{StageRole, now_millis, truncate_chars};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -363,7 +363,7 @@ impl StageModel {
     fn command<T, F, Fut>(&mut self, op: F, cx: &mut Context<Self>) -> Task<CmdResult<T>>
     where
         T: Send + 'static,
-        F: FnOnce(std::sync::Arc<proscenium_core::AppState>) -> Fut + 'static,
+        F: FnOnce(std::sync::Arc<node::AppState>) -> Fut + 'static,
         Fut: Future<Output = CmdResult<T>> + Send + 'static,
     {
         let task = Node::global(cx).call(op);
@@ -1062,7 +1062,7 @@ impl StageView {
         &mut self,
         failure: &'static str,
         command: fn(
-            std::sync::Arc<proscenium_core::AppState>,
+            std::sync::Arc<node::AppState>,
             String,
         ) -> futures_lite::future::Boxed<CmdResult<()>>,
         pubkey: String,
@@ -1741,7 +1741,7 @@ impl StageView {
                       label: &'static str,
                       failure: &'static str,
                       command: fn(
-            std::sync::Arc<proscenium_core::AppState>,
+            std::sync::Arc<node::AppState>,
             String,
         ) -> futures_lite::future::Boxed<CmdResult<()>>,
                       cx: &mut Context<Self>| {
@@ -1904,8 +1904,8 @@ mod tests {
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AnyWindowHandle, Bounds, ElementId, Pixels, TestAppContext, px, size};
-    use proscenium_core::host::AppEvent;
-    use proscenium_types::short_id;
+    use node::host::AppEvent;
+    use protocol::short_id;
 
     fn pubkey() -> String {
         iroh::SecretKey::generate().public().to_string()
@@ -1940,12 +1940,12 @@ mod tests {
     /// names stage participants.
     fn name(app: &Entity<AppView>, pubkey: &str, display_name: &str, cx: &mut TestAppContext) {
         let cache = app.read_with(cx, |app, _| app.cache().clone());
-        let profile = proscenium_types::Profile {
+        let profile = protocol::Profile {
             display_name: display_name.into(),
             bio: String::new(),
             avatar_hash: None,
             avatar_ticket: None,
-            visibility: proscenium_types::Visibility::Public,
+            visibility: protocol::Visibility::Public,
             updated_at: 0,
             signature: String::new(),
         };

@@ -9,9 +9,9 @@
 //! with `PROSCENIUM_DATA_DIR=<client-data-dir>` while the peer runs.
 
 use futures_lite::future::Boxed;
-use proscenium_core::host::{AppEvent, ConfirmRequest, Frontend};
-use proscenium_core::{AppState, api};
-use proscenium_types::MediaAttachment;
+use node::host::{AppEvent, ConfirmRequest, Frontend};
+use node::{AppState, api};
+use protocol::MediaAttachment;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -122,9 +122,9 @@ async fn main() -> Result<()> {
     write_media(&media)?;
 
     let (client_tx, _client_rx) = mpsc::unbounded_channel();
-    let client = proscenium_core::start(client_dir.clone(), Arc::new(Headless(client_tx))).await?;
+    let client = node::start(client_dir.clone(), Arc::new(Headless(client_tx))).await?;
     let (peer_tx, mut peer_events) = mpsc::unbounded_channel();
-    let peer = proscenium_core::start(peer_dir.clone(), Arc::new(Headless(peer_tx))).await?;
+    let peer = node::start(peer_dir.clone(), Arc::new(Headless(peer_tx))).await?;
     let client_pubkey = api::get_pubkey(&client).await?;
     let peer_pubkey = api::get_pubkey(&peer).await?;
 
@@ -205,7 +205,7 @@ async fn main() -> Result<()> {
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    proscenium_core::shutdown(&client).await;
+    node::shutdown(&client).await;
     drop(client);
     log::info!(
         "ready: start the client with PROSCENIUM_DATA_DIR={}",
@@ -226,6 +226,6 @@ async fn main() -> Result<()> {
             _ = tokio::signal::ctrl_c() => break,
         }
     }
-    proscenium_core::shutdown(&peer).await;
+    node::shutdown(&peer).await;
     Ok(())
 }
