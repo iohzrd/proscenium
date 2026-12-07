@@ -1,6 +1,6 @@
 use crate::error::CmdResult;
 use crate::state::{AppState, SyncCommand};
-use proscenium_types::{FrontendSyncResult, SyncStatus, now_millis, short_id};
+use proscenium_types::{SyncPostsResult, SyncStatus, now_millis, short_id};
 use std::sync::Arc;
 
 /// Sync the content of `pubkey` now. Returns the newest newly stored posts (at most
@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// users: the content of the user synced longest ago is deleted. The user is recorded
 /// before the sync and trimmed after it, also after a failed sync, so content of an
 /// interrupted sync is trimmed at the next start.
-pub async fn sync_posts(state: &Arc<AppState>, pubkey: String) -> CmdResult<FrontendSyncResult> {
+pub async fn sync_posts(state: &Arc<AppState>, pubkey: String) -> CmdResult<SyncPostsResult> {
     let me = state.identity.read().await.master_pubkey.clone();
     let viewed = pubkey != me && !state.storage.is_following(&me, &pubkey).await?;
     if viewed {
@@ -56,7 +56,7 @@ pub async fn sync_posts(state: &Arc<AppState>, pubkey: String) -> CmdResult<Fron
     }
     let result = result?;
 
-    Ok(FrontendSyncResult {
+    Ok(SyncPostsResult {
         posts: result.posts,
         remote_total: result.remote_post_count,
     })

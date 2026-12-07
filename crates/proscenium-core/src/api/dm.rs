@@ -103,17 +103,6 @@ pub async fn mark_dm_read(state: &Arc<AppState>, peer_pubkey: String) -> CmdResu
     Ok(())
 }
 
-/// Delete a message and, if it is still queued for delivery, its outbox entry.
-pub async fn delete_dm_message(state: &Arc<AppState>, message_id: String) -> CmdResult<()> {
-    state.storage.delete_dm_message(&message_id).await?;
-    Ok(())
-}
-
-pub async fn get_unread_dm_count(state: &Arc<AppState>) -> CmdResult<u32> {
-    let count = state.storage.get_total_unread_count().await?;
-    Ok(count)
-}
-
 pub async fn send_dm_signal(
     state: &Arc<AppState>,
     to: String,

@@ -5,6 +5,25 @@ async fn test_storage() -> Storage {
     Storage::open_in_memory().await.expect("open in-memory db")
 }
 
+/// Unread messages over all conversations.
+async fn total_unread_count(s: &Storage) -> i64 {
+    sqlx::query_scalar("SELECT COALESCE(SUM(unread_count), 0) FROM dm_conversations")
+        .fetch_one(&s.pool)
+        .await
+        .unwrap()
+}
+
+/// Pending follow requests that have not expired at `now`.
+async fn pending_follow_request_count(s: &Storage, now: u64) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM follow_requests WHERE status='pending' AND expires_at > ?1",
+    )
+    .bind(now as i64)
+    .fetch_one(&s.pool)
+    .await
+    .unwrap()
+}
+
 fn make_post(id: &str, author: &str, ts: u64) -> Post {
     Post {
         id: id.to_string(),
@@ -1595,30 +1614,17 @@ async fn read_receipt_covers_every_earlier_own_message() {
 }
 
 #[tokio::test]
-async fn messaging_delete_message() {
-    let s = test_storage().await;
-    let conv_id = Storage::conversation_id("me", "bob");
-    send_message(&s, "m1", "bob", "oops", 1000, 0).await;
-
-    assert!(s.delete_dm_message("m1").await.unwrap());
-    assert!(!s.delete_dm_message("m1").await.unwrap()); // already deleted
-
-    let messages = s.get_dm_messages(&conv_id, 50, None, None).await.unwrap();
-    assert!(messages.is_empty());
-}
-
-#[tokio::test]
 async fn messaging_unread_count() {
     let s = test_storage().await;
     send_message(&s, "m0", "bob", "msg1", 1000, 0).await;
-    assert_eq!(s.get_total_unread_count().await.unwrap(), 0);
+    assert_eq!(total_unread_count(&s).await, 0);
 
     // Simulate receiving: use receive_dm_message_atomically which increments unread
     assert!(receive_message(&s, "m1", "bob", "hello", 2000).await);
-    assert_eq!(s.get_total_unread_count().await.unwrap(), 1);
+    assert_eq!(total_unread_count(&s).await, 1);
 
     s.mark_conversation_read("bob", "me").await.unwrap();
-    assert_eq!(s.get_total_unread_count().await.unwrap(), 0);
+    assert_eq!(total_unread_count(&s).await, 0);
 
     // The received message is read; the own message keeps its flag until a receipt.
     let conv_id = Storage::conversation_id("me", "bob");
@@ -1890,20 +1896,6 @@ async fn messaging_receipts_are_scoped_to_conversation_and_sender() {
     let to_bob = bob_msgs.iter().find(|m| m.id == "to_bob").unwrap();
     assert!(to_bob.delivered && to_bob.read);
     assert!(s.get_outbox_payload("to_bob").await.unwrap().is_none());
-}
-
-#[tokio::test]
-async fn messaging_delete_removes_outbox_entry() {
-    let s = test_storage().await;
-    send_message(&s, "m1", "bob", "queued", 1000, 0).await;
-    send_message(&s, "m2", "bob", "kept", 2000, 0).await;
-    assert!(s.get_outbox_payload("m1").await.unwrap().is_some());
-
-    assert!(s.delete_dm_message("m1").await.unwrap());
-    assert!(s.get_outbox_payload("m1").await.unwrap().is_none());
-    let due = s.get_due_outbox_entries(u64::MAX, true, 10).await.unwrap();
-    assert_eq!(due.len(), 1);
-    assert_eq!(due[0].0, "m2");
 }
 
 #[tokio::test]
@@ -2233,7 +2225,7 @@ async fn follow_request_insert_and_list() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].pubkey, "requester_a");
     assert_eq!(requests[0].status, "pending");
-    assert_eq!(s.get_pending_follow_request_count(1001).await.unwrap(), 1);
+    assert_eq!(pending_follow_request_count(&s, 1001).await, 1);
 
     // A repeated request leaves the row unchanged.
     let outcome = s
@@ -2260,7 +2252,7 @@ async fn follow_request_approve() {
     assert!(s.is_approved_follower("r1").await.unwrap());
     // The follower row is written in the same transaction.
     assert!(s.is_follower("me", "r1").await.unwrap());
-    assert_eq!(s.get_pending_follow_request_count(1002).await.unwrap(), 0);
+    assert_eq!(pending_follow_request_count(&s, 1002).await, 0);
 
     // Approving again reports that no pending request exists.
     assert!(!s.approve_follow_request("me", "r1", 1003).await.unwrap());
@@ -2275,7 +2267,7 @@ async fn follow_request_deny() {
 
     assert!(s.deny_follow_request("r1", 1002).await.unwrap());
     assert!(!s.is_approved_follower("r1").await.unwrap());
-    assert_eq!(s.get_pending_follow_request_count(1002).await.unwrap(), 0);
+    assert_eq!(pending_follow_request_count(&s, 1002).await, 0);
 }
 
 #[tokio::test]
@@ -2292,7 +2284,7 @@ async fn follow_request_denied_stays_denied_until_expiry() {
         .await
         .unwrap();
     assert_eq!(outcome, FollowRequestOutcome::Denied);
-    assert_eq!(s.get_pending_follow_request_count(2001).await.unwrap(), 0);
+    assert_eq!(pending_follow_request_count(&s, 2001).await, 0);
     assert!(!s.approve_follow_request("me", "r1", 2002).await.unwrap());
     assert_eq!(
         s.approve_follower_directly("me", "r1", 2000, 2003, 19999)
@@ -2341,7 +2333,7 @@ async fn follow_request_expired_pending_is_not_listed_or_approvable() {
         .await
         .unwrap();
 
-    assert_eq!(s.get_pending_follow_request_count(5000).await.unwrap(), 0);
+    assert_eq!(pending_follow_request_count(&s, 5000).await, 0);
     assert!(s.get_follow_requests(5000).await.unwrap().is_empty());
     assert!(!s.approve_follow_request("me", "r1", 5000).await.unwrap());
     assert!(!s.deny_follow_request("r1", 5000).await.unwrap());
@@ -2375,10 +2367,8 @@ async fn follow_request_pending_rows_are_capped_by_removing_the_oldest() {
         .unwrap();
     assert_eq!(outcome, FollowRequestOutcome::NewPending);
     assert_eq!(
-        s.get_pending_follow_request_count(1000 + max)
-            .await
-            .unwrap(),
-        max
+        pending_follow_request_count(&s, 1000 + max).await,
+        max as i64
     );
     // The oldest request was removed; the others are answered from their rows.
     let outcome = s

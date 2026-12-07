@@ -284,30 +284,6 @@ impl Storage {
         Ok(true)
     }
 
-    /// Delete a message and its outbox entry in one transaction.
-    /// Returns true if the message row existed.
-    pub async fn delete_dm_message(&self, message_id: &str) -> Result<bool, AppError> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM dm_outbox WHERE message_id=?1")
-            .bind(message_id)
-            .execute(&mut *tx)
-            .await?;
-        let result = sqlx::query("DELETE FROM dm_messages WHERE id=?1")
-            .bind(message_id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(result.rows_affected() > 0)
-    }
-
-    pub async fn get_total_unread_count(&self) -> Result<u32, AppError> {
-        let count: i64 =
-            sqlx::query_scalar("SELECT COALESCE(SUM(unread_count), 0) FROM dm_conversations")
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(count as u32)
-    }
-
     /// Return `(message_id, peer_pubkey, attempts)` of up to `limit` outbox entries,
     /// oldest first: those with `next_attempt_at <= now`, and if `include_backed_off`
     /// also every entry with at least one failed attempt.

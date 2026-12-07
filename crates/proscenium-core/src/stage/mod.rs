@@ -376,8 +376,6 @@ impl ActiveStage {
                     } else {
                         self.roles.role_of(&p.pubkey)
                     },
-                    display_name: None,
-                    avatar_hash: None,
                     hand_raised: if is_me {
                         self.hand_raised
                     } else {

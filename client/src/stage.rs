@@ -82,19 +82,9 @@ pub struct LiveStage {
     seen_at: Instant,
 }
 
-/// The name of `pubkey` in `stage`: the participant's stage display name, else the name
-/// of the stored profile, else the short id.
-fn name_of(stage: &StageState, pubkey: &str, cache: &Cache) -> String {
-    let stage_name = stage
-        .participants
-        .iter()
-        .find(|p| p.pubkey == pubkey)
-        .and_then(|p| p.display_name.as_deref())
-        .filter(|name| !name.trim().is_empty());
-    let name = match stage_name {
-        Some(name) => name.into(),
-        None => cache.display_name(pubkey),
-    };
+/// The name of `pubkey` from its stored profile, else its short id.
+fn name_of(pubkey: &str, cache: &Cache) -> String {
+    let name = cache.display_name(pubkey);
     truncate_chars(&name, MAX_NAME_CHARS).to_string()
 }
 
@@ -273,8 +263,6 @@ impl StageModel {
                     stage.participants.push(StageParticipant {
                         pubkey: pubkey.clone(),
                         role,
-                        display_name: None,
-                        avatar_hash: None,
                         hand_raised: false,
                         self_muted: false,
                         host_muted: false,
@@ -1329,12 +1317,12 @@ impl StageView {
         let names: HashMap<String, String> = stage
             .participants
             .iter()
-            .map(|p| (p.pubkey.clone(), name_of(stage, &p.pubkey, cache)))
+            .map(|p| (p.pubkey.clone(), name_of(&p.pubkey, cache)))
             .collect();
         let chat: Vec<(u64, String, String)> = model
             .chat
             .iter()
-            .map(|m| (m.id, name_of(stage, &m.pubkey, cache), m.text.clone()))
+            .map(|m| (m.id, name_of(&m.pubkey, cache), m.text.clone()))
             .collect();
         let is_host = stage.my_role == StageRole::Host;
         let is_co_host = matches!(stage.my_role, StageRole::Host | StageRole::CoHost);
@@ -1912,6 +1900,7 @@ impl Render for StageView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::AppView;
     use crate::app::tests::{click, open, open_sized, shows};
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
@@ -1948,12 +1937,28 @@ mod tests {
         .expect("app window")
     }
 
+    /// Give `pubkey` a stored profile named `display_name` in the app's cache, which
+    /// names stage participants.
+    fn name(app: &Entity<AppView>, pubkey: &str, display_name: &str, cx: &mut TestAppContext) {
+        let cache = app.read_with(cx, |app, _| app.cache().clone());
+        let profile = proscenium_types::Profile {
+            display_name: display_name.into(),
+            bio: String::new(),
+            avatar_hash: None,
+            avatar_ticket: None,
+            visibility: proscenium_types::Visibility::Public,
+            updated_at: 0,
+            signature: String::new(),
+        };
+        cache.update(cx, |cache, cx| {
+            cache.insert_profile(pubkey.into(), profile, cx)
+        });
+    }
+
     fn member(pubkey: &str, role: StageRole) -> StageParticipant {
         StageParticipant {
             pubkey: pubkey.into(),
             role,
-            display_name: None,
-            avatar_hash: None,
             hand_raised: false,
             self_muted: false,
             host_muted: false,
@@ -1999,9 +2004,9 @@ mod tests {
         wait_until(cx, |cx| shows(window, "stage-landing", cx));
         assert!(!shows(window, "stage-indicator", cx));
 
+        name(&app, &speaker, "Sam", cx);
         let mut muted_speaker = member(&speaker, StageRole::Speaker);
         muted_speaker.self_muted = true;
-        muted_speaker.display_name = Some("Sam".into());
         let mut hand = member(&raiser, StageRole::Listener);
         hand.hand_raised = true;
         node.emit(snapshot(
@@ -2334,14 +2339,19 @@ mod tests {
         let mut node = TestNode::start(cx);
         node.set_profile("Tess");
         let width = px(400.);
-        let (window, _) = open_sized(cx, node.take_events(), size(width, px(800.)));
+        let (window, app) = open_sized(cx, node.take_events(), size(width, px(800.)));
         wait_until(cx, |cx| shows(window, "nav-stage", cx));
         cx.run_until_parked();
         click(window, "nav-stage", cx);
         let (me, raiser) = (node.pubkey(), pubkey());
         let mut hand = member(&raiser, StageRole::Listener);
         hand.hand_raised = true;
-        hand.display_name = Some("A listener whose name is longer than the column".into());
+        name(
+            &app,
+            &raiser,
+            "A listener whose name is longer than the column",
+            cx,
+        );
         node.emit(snapshot(
             "one",
             &me,

@@ -299,8 +299,8 @@ plays through a fakesink.
   co-host's actions for a participant (promote, demote, mute, remove, ban after a
   confirmation). Below 640 px at the default size the chat is under the participants and
   the reactions have a row of their own. Participants, chat senders and announcing hosts
-  are named, with their avatars, from their stored profiles in `Cache`, as on other pages;
-  the core's `StageParticipant` `display_name` and `avatar_hash` are never filled. Other
+  are named, with their avatars, from their stored profiles in `Cache`, as on other pages
+  (the core's `StageParticipant` carries no name). Other
   pages show a bar with the stage, Mute and Leave. Stages announced by followed users are
   shown above the feed with Join, which opens the Stage page with the ticket filled in,
   until the stage ends or its announcement is not repeated for two minutes; a window at

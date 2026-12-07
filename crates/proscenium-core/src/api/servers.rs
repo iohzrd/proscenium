@@ -316,8 +316,7 @@ pub async fn register_with_server(
     )
     .await?;
     if let Err(e) =
-        sync_profile_to_server_inner(&state.http_client, &state.storage, &state.identity, &url)
-            .await
+        sync_profile_to_server(&state.http_client, &state.storage, &state.identity, &url).await
     {
         // A profile the server refuses ends the registration; any other failure is retried
         // by the server profile task.
@@ -466,15 +465,11 @@ pub async fn server_list_users(
     })
 }
 
-pub async fn sync_profile_to_server(state: &Arc<AppState>, url: String) -> CmdResult<()> {
-    sync_profile_to_server_inner(&state.http_client, &state.storage, &state.identity, &url).await
-}
-
 /// Send the stored own profile to a server the user is listed on, as a signed
 /// `ProfileUpdateRequest`, and record its `updated_at` and the time as accepted by that
-/// server. Called from `save_my_profile`, `register_with_server`,
-/// `sync_profile_to_server` and the task that sends the profile to servers that lack its
-/// current version or did not receive it within `SERVER_PROFILE_REFRESH`.
+/// server. Called from `save_my_profile`, `register_with_server` and the task that sends
+/// the profile to servers that lack its current version or did not receive it within
+/// `SERVER_PROFILE_REFRESH`.
 ///
 /// The server answers 410 if it expired the registration for inactivity; then the
 /// registration is sent again with the stored visibility, and the profile after it. It
@@ -482,7 +477,7 @@ pub async fn sync_profile_to_server(state: &Arc<AppState>, url: String) -> CmdRe
 /// device of the user) and 403 if the profile ended the registration (a Private
 /// profile). Then the server is recorded as not registered, so the profile is not sent to
 /// it again, and an error is returned.
-pub(crate) async fn sync_profile_to_server_inner(
+pub(crate) async fn sync_profile_to_server(
     http_client: &reqwest::Client,
     storage: &Storage,
     identity: &crate::state::SharedIdentity,
@@ -897,7 +892,7 @@ mod tests {
         .await;
         let (storage, identity, updated_at) = registered_storage(&url).await;
 
-        sync_profile_to_server_inner(&test_client(), &storage, &identity, &url)
+        sync_profile_to_server(&test_client(), &storage, &identity, &url)
             .await
             .unwrap();
         assert_eq!(*methods.lock().unwrap(), vec!["PUT", "POST", "PUT"]);
@@ -926,7 +921,7 @@ mod tests {
         let (storage, identity, _) = registered_storage(&url).await;
 
         assert!(
-            sync_profile_to_server_inner(&test_client(), &storage, &identity, &url)
+            sync_profile_to_server(&test_client(), &storage, &identity, &url)
                 .await
                 .is_err()
         );

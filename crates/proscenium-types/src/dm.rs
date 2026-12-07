@@ -77,19 +77,6 @@ pub struct DirectMessage {
     pub reply_to: Option<String>,
 }
 
-// -- Call transport types --
-
-/// Header prepended to each Opus frame on the QUIC audio stream.
-/// Fixed 8-byte binary header: [seq:u32 BE][timestamp:u32 BE]
-/// Followed by the raw Opus-encoded bytes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AudioFrameHeader {
-    /// Monotonic sequence number (wraps at u32::MAX).
-    pub seq: u32,
-    /// RTP-style timestamp in sample units (48kHz clock).
-    pub timestamp: u32,
-}
-
 /// Call state emitted to the frontend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallState {

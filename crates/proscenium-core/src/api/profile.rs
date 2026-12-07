@@ -74,7 +74,7 @@ pub async fn save_my_profile(
     if let Ok(servers) = state.storage.get_servers().await {
         for server in servers {
             if server.registered_at.is_some()
-                && let Err(e) = crate::api::servers::sync_profile_to_server_inner(
+                && let Err(e) = crate::api::servers::sync_profile_to_server(
                     &state.http_client,
                     &state.storage,
                     &state.identity,

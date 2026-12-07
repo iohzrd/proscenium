@@ -244,7 +244,7 @@ pub struct ServerEntry {
 // ── Node status and sync results ──────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
-pub struct FrontendSyncResult {
+pub struct SyncPostsResult {
     pub posts: Vec<Post>,
     /// Post count the author's device reported; `None` if a mirror answered.
     pub remote_total: Option<u64>,

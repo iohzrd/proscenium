@@ -33,7 +33,8 @@ fn check_size_limit(size: u64, max_size: u64) -> Result<(), AppError> {
     Ok(())
 }
 
-pub fn check_blob_size(size: u64) -> Result<(), AppError> {
+/// Return an error if a blob of `size` bytes is larger than `MAX_BLOB_SIZE`.
+fn check_blob_size(size: u64) -> Result<(), AppError> {
     check_size_limit(size, MAX_BLOB_SIZE as u64)
 }
 
@@ -65,7 +66,7 @@ static REQUESTED_TRANSFER_SLOTS: Semaphore = Semaphore::const_new(MAX_CONCURRENT
 /// addresses. Tickets end up in signed posts and avatars that followers and discovery
 /// servers store and serve, and direct addresses would publish the device's LAN and public
 /// IP addresses. A fetcher reaches the device through the relay or iroh address lookup.
-pub fn ticket_addr(endpoint: &Endpoint) -> EndpointAddr {
+fn ticket_addr(endpoint: &Endpoint) -> EndpointAddr {
     let addr = EndpointAddr::new(endpoint.id());
     match endpoint.addr().relay_urls().next() {
         Some(relay_url) => addr.with_relay_url(relay_url.clone()),

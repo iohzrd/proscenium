@@ -286,17 +286,6 @@ impl Storage {
         Ok(entries)
     }
 
-    /// Number of pending requests that have not expired.
-    pub async fn get_pending_follow_request_count(&self, now: u64) -> Result<u64, AppError> {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM follow_requests WHERE status='pending' AND expires_at > ?1",
-        )
-        .bind(now as i64)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(count as u64)
-    }
-
     /// Merge follow requests received from another device of the local user `me`.
     ///
     /// A received decision (approved or denied) replaces the local row only if its

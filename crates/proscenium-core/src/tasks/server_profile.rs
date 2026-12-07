@@ -50,7 +50,7 @@ async fn sync_unsynced_servers(state: &AppState) {
         }
     };
     for url in urls {
-        if let Err(e) = crate::api::servers::sync_profile_to_server_inner(
+        if let Err(e) = crate::api::servers::sync_profile_to_server(
             &state.http_client,
             &state.storage,
             &state.identity,

@@ -342,8 +342,6 @@ pub struct StageParticipant {
     /// Master pubkey.
     pub pubkey: String,
     pub role: StageRole,
-    pub display_name: Option<String>,
-    pub avatar_hash: Option<String>,
     pub hand_raised: bool,
     pub self_muted: bool,
     /// True if the host discards this speaker's audio.
