@@ -5,6 +5,7 @@
 
 use crate::accent::{self, ACCENTS};
 use crate::app::{open_devices, open_servers};
+use crate::audio_route::AudioRoute;
 use crate::legal::{Document, open_document};
 use crate::node::Node;
 use crate::recovery::{Verification, VerificationEvent, word_grid};
@@ -97,6 +98,8 @@ struct Audio {
     devices: Option<(Vec<Device>, Vec<Device>)>,
     listing: bool,
     error: Option<SharedString>,
+    /// On Android, the picker of where audio plays, once asked for.
+    route: Option<Entity<AudioRoute>>,
 }
 
 pub struct PreferencesView {
@@ -145,6 +148,8 @@ impl PreferencesView {
 
     /// Read every setting again, as the Svelte page does each time it opens.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        // Headsets come and go; the outputs are listed again when asked for.
+        self.audio.route = None;
         let fetch = Node::global(cx).call(|state| async move {
             let node_id = api::get_node_id(&state).await?;
             let servers = api::list_servers(&state).await?;
@@ -584,6 +589,30 @@ impl PreferencesView {
 
     fn audio(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        // As the Svelte page: on Android, audio goes to a communication device, such as
+        // the earpiece or a headset, rather than to a chosen microphone and speaker.
+        if cfg!(target_os = "android") {
+            let section = Self::section("Audio", cx).child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("Choose where calls and stages play."),
+            );
+            return match &self.audio.route {
+                Some(route) => section.child(route.clone()),
+                None => section.child(
+                    Button::new("list-outputs")
+                        .label("Choose output")
+                        .small()
+                        .outline()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.audio.route = Some(cx.new(AudioRoute::new));
+                            cx.notify();
+                        })),
+                ),
+            }
+            .into_any_element();
+        }
         let chosen =
             |name: &Option<String>| name.clone().unwrap_or_else(|| "System default".to_string());
         let mut section = Self::section("Audio", cx)

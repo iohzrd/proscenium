@@ -1,12 +1,15 @@
 use crate::cache::Cache;
 use crate::composer::{Composer, ComposerEvent};
+use crate::haptics;
 use crate::node::Node;
 use crate::post_list::{PostList, PostListOwner, load_related};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Task, Window, div, prelude::*,
+    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Pixels, Render,
+    ScrollEvent, ScrollSource, SharedString, Styled, Subscription, Task, TestSupportExt,
+    TouchPhase, Window, div, prelude::*, px, radians,
 };
 use proscenium_core::api;
 use proscenium_types::Post;
@@ -21,6 +24,10 @@ const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(600);
 const ACTIVATION_SYNC_MIN_INTERVAL: Duration = Duration::from_secs(60);
 /// Within this time of the last sync request, Refresh only reads the feed again.
 const SYNC_REQUEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
+/// How far a pull shows past which releasing it refreshes the feed, as in the Svelte
+/// feed. A pull shows half the distance the finger moved, up to `PULL_MAX`.
+const PULL_THRESHOLD: Pixels = px(80.);
+const PULL_MAX: Pixels = px(120.);
 
 /// The home feed: a composer above a virtual list of posts, newest first, that loads older
 /// pages as it scrolls.
@@ -35,6 +42,8 @@ pub struct FeedView {
     syncing: bool,
     last_sync_request: Option<Instant>,
     sync_error: Option<SharedString>,
+    /// How far the finger moved down since a touch pan started at the top of the list.
+    pull: Option<Pixels>,
     _auto_sync: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -68,6 +77,7 @@ impl FeedView {
             syncing: false,
             last_sync_request: None,
             sync_error: None,
+            pull: None,
             _auto_sync: cx.spawn_in(window, async move |this, cx| {
                 loop {
                     cx.background_executor().timer(AUTO_SYNC_INTERVAL).await;
@@ -153,6 +163,40 @@ impl FeedView {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Follow a touch pan over the posts: one that starts at the top of the list and moves
+    /// down shows the pull indicator, and released past `PULL_THRESHOLD` it asks for a
+    /// sync. The momentum that follows a release has no start, so it pulls nothing.
+    fn pan(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if event.source != ScrollSource::Touch {
+            return;
+        }
+        let moved = event.delta.pixel_delta(px(20.)).y;
+        match event.touch_phase {
+            TouchPhase::Started => {
+                self.pull =
+                    (!self.syncing && self.posts.is_at_top() && moved >= px(0.)).then_some(moved);
+            }
+            TouchPhase::Moved => {
+                let Some(pull) = self.pull else {
+                    return;
+                };
+                self.pull = Some(pull + moved).filter(|pull| *pull > px(0.));
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some(pull) = self.pull.take() else {
+                    return;
+                };
+                if event.touch_phase == TouchPhase::Ended
+                    && pull_shown(pull + moved) >= PULL_THRESHOLD
+                {
+                    haptics::impact(cx);
+                    self.request_sync(cx);
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -262,12 +306,61 @@ impl Render for FeedView {
                     .disabled(self.syncing)
                     .on_click(cx.listener(|this, _, _, cx| this.request_sync(cx))),
             );
+        let pull = self.pull.map(pull_shown).filter(|shown| *shown > px(0.));
+        let indicator = pull.map(|shown| {
+            let ready = shown >= PULL_THRESHOLD;
+            let color = if ready {
+                theme.primary
+            } else {
+                theme.muted_foreground
+            };
+            h_flex()
+                .id("pull-indicator")
+                .test_support()
+                .w_full()
+                .h(shown)
+                .flex_none()
+                .gap_2()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .text_sm()
+                .text_color(color)
+                .child(
+                    Icon::new(IconName::RotateCw)
+                        .size_5()
+                        .text_color(color)
+                        .rotate(radians(f32::from(shown) * 3f32.to_radians())),
+                )
+                .child(if ready {
+                    "Release to refresh"
+                } else {
+                    "Pull to refresh"
+                })
+        });
         v_flex()
             .size_full()
             .child(header)
             .child(self.composer.clone())
-            .child(body)
+            .child(
+                // A pan's events are dispatched to where it started, so the indicator
+                // grows inside the body rather than pushing the body from under the finger.
+                v_flex()
+                    .id("feed-body")
+                    .test_support()
+                    .flex_1()
+                    .w_full()
+                    .min_h_0()
+                    .on_scroll(cx.listener(|this, event, _, cx| this.pan(event, cx)))
+                    .children(indicator)
+                    .child(body),
+            )
     }
+}
+
+/// How far a pull of `moved` shows.
+fn pull_shown(moved: Pixels) -> Pixels {
+    (moved * 0.5).min(PULL_MAX)
 }
 
 #[cfg(test)]
@@ -276,7 +369,10 @@ mod tests {
     use crate::post_list::PostListOwner;
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, ScrollDelta, TestAppContext, point, px};
+    use gpui_kit::{
+        AnyWindowHandle, AppContext, Bounds, Pixels, PlatformInput, Point, ScrollDelta,
+        SharedString, TestAppContext, TouchEvent, TouchId, TouchPhase, point, px,
+    };
     use proscenium_core::api;
     use std::time::Duration;
 
@@ -309,6 +405,161 @@ mod tests {
         assert!(!shows(window, "scroll-top", cx));
         let newest = feed.read_with(cx, |feed, _| feed.posts().posts()[0].id.clone());
         assert!(shows(window, &format!("author-{newest}"), cx));
+    }
+
+    /// Put a finger near the top of the element `id`, where a pull starts, move it down by
+    /// each of `moves` in turn (negative moves go up), a frame apart, and lift it.
+    fn pan(window: AnyWindowHandle, id: &str, moves: &[f32], cx: &mut TestAppContext) {
+        let id = SharedString::from(id.to_string());
+        let start = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                near_top(window.find(id).bounds())
+            })
+            .expect("app window");
+        let touch = |phase, down: f32, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(7),
+                        phase,
+                        position: start + point(px(0.), px(down)),
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+            })
+            .expect("app window");
+            cx.run_until_parked();
+            // One frame between samples, as a finger on a 60 Hz screen.
+            cx.executor().advance_clock(Duration::from_millis(16));
+        };
+        // Any fling of an earlier pan has stopped.
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        touch(TouchPhase::Started, 0., cx);
+        let mut down = 0.;
+        for moved in moves {
+            down += moved;
+            touch(TouchPhase::Moved, down, cx);
+        }
+        touch(TouchPhase::Ended, down, cx);
+    }
+
+    /// Ten pixels below the top of `bounds`, in the middle.
+    fn near_top(bounds: Bounds<Pixels>) -> Point<Pixels> {
+        point(bounds.center().x, bounds.top() + px(10.))
+    }
+
+    #[gpui_kit::test]
+    fn pulling_down_the_top_of_the_feed_asks_for_a_sync(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let (window, app) = open(cx, node.take_events());
+        let feed = app.read_with(cx, |app, _| app.feed().clone());
+        cx.run_until_parked();
+        let requested =
+            |cx: &mut TestAppContext| feed.read_with(cx, |f, _| f.last_sync_request.is_some());
+
+        // Half the finger's movement shows; 60 pixels show 30, short of the threshold.
+        pan(window, "feed-body", &[20., 40.], cx);
+        assert!(!requested(cx));
+        assert!(!shows(window, "pull-indicator", cx));
+
+        // A pan up pulls nothing.
+        pan(window, "feed-body", &[-20., -100.], cx);
+        assert!(!requested(cx));
+
+        pan(window, "feed-body", &[20., 60., 60.], cx);
+        assert!(!requested(cx));
+        let shown = feed.read_with(cx, |feed, _| feed.pull);
+        assert_eq!(shown, None, "the release ends the pull");
+
+        pan(window, "feed-body", &[20., 60., 60., 60.], cx);
+        assert!(requested(cx));
+        assert!(!shows(window, "pull-indicator", cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_pull_indicator_follows_the_finger(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let (window, app) = open(cx, node.take_events());
+        let feed = app.read_with(cx, |app, _| app.feed().clone());
+        cx.run_until_parked();
+        let start = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                near_top(window.find("feed-body").bounds())
+            })
+            .expect("app window");
+        let touch = |phase, down: f32, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Touch(TouchEvent {
+                        id: TouchId(3),
+                        phase,
+                        position: start + point(px(0.), px(down)),
+                        predicted_position: None,
+                        force: None,
+                    }),
+                    cx,
+                );
+            })
+            .expect("app window");
+            cx.run_until_parked();
+        };
+        touch(TouchPhase::Started, 0., cx);
+        touch(TouchPhase::Moved, 20., cx);
+        touch(TouchPhase::Moved, 100., cx);
+        assert!(shows(window, "pull-indicator", cx));
+        let height = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("pull-indicator").bounds().size.height
+            })
+            .expect("app window")
+        };
+        assert_eq!(height(cx), px(50.));
+        touch(TouchPhase::Moved, 400., cx);
+        assert_eq!(height(cx), px(120.), "a pull shows at most 120 pixels");
+        // Back above where it started: the pull ends, and the list scrolls instead.
+        touch(TouchPhase::Moved, -20., cx);
+        assert!(!shows(window, "pull-indicator", cx));
+        touch(TouchPhase::Moved, 300., cx);
+        assert!(!shows(window, "pull-indicator", cx));
+        touch(TouchPhase::Ended, 300., cx);
+        assert!(feed.read_with(cx, |feed, _| feed.last_sync_request.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_pull_below_the_top_of_the_list_only_scrolls(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        for n in 0..20 {
+            std::thread::sleep(Duration::from_millis(2));
+            node.run(move |state| async move {
+                api::create_post(&state, format!("Post {n}"), None, None, None, None, None).await
+            });
+        }
+        let (window, app) = open(cx, node.take_events());
+        let feed = app.read_with(cx, |app, _| app.feed().clone());
+        wait_until(cx, |cx| {
+            feed.read_with(cx, |feed, _| feed.posts().len() == 20)
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.scroll("posts", ScrollDelta::Pixels(point(px(0.), px(-1500.))), cx)
+        })
+        .expect("app window");
+        cx.run_until_parked();
+
+        pan(window, "posts", &[20., 100., 100., 100.], cx);
+        assert!(feed.read_with(cx, |feed, _| feed.last_sync_request.is_none()));
+        assert!(feed.read_with(cx, |feed, _| feed.pull.is_none()));
     }
 
     #[gpui_kit::test]

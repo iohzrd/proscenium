@@ -2,11 +2,11 @@
 
 A test client for the Proscenium node, for the desktop and Android, built on [GPUI](https://www.gpui.rs) through
 [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
-to judge whether GPUI can replace the Tauri webview. It is not a product: it covers the
-home feed, the post composer, notifications, direct messages, discovery servers (their
-users, posts and tags, and registering with them), follows, preferences, linked devices,
-profiles (with editing one's own), post threads and video and audio attachments, and
-nothing else.
+to judge whether GPUI can replace the Tauri webview. It is not a product, but it does
+what the Svelte client does: the home feed, the post composer, notifications, direct
+messages, discovery servers (their users, posts and tags, and registering with them),
+follows, preferences, linked devices, profiles (with editing one's own), post threads,
+video and audio attachments, calls and stages.
 
 The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
 GPUI dependency tree does not reach the Tauri app. On Android the platform comes from
@@ -96,7 +96,8 @@ plays through a fakesink.
   platform, keeping the node's data in the app's internal storage.
 - `assets.rs`: the icons, registered with `Application::with_assets`: gpui-kit's
   default bundle, which gpui-component's checkboxes, dialogs, selects and inputs draw,
-  and the five Lucide icons of the bottom bar that it lacks, embedded with
+  and the Lucide icons it lacks (the bottom bar's five and the feed's pull-to-refresh
+  arrow), embedded with
   `icon_assets!`. Without a registered source every icon is blank. gpui-kit embeds its
   bundle with rust-embed, which reads the files from the cargo registry at runtime in
   debug builds; the Android build turns on rust-embed's `debug-embed` so a debug APK
@@ -118,6 +119,10 @@ plays through a fakesink.
   pages; the sidebar buttons start a new history. Updates (own posts written anywhere,
   through `app::posted`; posts from the network; reposts; deletions) go to the feed and
   to every profile and thread in the history, so going back shows them current.
+  The relay connection (`api::get_node_status`, read every 10 seconds as the Svelte
+  layout does) shows as a dot with "Connected" or "Disconnected" in the sidebar and a
+  dot in the narrow header, both with the Svelte tooltips, and while there is no relay a
+  "Relay disconnected" banner tops every page.
   `lib.rs` starts in gpui-component's dark theme and blocks in
   `on_app_quit` until the node has shut down, because GPUI gives quit handlers only 200 ms.
 - `post_list.rs` / `feed.rs` / `post.rs`: a variable-height virtual list (`ListState`),
@@ -133,7 +138,11 @@ plays through a fakesink.
   asks the node to sync every followed user (`api::sync_all_peers`), as do a timer every
   10 minutes while the window is active and activating the window a minute or more
   after the last request; within 10 seconds of a request, Refresh only reads the feed
-  again, as in the Svelte feed. Clicking an author
+  again, as in the Svelte feed. On a touch screen, pulling the top of the feed down
+  does the same, as the Svelte `PullToRefresh`: GPUI delivers a pan as touch
+  `ScrollEvent`s that the list passes up to the feed, which shows an arrow that turns
+  with the pull (half the finger's travel, at most 120 px) and refreshes, with a haptic
+  impact, when released past 80 px. Clicking an author
   opens their profile; clicking a post's age or a quoted post opens its thread. Below
   each post: Like, Reply with the reply count, Repost,
   Quote and Bookmark, and Delete on the user's own posts (confirmed with `Window::prompt`),
@@ -218,6 +227,8 @@ plays through a fakesink.
   audio input and output device, the recovery
   phrase, Quit, the terms of use and privacy policy, and "Delete all data". The audio devices are listed only once "Choose devices" is pressed,
   since listing them opens each one (cpal's `supported_input_configs` opens the PCM).
+  On Android the page also has the Svelte page's output choice (`audio_route.rs`),
+  listed once "Choose output" is pressed.
   Deleting all data asks through the core's own confirmation (`Frontend::confirm`, a
   `Window::prompt`) rather than the Svelte page's extra dialog.
   The recovery phrase is shown once the node's confirmation is accepted, in a dialog
@@ -256,8 +267,8 @@ plays through a fakesink.
   terms when they start.
 - `call.rs`: the Svelte call overlay, over the whole window while the node reports a
   call: the peer, Calling... with Cancel, an incoming call with Answer and Decline, an
-  active call's duration with Mute, Audio (the devices, listed only when opened) and
-  Hang up, and Call ended or Call failed, removed two seconds later. Profiles of other
+  active call's duration with Mute, Audio (the devices, listed only when opened, and on
+  Android the output choice of `audio_route.rs`) and Hang up, and Call ended or Call failed, removed two seconds later. Profiles of other
   users have a Call button (`api::start_call`).
 - `notifications.rs`: the Svelte layout's system notifications, through GPUI's
   `show_system_notification`: a direct message the node allows a notification for
@@ -281,6 +292,16 @@ plays through a fakesink.
   the client for a link, with its `Exec` value quoted and escaped as the Desktop Entry
   Specification 1.5 requires (§7 and §4), made the default for
   `x-scheme-handler/proscenium` with `xdg-mime`.
+- `audio_route.rs`: on Android, where calls and stages play, as the Svelte picker of
+  Android communication devices: the earpiece, the speaker or a headset
+  (`api::list_android_audio_devices`, from API 31), and choosing one
+  (`api::set_android_audio_device`) moves the audio there, restarting a call's streams.
+  Android does not report the device in use, so the choice made here is the one marked.
+- `haptics.rs`: on Android, the vibrations of Tauri's haptics plugin, which the Svelte
+  client uses: a medium impact when a pull refreshes the feed, and two pulses when a
+  scanned link code or profile code is accepted. It calls the fork's
+  `android::jni::vibrate` (`VibrationEffect.createWaveform`), which needs the `VIBRATE`
+  permission; elsewhere it does nothing.
 - `microphone.rs`: the Svelte `ensureMicrophonePermission`. On Android it asks for
   `RECORD_AUDIO` before creating a stage, raising a hand, and placing or answering a
   call, and fails the action if it is denied; elsewhere it does nothing.
@@ -387,7 +408,10 @@ plays through a fakesink.
   redraws it). Tests send sound to a `fakesink`. On iOS the module is compiled out and
   the attachment says video and audio play on desktop and Android only. On Android the
   temporary directory is the app's cache directory; the app is stopped there without
-  quitting, so the first Play of a run removes the directories of earlier runs.
+  quitting, so the first Play of a run removes the directories of earlier runs. As in
+  the Svelte post, a played attachment has a Re-download link, which closes the player
+  and plays the blob fetched again from a peer that has it (`api::refetch_blob_bytes`),
+  past the local store.
 - `pictures.rs`: pictures decoded at the size they are drawn at, not at full size: the
   box of a post or message picture, the largest avatar, or the display for the lightbox,
   in device pixels. `img` loads them through an `ImageSource::Custom`; the first draw
@@ -404,6 +428,10 @@ plays through a fakesink.
   on Android and under 240 MB (and 125 MB of GPU memory) on desktop. On Linux with glibc
   that needs `lib.rs` to set glibc's mmap threshold to 1 MiB: with glibc's default, the
   freed decoding buffers stay in its heaps, about 400 MB after the same scroll.
+  A picture that fails to load, or that loads but cannot be decoded, offers Re-download,
+  as the Svelte post does: the blob is fetched again from a peer
+  (`api::refetch_blob_bytes`) and `Pictures::replace` keeps those bytes for the ticket,
+  so the picture is decoded from them again after being released.
 - `cache.rs`: profiles, the sizes of images whose blobs are stored, quoted posts, post
   counts and bookmark state, the users offered for mentions, and the media players by
   blob ticket, shared by all views; the post actions run here so every card of a post
@@ -563,6 +591,14 @@ Problems and gaps:
     dialog saves nothing and shows no error.
   - Opening URLs (links in posts) starts an `ACTION_VIEW` intent; it has not been
     exercised, as that needs a post with a link.
+  - Pull-to-refresh, haptics and the audio output choice, checked on the API 36 emulator
+    with `adb shell input`: the pull indicator follows the finger and turns to "Release
+    to refresh" past 80 px, and the release refreshes and vibrates with the impact
+    waveform (`dumpsys vibrator_manager` lists 43 ms at amplitude 50 for the app); the
+    emulator lists one communication device, Speaker, and choosing it sets Android's
+    communication device for the app (`AudioDeviceBroker`). The success pulses of a
+    scanned code, the picker in a call and Re-download were not tried there: the
+    emulator has no camera picture of a code, no call and no broken blob.
   - The API 36.1 and 37 images abort surfaceflinger every few seconds in the guest gralloc
     mapper (`Assertion failed: !rcEnc->featureInfo()->hasReadColorBufferDma`), with every
     GPU mode and on emulator 37.2.13 and 37.3.10 alike. The API 36 image does not.
@@ -590,7 +626,6 @@ Problems and gaps:
     upstream when needed. Read from its source, not yet run:
     - The core's own JNI code (`audio/android.rs`, through `ndk_context`): android-activity
       0.6.1, which gpui-mobile runs on, initializes `ndk-context` (`src/init.rs`).
-    - Haptics (`tauri-plugin-haptics`): `vibration`, with `haptic_feedback`.
 - **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
   0.3.9, so it is vendored in `vendor/gpui-video-player`, moved to 0.3.15 (its README
   lists the changes). GStreamer decodes into NV12 in an appsink on a worker thread; on

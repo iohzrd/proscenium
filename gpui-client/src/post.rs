@@ -482,6 +482,11 @@ pub fn attachment_view(
             Some(Media::Ready(natural)) => {
                 let size = preview_box(*natural, cx);
                 let muted = theme.muted;
+                let (fallback_cache, hash, ticket) = (
+                    cache.clone(),
+                    attachment.hash.clone(),
+                    attachment.ticket.clone(),
+                );
                 let picture = cache
                     .read(cx)
                     .picture(&attachment.ticket, Fit::Preview)
@@ -492,10 +497,19 @@ pub fn attachment_view(
                             .with_loading(move || {
                                 div().size_full().rounded_md().bg(muted).into_any_element()
                             })
-                            .with_fallback(|| {
-                                div()
+                            .with_fallback(move || {
+                                v_flex()
+                                    .size_full()
+                                    .gap_2()
+                                    .items_center()
+                                    .justify_center()
                                     .text_sm()
                                     .child("Could not show the image")
+                                    .child(redownload_button(
+                                        &hash,
+                                        &ticket,
+                                        fallback_cache.clone(),
+                                    ))
                                     .into_any_element()
                             })
                     });
@@ -531,22 +545,29 @@ pub fn attachment_view(
         media_status
     };
 
-    let loadable = image
-        && !matches!(
-            cache.read(cx).media(&attachment.ticket),
-            Some(Media::Loading | Media::Ready(..))
-        );
-    let load_button = loadable.then(|| {
-        let cache = cache.clone();
-        let ticket = attachment.ticket.clone();
-        Button::new(SharedString::from(format!("load-{}", attachment.hash)))
-            .label("Load")
-            .small()
-            .outline()
-            .on_click(move |_, _, cx| {
-                cache.update(cx, |cache, cx| cache.load_image(ticket.clone(), None, cx));
-            })
-    });
+    // A picture that failed to load is downloaded again from its provider; one not
+    // loaded yet, above the automatic limit, is loaded when asked.
+    let load_button = match (image, cache.read(cx).media(&attachment.ticket)) {
+        (false, _) | (true, Some(Media::Loading | Media::Ready(..))) => None,
+        (true, Some(Media::Failed(_))) => Some(
+            redownload_button(&attachment.hash, &attachment.ticket, cache.clone())
+                .into_any_element(),
+        ),
+        (true, None) => {
+            let cache = cache.clone();
+            let ticket = attachment.ticket.clone();
+            Some(
+                Button::new(SharedString::from(format!("load-{}", attachment.hash)))
+                    .label("Load")
+                    .small()
+                    .outline()
+                    .on_click(move |_, _, cx| {
+                        cache.update(cx, |cache, cx| cache.load_image(ticket.clone(), None, cx));
+                    })
+                    .into_any_element(),
+            )
+        }
+    };
 
     v_flex()
         .id(SharedString::from(format!(
@@ -605,8 +626,20 @@ pub fn attachment_view(
         .into_any_element()
 }
 
-/// The player of a video or audio attachment once started, the Play link before that, and
-/// a status line.
+/// Downloads the picture `ticket` again from its provider, without the local copy.
+fn redownload_button(hash: &str, ticket: &str, cache: Entity<Cache>) -> Button {
+    let ticket = ticket.to_string();
+    Button::new(SharedString::from(format!("redownload-{hash}")))
+        .label("Re-download")
+        .small()
+        .outline()
+        .on_click(move |_, _, cx| {
+            cache.update(cx, |cache, cx| cache.redownload_image(ticket.clone(), cx));
+        })
+}
+
+/// The player of a video or audio attachment and its Re-download link once started, the
+/// Play link before that, and a status line.
 #[cfg(not(target_os = "ios"))]
 fn media_parts(
     attachment: &MediaAttachment,
@@ -614,7 +647,29 @@ fn media_parts(
     cx: &App,
 ) -> (Option<AnyElement>, Option<AnyElement>, Option<SharedString>) {
     if let Some(player) = cache.read(cx).player(&attachment.ticket) {
-        return (Some(player.clone().into_any_element()), None, None);
+        let (attachment, cache) = (attachment.clone(), cache.clone());
+        let redownload = div()
+            .id(SharedString::from(format!(
+                "redownload-{}",
+                attachment.hash
+            )))
+            .test_support()
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(cx.theme().link)
+            .cursor_pointer()
+            .child("Re-download")
+            .on_click(move |_, window, cx| {
+                let attachment = attachment.clone();
+                cache.update(cx, |cache, cx| {
+                    cache.redownload_media(attachment, window, cx)
+                });
+            });
+        return (
+            Some(player.clone().into_any_element()),
+            Some(redownload.into_any_element()),
+            None,
+        );
     }
     let (attachment, cache) = (attachment.clone(), cache.clone());
     let link = div()
@@ -792,6 +847,70 @@ mod tests {
             filename: filename.into(),
             size: 1,
         }
+    }
+
+    /// A picture that failed to load offers Re-download, which fetches it from the node in
+    /// its ticket and shows it.
+    #[gpui_kit::test]
+    fn a_failed_picture_is_downloaded_again_from_its_provider(cx: &mut TestAppContext) {
+        use crate::test_node::{TestNode, wait_until};
+        cx.update(gpui_kit::init);
+        let node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.introduce(&peer);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("green.png");
+        image::RgbImage::from_pixel(300, 200, image::Rgb([0, 200, 0]))
+            .save(&path)
+            .unwrap();
+        let attachment =
+            peer.run(move |state| async move { api::add_blob_from_file(&state, &path).await });
+        let (hash, ticket) = (attachment.hash.clone(), attachment.ticket.clone());
+        let cache = cx.new(|cx| {
+            let mut cache = Cache::new(cx);
+            cache.insert_media(ticket.clone(), Media::Failed("timed out".into()));
+            cache
+        });
+        let window = cx.update(|cx| {
+            let cache = cache.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Attachment {
+                    cache,
+                    attachment,
+                    width: px(600.),
+                })
+            })
+            .expect("open test window")
+            .0
+        });
+        cx.run_until_parked();
+        // The view draws the attachment in a row and in a bubble; this looks in the row.
+        let shows = |id: &str, cx: &mut TestAppContext| {
+            let id = SharedString::from(id.to_string());
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.within("row").try_find(id).is_some()
+            })
+            .expect("test window")
+        };
+        let redownload = format!("redownload-{hash}");
+        assert!(shows(&redownload, cx));
+        assert!(!shows(&format!("load-{hash}"), cx));
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .within("row")
+                .click(SharedString::from(redownload.clone()), cx)
+        })
+        .expect("test window");
+        wait_until(cx, |cx| {
+            cache.read_with(cx, |cache, _| {
+                matches!(cache.media(&ticket), Some(Media::Ready(natural)) if *natural == size(300, 200))
+            })
+        });
+        assert!(shows(&format!("image-{hash}"), cx));
+        assert!(!shows(&redownload, cx));
     }
 
     #[gpui_kit::test]

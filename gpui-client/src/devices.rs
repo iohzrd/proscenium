@@ -3,6 +3,7 @@
 //! with a link code scanned, where there is a camera, or pasted.
 
 use crate::app::{close_scanner, go_back, show_scanner};
+use crate::haptics;
 use crate::node::Node;
 use crate::qr::{QrMatrix, code_element};
 use crate::scanner::{self, ScanEvent, Scanner};
@@ -304,6 +305,9 @@ impl DevicesView {
                 close_scanner(cx);
                 match event {
                     ScanEvent::Scanned(text) => {
+                        if parse_link_code(text, now_millis()).is_ok() {
+                            haptics::success(cx);
+                        }
                         if let Some(join) = this.open_join(window, cx) {
                             let text = text.clone();
                             join.update(cx, |join, cx| join.read(text, cx));

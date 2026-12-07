@@ -156,9 +156,38 @@ impl Cache {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_player(attachment, false, window, cx);
+    }
+
+    /// Download the video or audio `attachment` again from its provider, without the local
+    /// copy, and play it in place of its player.
+    #[cfg(not(target_os = "ios"))]
+    pub fn redownload_media(
+        &mut self,
+        attachment: MediaAttachment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((player, _)) = self.players.remove(&attachment.ticket)
+            && let Some(path) = player.read(cx).path()
+            && let Err(e) = std::fs::remove_file(path)
+        {
+            log::debug!("removing {}: {e}", path.display());
+        }
+        self.start_player(attachment, true, window, cx);
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn start_player(
+        &mut self,
+        attachment: MediaAttachment,
+        redownload: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let path = self.media_path(cx);
         let ticket = attachment.ticket.clone();
-        let player = cx.new(|cx| Player::new(attachment, path, window, cx));
+        let player = cx.new(|cx| Player::new(attachment, path, redownload, window, cx));
         let events = cx.subscribe(&player, |cache, player, event, cx| match event {
             PlayerEvent::Playing => {
                 for (other, _) in cache.players.values() {
@@ -520,6 +549,38 @@ impl Cache {
                 Err(e) => Media::Failed(e.to_string().into()),
             };
             let _ = this.update(cx, |this, cx| {
+                this.media.insert(ticket, media);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Download the image blob named by `ticket` again from the node in the ticket,
+    /// without the local copy, and show the downloaded picture from now on.
+    pub fn redownload_image(&mut self, ticket: String, cx: &mut Context<Self>) {
+        if matches!(self.media.get(&ticket), Some(Media::Loading)) {
+            return;
+        }
+        self.media.insert(ticket.clone(), Media::Loading);
+        cx.notify();
+        let fetch_ticket = ticket.clone();
+        let fetch = Node::global(cx)
+            .call(move |state| async move { api::refetch_blob_bytes(&state, fetch_ticket).await });
+        cx.spawn(async move |this, cx| {
+            let fetched = fetch.await;
+            let _ = this.update(cx, |this, cx| {
+                let media = match fetched {
+                    Ok(bytes) => match probe_image(&bytes) {
+                        Some((_, size)) => {
+                            this.pictures
+                                .update(cx, |pictures, cx| pictures.replace(&ticket, bytes, cx));
+                            Media::Ready(size)
+                        }
+                        None => Media::Failed("unsupported image format".into()),
+                    },
+                    Err(e) => Media::Failed(e.to_string().into()),
+                };
                 this.media.insert(ticket, media);
                 cx.notify();
             });

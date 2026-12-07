@@ -1,7 +1,8 @@
 //! Pictures decoded at the size they are drawn at. A view draws a picture with `source`;
 //! the first draw decodes it from its blob in the background, at most `DECODING` at a
 //! time. Once the decoded pixels pass the budget, the pictures not on screen that were
-//! drawn longest ago are released; one drawn again is decoded again.
+//! drawn longest ago are released; one drawn again is decoded again. A picture downloaded
+//! again (`replace`) is decoded from the downloaded bytes, which are kept.
 
 use crate::node::Node;
 use crate::scale;
@@ -121,6 +122,8 @@ struct Entry {
 /// The decoded pictures, for every window.
 pub struct Pictures {
     entries: HashMap<Key, Entry>,
+    /// The encoded pictures downloaded again, by ticket, decoded instead of the blobs.
+    replaced: HashMap<SharedString, Arc<Vec<u8>>>,
     /// Bytes of the pixels of the decoded pictures.
     bytes: usize,
     budget: usize,
@@ -147,6 +150,7 @@ impl Pictures {
         .detach();
         Self {
             entries: HashMap::new(),
+            replaced: HashMap::new(),
             bytes: 0,
             budget,
             draw: 0,
@@ -208,7 +212,8 @@ impl Pictures {
             .take(DECODING.saturating_sub(decoding))
             .collect();
         for key in queued {
-            let task = decode(key.clone(), cx);
+            let replaced = self.replaced.get(&key.ticket).cloned();
+            let task = decode(key.clone(), replaced, cx);
             if let Some(entry) = self.entries.get_mut(&key) {
                 entry.state = State::Decoding { _task: task };
             }
@@ -270,6 +275,29 @@ impl Pictures {
         }
     }
 
+    /// Decode the picture in `ticket` from `encoded` from now on, as after it was downloaded
+    /// again, and forget its decoded sizes, so that each is decoded again when drawn.
+    pub fn replace(&mut self, ticket: &str, encoded: Vec<u8>, cx: &mut Context<Self>) {
+        let ticket = SharedString::from(ticket.to_string());
+        let stale: Vec<Key> = self
+            .entries
+            .keys()
+            .filter(|key| key.ticket == ticket)
+            .cloned()
+            .collect();
+        for key in stale {
+            if let Some(Entry {
+                state: State::Ready(image),
+                ..
+            }) = self.entries.remove(&key)
+            {
+                self.bytes -= pixel_bytes(&image);
+                cx.drop_image(image, None);
+            }
+        }
+        self.replaced.insert(ticket, Arc::new(encoded));
+    }
+
     /// Bytes of the pixels of the decoded pictures.
     #[cfg(test)]
     pub fn bytes(&self) -> usize {
@@ -287,12 +315,21 @@ impl Pictures {
     }
 }
 
-/// Read the blob of `key` and decode it in the background.
-fn decode(key: Key, cx: &mut Context<Pictures>) -> Task<()> {
+/// Decode the picture of `key` in the background, from `replaced` if given, otherwise from
+/// its blob.
+fn decode(key: Key, replaced: Option<Arc<Vec<u8>>>, cx: &mut Context<Pictures>) -> Task<()> {
     let node = cx.try_global::<Node>().cloned();
     cx.spawn(async move |this, cx| {
-        let result = match node {
-            Some(node) => {
+        let result = match (replaced, node) {
+            (Some(bytes), _) => {
+                let size = key.size;
+                cx.background_executor()
+                    .spawn(async move { decode_bytes(&bytes, size) })
+                    .await
+                    .map(Arc::new)
+                    .map_err(|e| SharedString::from(e.to_string()))
+            }
+            (None, Some(node)) => {
                 let ticket = key.ticket.to_string();
                 let fetch = node.call(move |state| async move {
                     api::fetch_blob_bytes(&state, ticket, None).await
@@ -309,7 +346,7 @@ fn decode(key: Key, cx: &mut Context<Pictures>) -> Task<()> {
                     Err(e) => Err(e.to_string().into()),
                 }
             }
-            None => Err("no node".into()),
+            (None, None) => Err("no node".into()),
         };
         let _ = this.update(cx, |this, cx| this.decoded(key, result, cx));
     })
@@ -490,6 +527,42 @@ mod tests {
         wait_until(cx, |cx| {
             draw(window, cx);
             pictures.read_with(cx, |p, _| p.decoded_sizes(&tickets[0]) == [decoded])
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_replaced_picture_is_decoded_from_its_new_bytes(cx: &mut TestAppContext) {
+        let _node = TestNode::start(cx);
+        let ticket = SharedString::from("no blob");
+        let window = cx.add_window(|_, cx| Shown {
+            pictures: cx.new(Pictures::new),
+            tickets: vec![ticket.clone()],
+            shown: 0,
+        });
+        let pictures = window
+            .update(cx, |view, _, _| view.pictures.clone())
+            .unwrap();
+        let failed = |cx: &mut TestAppContext| {
+            pictures.read_with(cx, |p, _| {
+                p.entries
+                    .values()
+                    .any(|entry| matches!(entry.state, State::Failed(_)))
+            })
+        };
+        wait_until(cx, |cx| {
+            draw(window, cx);
+            failed(cx)
+        });
+
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(NATURAL.width, NATURAL.height, image::Rgb([0, 200, 0]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        pictures.update(cx, |pictures, cx| pictures.replace(&ticket, png, cx));
+        assert!(!failed(cx));
+        wait_until(cx, |cx| {
+            draw(window, cx);
+            pictures.read_with(cx, |p, _| p.decoded_sizes(&ticket).len() == 1)
         });
     }
 

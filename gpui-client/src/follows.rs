@@ -4,6 +4,7 @@
 
 use crate::app::{close_scanner, open_profile, reload_feed, show_scanner};
 use crate::cache::Cache;
+use crate::haptics;
 use crate::links::{ProfileLink, parse_scanned};
 use crate::node::Node;
 use crate::post::avatar;
@@ -369,6 +370,7 @@ impl FollowsView {
             scan_error("The scanned code is not an invite link.", window, cx);
             return;
         };
+        haptics::success(cx);
         let user = pubkey.clone();
         let device = Node::global(cx).call(move |state| async move {
             Ok(match transport {

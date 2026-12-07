@@ -172,6 +172,11 @@ impl PostList {
         self.composing.as_ref().map(|inline| &inline.composer)
     }
 
+    /// Whether the list shows its very top.
+    pub fn is_at_top(&self) -> bool {
+        self.list.logical_scroll_top() == ListOffset::default()
+    }
+
     pub fn scroll_to_top(&mut self) {
         self.list.scroll_to(ListOffset::default());
         self.scrolled_away = false;

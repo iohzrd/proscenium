@@ -90,9 +90,12 @@ impl EventEmitter<PlayerEvent> for Player {}
 
 impl Player {
     /// Write the attachment's blob to `path` and play it, or show why that cannot be done.
+    /// With `redownload`, the blob is downloaded again from its provider, without the local
+    /// copy.
     pub fn new(
         attachment: MediaAttachment,
         path: Result<PathBuf, String>,
+        redownload: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -116,7 +119,11 @@ impl Player {
         let target = path.clone();
         let fetch = Node::global(cx).call(move |state| async move {
             let path = target;
-            let bytes = api::fetch_blob_bytes(&state, ticket, None).await?;
+            let bytes = if redownload {
+                api::refetch_blob_bytes(&state, ticket).await?
+            } else {
+                api::fetch_blob_bytes(&state, ticket, None).await?
+            };
             tokio::fs::write(&path, bytes)
                 .await
                 .map_err(|e| AppError::Other(format!("writing {}: {e}", path.display())))?;
@@ -637,6 +644,68 @@ mod tests {
         })
         .expect("app window");
         cx.run_until_parked();
+    }
+
+    /// One attachment, as a post shows it.
+    struct Attached {
+        attachment: MediaAttachment,
+        cache: Entity<crate::cache::Cache>,
+    }
+
+    impl gpui_kit::Render for Attached {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            crate::post::attachment_view(&self.attachment, &self.cache, cx)
+        }
+    }
+
+    /// Re-download fetches a played clip again from the node in its ticket and plays it in
+    /// a new player, removing the old player's file.
+    #[gpui_kit::test]
+    fn a_played_clip_is_downloaded_again_from_its_provider(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.introduce(&peer);
+        let dir = tempfile::tempdir().unwrap();
+        let path = webm_file(dir.path(), "clip.webm", 30);
+        let attachment =
+            peer.run(move |state| async move { api::add_blob_from_file(&state, &path).await });
+        let (hash, ticket) = (attachment.hash.clone(), attachment.ticket.clone());
+        let cache = cx.new(crate::cache::Cache::new);
+        let window: AnyWindowHandle = cx.update(|cx| {
+            let cache = cache.clone();
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Attached { attachment, cache })
+            })
+            .expect("open test window")
+            .0
+        });
+        cx.run_until_parked();
+        let open_player = |cx: &mut TestAppContext| {
+            cache.read_with(cx, |cache, _| cache.player(&ticket).cloned())
+        };
+        let playing = |player: &Entity<super::Player>, cx: &mut TestAppContext| {
+            player.read_with(cx, |player, _| player.is_playing() == Some(true))
+        };
+
+        assert!(!shows(window, &format!("redownload-{hash}"), cx));
+        click(window, &format!("play-{hash}"), cx);
+        wait_until(cx, |cx| open_player(cx).is_some_and(|p| playing(&p, cx)));
+        let first = open_player(cx).expect("a player");
+        let first_file = first
+            .read_with(cx, |player, _| player.path().map(Path::to_path_buf))
+            .expect("a file");
+        assert!(first_file.exists());
+
+        click(window, &format!("redownload-{hash}"), cx);
+        wait_until(cx, |cx| {
+            open_player(cx).is_some_and(|p| p != first && playing(&p, cx))
+        });
+        assert!(!first_file.exists());
     }
 
     #[test]

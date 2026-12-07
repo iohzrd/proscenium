@@ -24,16 +24,18 @@ use crate::welcome::{Finished, WelcomeView};
 use gpui_kit::assets;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Size, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement,
-    ParentElement, PromptLevel, Rems, Render, StatefulInteractiveElement, Styled, Subscription,
-    Task, TestSupportExt, WeakEntity, Window, div, prelude::FluentBuilder, rems,
+    App, AppContext, Context, Div, Entity, FontWeight, Global, InteractiveElement, IntoElement,
+    ParentElement, PromptLevel, Rems, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, TestSupportExt, WeakEntity, Window, div, prelude::FluentBuilder, rems,
 };
 use proscenium_core::api;
 use proscenium_core::host::AppEvent;
-use proscenium_types::{CallEvent, CallState, MediaAttachment, Post, short_id};
+use proscenium_types::{CallEvent, CallState, MediaAttachment, NodeStatus, Post, short_id};
 use std::collections::BTreeSet;
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// Below this window width the navigation is a bar below the page instead of a sidebar.
@@ -47,6 +49,9 @@ const TAB_BAR_HEIGHT: Rems = rems(3.5);
 
 /// Most pages kept for going back.
 const MAX_HISTORY: usize = 20;
+
+/// How often the node's status is read again, as in the Svelte client.
+const STATUS_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 enum Page {
@@ -301,6 +306,9 @@ pub struct AppView {
     focus_scanner: bool,
     /// The More menu of the bottom navigation bar is open.
     more_open: bool,
+    /// The node's relay connection and counts, once read.
+    status: Option<NodeStatus>,
+    _status_poll: Task<()>,
     _events: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -338,6 +346,24 @@ impl AppView {
         });
         let navigator = Navigator(cx.weak_entity());
         cx.set_global(navigator);
+        let node = Node::global(cx).clone();
+        let status_poll = cx.spawn(async move |this, cx| {
+            loop {
+                let status = node.call(|state| async move { api::get_node_status(&state).await });
+                // A failed read keeps the status shown.
+                let read = status.await;
+                let updated = this.update(cx, |this, cx| {
+                    if let Ok(status) = read {
+                        this.status = Some(status);
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(STATUS_INTERVAL).await;
+            }
+        });
         let this = Self {
             page: Page::Feed,
             history: Vec::new(),
@@ -346,6 +372,8 @@ impl AppView {
             scanner: None,
             focus_scanner: false,
             more_open: false,
+            status: None,
+            _status_poll: status_poll,
             _subscriptions: vec![
                 cx.observe(&cache, |_, _, cx| cx.notify()),
                 // For the unread counts on the Activity and Messages buttons.
@@ -892,8 +920,33 @@ impl Render for AppView {
             Page::Profile(profile) => profile.clone().into_any_element(),
             Page::Thread(thread) => thread.clone().into_any_element(),
         };
+        let danger = theme.danger;
+        let banner = self
+            .status
+            .as_ref()
+            .filter(|status| !status.has_relay)
+            .map(|_| {
+                h_flex()
+                    .id("relay-banner")
+                    .test_support()
+                    .w_full()
+                    .flex_none()
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .items_center()
+                    .bg(danger.opacity(0.12))
+                    .border_b_1()
+                    .border_color(danger.opacity(0.4))
+                    .text_color(danger)
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(status_dot(false, cx))
+                    .child("Relay disconnected \u{2014} messages and sync may not work")
+            });
         let page = v_flex()
             .size_full()
+            .children(banner)
             .children(indicator)
             .child(div().flex_1().w_full().min_h_0().child(page));
         let own_profile = {
@@ -929,7 +982,21 @@ impl Render for AppView {
                 .py_2()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(title.flex_1().min_w_0().truncate());
+                .items_center()
+                .child(title.flex_1().min_w_0().truncate())
+                .children(self.status.as_ref().map(|status| {
+                    let label = if status.has_relay {
+                        "Relay connected"
+                    } else {
+                        "No relay connection"
+                    };
+                    div()
+                        .id("relay-dot")
+                        .test_support()
+                        .p_1()
+                        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                        .child(status_dot(status.has_relay, cx))
+                }));
             let own_page = matches!(&self.page, Page::Profile(p) if p.read(cx).pubkey() == own);
             let more_active = own_page || matches!(self.page, Page::Follows | Page::Preferences);
             let (active, muted) = (theme.primary, theme.muted_foreground);
@@ -1147,7 +1214,33 @@ impl Render for AppView {
                                     .child(short_id(&own).to_string()),
                             ),
                     ),
-            );
+            )
+            .children(self.status.as_ref().map(|status| {
+                let tooltip: SharedString = if status.has_relay {
+                    format!(
+                        "Relay connected | {} following | {} follower(s)",
+                        status.follow_count, status.follower_count
+                    )
+                    .into()
+                } else {
+                    "No relay connection".into()
+                };
+                h_flex()
+                    .id("relay-status")
+                    .test_support()
+                    .pt_2()
+                    .gap_2()
+                    .items_center()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                    .child(status_dot(status.has_relay, cx))
+                    .child(if status.has_relay {
+                        "Connected"
+                    } else {
+                        "Disconnected"
+                    })
+            }));
         let panel = (window.viewport_size().width >= WIDE_WIDTH.to_pixels(rem))
             .then(|| stage::live_panel(self.stage.read(cx), cx))
             .flatten();
@@ -1163,6 +1256,16 @@ impl Render for AppView {
         .children(scanner)
         .into_any_element()
     }
+}
+
+/// The dot that shows whether the node has a relay connection.
+fn status_dot(connected: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    div().size_2().flex_none().rounded_full().bg(if connected {
+        theme.success
+    } else {
+        theme.danger
+    })
 }
 
 #[cfg(test)]
@@ -1258,6 +1361,66 @@ pub mod tests {
         let id = SharedString::from(id.to_string());
         cx.update_window(window, |_, window, cx| window.click(id, cx))
             .expect("app window");
+    }
+
+    /// A status with or without a relay connection.
+    fn status(has_relay: bool) -> NodeStatus {
+        NodeStatus {
+            node_id: String::new(),
+            has_relay,
+            relay_url: has_relay.then(|| "https://relay.example/".into()),
+            follow_count: 2,
+            follower_count: 1,
+        }
+    }
+
+    /// The node's status is read at startup. Without a relay, the sidebar says
+    /// Disconnected and a banner warns above the page; with one, only the sidebar row shows.
+    #[gpui_kit::test]
+    fn the_relay_connection_shows_in_the_sidebar_and_a_banner(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let (window, app) = open(cx, node.take_events());
+        wait_until(cx, |cx| app.read_with(cx, |app, _| app.status.is_some()));
+        assert!(shows(window, "relay-status", cx));
+
+        app.update(cx, |app, cx| {
+            app.status = Some(status(false));
+            cx.notify();
+        });
+        assert!(shows(window, "relay-banner", cx));
+        assert!(shows(window, "relay-status", cx));
+
+        app.update(cx, |app, cx| {
+            app.status = Some(status(true));
+            cx.notify();
+        });
+        assert!(!shows(window, "relay-banner", cx));
+        assert!(shows(window, "relay-status", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_narrow_window_shows_the_relay_connection_in_its_header(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let (window, app) = open_sized(cx, node.take_events(), size(px(400.), px(700.)));
+        wait_until(cx, |cx| app.read_with(cx, |app, _| app.status.is_some()));
+        app.update(cx, |app, cx| {
+            app.status = Some(status(false));
+            cx.notify();
+        });
+        assert!(shows(window, "relay-dot", cx));
+        assert!(shows(window, "relay-banner", cx));
+        assert!(!shows(window, "relay-status", cx));
+
+        app.update(cx, |app, cx| {
+            app.status = Some(status(true));
+            cx.notify();
+        });
+        assert!(shows(window, "relay-dot", cx));
+        assert!(!shows(window, "relay-banner", cx));
     }
 
     /// A narrow window has the Svelte client's mobile layout: five pages in a bar along

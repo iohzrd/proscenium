@@ -110,6 +110,9 @@ app. This copy is moved to 0.3.15.
 - **URLs and the clipboard.** `open_url` starts an `ACTION_VIEW` intent, and the
   clipboard is the system `ClipboardManager`. Upstream logs URLs and keeps the clipboard
   inside the process.
+- **Vibration.** `jni::vibrate` plays a one-shot waveform on the default `Vibrator`
+  (`VibrationEffect.createWaveform`), as Tauri's haptics plugin does. Upstream's
+  `vibration` package is left out with the other packages.
 - **Dependencies.** Updated to the latest releases (`parking_lot` 0.13). The ones only
   Android code uses are Android-only; `ndk-context` and the `log` key-value features
   are dropped as unused.

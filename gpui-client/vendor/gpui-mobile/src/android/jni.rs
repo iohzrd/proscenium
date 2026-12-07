@@ -340,6 +340,84 @@ pub fn clipboard_text() -> Result<Option<String>, String> {
     })
 }
 
+/// The device's default `Vibrator`: from `VibratorManager` from API 31, from
+/// `Context.VIBRATOR_SERVICE` before.
+fn vibrator<'local>(
+    env: &mut jni::Env<'local>,
+    activity: &JObject<'_>,
+) -> Result<JObject<'local>, String> {
+    let sdk = env.get_static_field(
+        jni::jni_str!("android/os/Build$VERSION"),
+        jni::jni_str!("SDK_INT"),
+        jni::jni_sig!("I"),
+    );
+    let sdk = checked(env, sdk.and_then(|v| v.i()))?;
+    let name = env
+        .new_string(if sdk >= 31 { "vibrator_manager" } else { "vibrator" })
+        .e()?;
+    let service = env.call_method(
+        activity,
+        jni::jni_str!("getSystemService"),
+        jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+        &[JValue::Object(&name)],
+    );
+    let service = checked(env, service.and_then(|v| v.l()))?;
+    if service.is_null() {
+        return Err("no vibrator service".into());
+    }
+    if sdk < 31 {
+        return Ok(service);
+    }
+    let vibrator = env.call_method(
+        &service,
+        jni::jni_str!("getDefaultVibrator"),
+        jni::jni_sig!("()Landroid/os/Vibrator;"),
+        &[],
+    );
+    checked(env, vibrator.and_then(|v| v.l()))
+}
+
+/// Vibrates once with the waveform of `timings` (milliseconds, alternating off and on)
+/// and `amplitudes` (0 to 255): `VibrationEffect.createWaveform(timings, amplitudes, -1)`.
+/// Does nothing on a device without a vibrator. Needs the `VIBRATE` permission.
+pub fn vibrate(timings: &[i64], amplitudes: &[i32]) -> Result<(), String> {
+    with_env(|env| {
+        let activity = activity(env)?;
+        let vibrator = vibrator(env, &activity)?;
+        let present = env.call_method(
+            &vibrator,
+            jni::jni_str!("hasVibrator"),
+            jni::jni_sig!("()Z"),
+            &[],
+        );
+        if !checked(env, present.and_then(|v| v.z()))? {
+            return Ok(());
+        }
+        let jtimings = jni::objects::JLongArray::new(env, timings.len()).e()?;
+        jtimings.set_region(env, 0, timings).e()?;
+        let jamplitudes = jni::objects::JIntArray::new(env, amplitudes.len()).e()?;
+        jamplitudes.set_region(env, 0, amplitudes).e()?;
+        let effect = env.call_static_method(
+            jni::jni_str!("android/os/VibrationEffect"),
+            jni::jni_str!("createWaveform"),
+            jni::jni_sig!("([J[II)Landroid/os/VibrationEffect;"),
+            &[
+                JValue::Object(&jtimings),
+                JValue::Object(&jamplitudes),
+                JValue::Int(-1),
+            ],
+        );
+        let effect = checked(env, effect.and_then(|v| v.l()))?;
+        let vibrated = env.call_method(
+            &vibrator,
+            jni::jni_str!("vibrate"),
+            jni::jni_sig!("(Landroid/os/VibrationEffect;)V"),
+            &[JValue::Object(&effect)],
+        );
+        checked(env, vibrated).map(drop)
+    })
+}
+
 /// Find an application class by name using the Activity's classloader.
 ///
 /// From native threads, `JNIEnv::FindClass` uses the system classloader

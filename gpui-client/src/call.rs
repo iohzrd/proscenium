@@ -1,6 +1,7 @@
 //! The call overlay of the Svelte layout (`CallOverlay.svelte`): the peer of a call and
 //! its state, with Answer and Decline, Cancel, Mute, the audio devices and Hang up.
 
+use crate::audio_route::AudioRoute;
 use crate::cache::Cache;
 use crate::microphone;
 use crate::node::Node;
@@ -29,6 +30,8 @@ struct Devices {
     shown: bool,
     listing: bool,
     lists: Option<(Vec<String>, Vec<String>)>,
+    /// On Android, the picker of where the call plays, in place of the lists.
+    route: Option<Entity<AudioRoute>>,
 }
 
 /// One call, from its first state to its end; the next call gets a new view.
@@ -180,7 +183,11 @@ impl CallView {
 
     fn toggle_devices(&mut self, cx: &mut Context<Self>) {
         self.devices.shown = !self.devices.shown;
-        if self.devices.shown && self.devices.lists.is_none() && !self.devices.listing {
+        if cfg!(target_os = "android") {
+            if self.devices.shown && self.devices.route.is_none() {
+                self.devices.route = Some(cx.new(AudioRoute::new));
+            }
+        } else if self.devices.shown && self.devices.lists.is_none() && !self.devices.listing {
             self.devices.listing = true;
             let list = cx.background_spawn(async {
                 let inputs: Vec<String> = api::list_audio_input_devices()
@@ -234,6 +241,13 @@ impl CallView {
 
     fn devices(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        if let Some(route) = &self.devices.route {
+            return div()
+                .id("call-devices")
+                .test_support()
+                .w_full()
+                .child(route.clone());
+        }
         let body = match &self.devices.lists {
             None => div()
                 .text_sm()
