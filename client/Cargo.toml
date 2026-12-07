@@ -27,7 +27,7 @@ rxing = { version = "0.9.4", default-features = false, features = ["decoders", "
 serde_json = { workspace = true }
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["fs", "rt-multi-thread", "sync"] }
-url = "2.5.9"
+url = "2.5"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 dirs = "7"
@@ -44,7 +44,7 @@ libc = "0.2"
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
 gpui-mobile = { path = "vendor/gpui-mobile" }
-yuv = "0.8.21"
+yuv = "0.8"
 # gpui-kit's default icons are embedded with rust-embed, which reads them from the cargo
 # registry at runtime in debug builds unless `debug-embed` is on; a phone has no registry.
 rust-embed = { version = "8", features = ["debug-embed"] }
@@ -53,6 +53,6 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 env_logger = "0.11"
 gpui-kit = { version = "0.12", features = ["test-support"] }
 png = "0.18"
-yuv = "0.8.21"
+yuv = "0.8"
 iroh = "1.6"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal"] }
