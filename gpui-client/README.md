@@ -469,7 +469,7 @@ plays through a fakesink.
 
 ## Findings
 
-Verified on Linux (GNOME, X11 through XWayland; native Wayland not yet tried) and on an
+Verified on Linux (GNOME, on native Wayland and on X11 through XWayland) and on an
 Android 16 emulator, with screenshots of the running client fed by the demo peer, and with
 the headless tests.
 
