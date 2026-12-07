@@ -232,7 +232,7 @@ Direct messages over a QUIC protocol (`proscenium/dm/3`), sent from one device t
 
 ### Transport and Checks
 
-Every payload (message, receipt, typing signal, call signal) is sent on its own QUIC connection to each device it is for. There is no session state and no encryption layer of its own: the QUIC connection (TLS 1.3 with the NodeIds of both devices, ephemeral key exchange) encrypts the payload and authenticates both devices, and no server or other device stores or forwards it.
+Every payload (message, receipt, typing signal, call signal) is sent on its own QUIC connection to each device it is for. There is no session state and no encryption layer of its own: the QUIC connection (TLS 1.3 with the NodeIds of both devices and an ephemeral X25519MLKEM768 key exchange, which combines X25519 with the post-quantum ML-KEM-768; X25519 alone with a peer that does not offer it) encrypts the payload and authenticates both devices, and no server or other device stores or forwards it.
 
 - **Envelope**: the recipient's master pubkey, the sender's signed device list and the payload.
 - **Checks**: the receiving device accepts an envelope only if the recipient is the local user, the device list verifies, is not the local user's, and lists the NodeId of the connection, the sender (the master of that list) is not blocked, and the payload is valid. The device list is cached after a stored message, or for another payload if a conversation with the sender exists or the sender is followed.

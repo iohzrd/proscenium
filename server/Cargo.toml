@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 proscenium-types = { path = "../crates/proscenium-types" }
-iroh = "1.4.1"
+iroh = { workspace = true }
 iroh-gossip = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

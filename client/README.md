@@ -678,12 +678,16 @@ Problems and gaps:
   platform delivers a pasted image or a drop from a file manager is untried.
 - **Build weight.** The debug binary is about 1.3 GB and the first build compiles the
   whole GPUI stack.
-- **TLS provider.** rustls 0.23.48 deprecates its ring provider because ring has no
-  post-quantum key exchange. iroh, even at 1.6, still defaults to ring for QUIC and relays.
-  `proscenium-core` now installs iroh's provider (`iroh::tls::default_provider`) for
-  reqwest as well, so the whole node uses one provider. Post-quantum key exchange would mean
-  iroh's `tls-aws-lc-rs` feature, which brings aws-lc-sys's C build into the desktop and
-  Android builds; the client stays on ring.
+- **TLS provider.** iroh runs on aws-lc-rs (`tls-aws-lc-rs`): ring has no post-quantum key
+  exchange, and rustls 0.23.48 deprecates its ring provider. The workspace's `iroh`
+  dependency leaves out the default `tls-ring`, because iroh uses ring whenever that
+  feature is on. With aws-lc-rs, rustls offers X25519MLKEM768 (X25519 combined with
+  ML-KEM-768) first and X25519 to peers without it. `proscenium-core` installs the same
+  provider (`iroh::tls::default_provider`) for reqwest, so QUIC, relays and HTTPS use one
+  provider; `setup::tests::quic_handshakes_negotiate_post_quantum_key_exchange` checks the
+  negotiation. iroh-blobs is built without its `rpc` feature, which adds noq's ring
+  provider, so ring is not compiled. aws-lc-sys builds its C library for every target,
+  the Android ones with the NDK's clang.
 
 GPUI behaviours worth knowing when writing more of this:
 

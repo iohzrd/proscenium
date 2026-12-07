@@ -14,8 +14,9 @@ cpal = "0.18"
 futures-lite = "2"
 getrandom = "0.4"
 hex = "0.4"
-iroh = "1.6"
-iroh-blobs = { version = "0.105.0", features = ["fs-store"] }
+iroh = { workspace = true }
+# Without the default `rpc` feature, which adds noq's ring provider.
+iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-store"] }
 iroh-gossip = { workspace = true }
 iroh-mainline-address-lookup = "0.6"
 iroh-mdns-address-lookup = "0.6"
@@ -39,6 +40,7 @@ zeroize = "1"
 [dev-dependencies]
 # The major version of iroh-blobs' store database, which a test edits.
 redb = "4.6"
+rustls = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"

@@ -188,11 +188,13 @@ impl AppState {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use iroh::{Endpoint, SecretKey, endpoint::PortmapperConfig, endpoint::presets};
+    use iroh::endpoint::{Builder, PortmapperConfig, presets};
+    use iroh::{Endpoint, SecretKey};
 
-    /// An endpoint bound to an ephemeral UDP port on 127.0.0.1 only, without relay,
-    /// address lookup or port mapping, that accepts `alpn`.
-    pub(crate) async fn loopback_endpoint(secret_key: SecretKey, alpn: &[u8]) -> Endpoint {
+    /// A builder for an endpoint bound to an ephemeral UDP port on 127.0.0.1 only, without
+    /// relay, address lookup or port mapping, that accepts `alpn`. Its TLS provider is the
+    /// one the node's endpoint uses.
+    pub(crate) fn loopback_builder(secret_key: SecretKey, alpn: &[u8]) -> Builder {
         Endpoint::builder(presets::Minimal)
             .secret_key(secret_key)
             .alpns(vec![alpn.to_vec()])
@@ -200,6 +202,11 @@ pub(crate) mod test_support {
             .clear_ip_transports()
             .bind_addr("127.0.0.1:0")
             .expect("valid bind address")
+    }
+
+    /// The endpoint of `loopback_builder`, bound.
+    pub(crate) async fn loopback_endpoint(secret_key: SecretKey, alpn: &[u8]) -> Endpoint {
+        loopback_builder(secret_key, alpn)
             .bind()
             .await
             .expect("bind loopback endpoint")

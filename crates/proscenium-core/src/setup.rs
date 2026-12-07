@@ -849,8 +849,9 @@ fn http_client_builder() -> Result<reqwest::ClientBuilder, AppError> {
     }
 }
 
-/// Install iroh's rustls crypto provider as the process default, for `reqwest`, which is
-/// built without one. Does nothing if a provider is already installed.
+/// Install iroh's rustls crypto provider (aws-lc-rs, X25519MLKEM768 first) as the process
+/// default, for `reqwest`, which is built without one. Does nothing if a provider is
+/// already installed.
 pub(crate) fn install_crypto_provider() {
     let _ = Arc::unwrap_or_clone(iroh::tls::default_provider()).install_default();
 }
@@ -936,6 +937,7 @@ pub async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 
     /// A new empty directory under the system temp directory, removed on drop.
     struct TempDir(std::path::PathBuf);
@@ -1095,5 +1097,87 @@ mod tests {
             assert!(!debug.contains(&hex::encode(secret)));
             assert!(!debug.contains(&format!("{secret:?}")));
         }
+    }
+
+    const KX_TEST_ALPN: &[u8] = b"proscenium/test/kx";
+
+    /// The aws-lc-rs provider limited to the key exchange groups `groups`.
+    fn provider_with_groups(groups: &[&'static dyn SupportedKxGroup]) -> Arc<CryptoProvider> {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = groups.to_vec();
+        Arc::new(provider)
+    }
+
+    /// A loopback endpoint with the TLS provider `provider`, or with the node's provider.
+    async fn kx_test_endpoint(seed: u8, provider: Option<Arc<CryptoProvider>>) -> Endpoint {
+        let mut builder = crate::state::test_support::loopback_builder(
+            SecretKey::from_bytes(&[seed; 32]),
+            KX_TEST_ALPN,
+        );
+        if let Some(provider) = provider {
+            builder = builder.crypto_provider(provider);
+        }
+        builder.bind().await.expect("bind loopback endpoint")
+    }
+
+    /// Whether a QUIC handshake between two loopback endpoints completes on both sides.
+    /// `None` stands for the TLS provider of the node's endpoint.
+    async fn handshake_completes(
+        client: Option<Arc<CryptoProvider>>,
+        server: Option<Arc<CryptoProvider>>,
+    ) -> bool {
+        let server_ep = kx_test_endpoint(1, server).await;
+        let client_ep = kx_test_endpoint(2, client).await;
+        let accepted = tokio::spawn({
+            let server_ep = server_ep.clone();
+            async move { server_ep.accept().await?.accept().ok()?.await.ok() }
+        });
+        let connected = tokio::spawn({
+            let client_ep = client_ep.clone();
+            let addr = server_ep.addr();
+            async move { client_ep.connect(addr, KX_TEST_ALPN).await.is_ok() }
+        });
+        let limit = Duration::from_secs(10);
+        // Without a common group the server fails on reading the client's offer, while the
+        // client waits for its handshake timeout: the client's result is read only after
+        // the server completed.
+        let accepted = matches!(tokio::time::timeout(limit, accepted).await, Ok(Ok(Some(_))));
+        let completed = if accepted {
+            matches!(tokio::time::timeout(limit, connected).await, Ok(Ok(true)))
+        } else {
+            connected.abort();
+            false
+        };
+        client_ep.close().await;
+        server_ep.close().await;
+        completed
+    }
+
+    /// The node's endpoint negotiates the post-quantum hybrid X25519MLKEM768: it completes
+    /// handshakes in both directions with a peer that allows only that group. It still
+    /// completes them with a peer that allows only X25519. Two peers without a common
+    /// group fail, so a completed handshake shows the group was negotiated.
+    #[tokio::test]
+    async fn quic_handshakes_negotiate_post_quantum_key_exchange() {
+        use rustls::crypto::aws_lc_rs::kx_group::{X25519, X25519MLKEM768};
+        let pq_only = provider_with_groups(&[X25519MLKEM768]);
+        let classical_only = provider_with_groups(&[X25519]);
+        assert!(handshake_completes(None, Some(pq_only.clone())).await);
+        assert!(handshake_completes(Some(pq_only.clone()), None).await);
+        assert!(handshake_completes(None, Some(classical_only.clone())).await);
+        assert!(handshake_completes(Some(classical_only.clone()), None).await);
+        assert!(!handshake_completes(Some(pq_only), Some(classical_only)).await);
+    }
+
+    /// The process default TLS provider, which `reqwest` uses for HTTPS, offers
+    /// X25519MLKEM768 first.
+    #[test]
+    fn https_offers_post_quantum_key_exchange_first() {
+        install_crypto_provider();
+        let provider = CryptoProvider::get_default().expect("installed provider");
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
     }
 }
