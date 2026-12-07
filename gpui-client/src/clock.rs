@@ -1,8 +1,7 @@
-//! Ages that change as time passes, as the Svelte `Timeago` component. `time_ago` returns
-//! a timestamp's age and records when that text changes next; one task redraws the
-//! windows at the earliest recorded time, and the redraw renders every age again. A
-//! redraw happens every second only while a drawn age is under a minute.
-//! `date_time_tooltip` shows the full date and time, as `Timeago`'s title.
+//! Ages that change as time passes. `time_ago` returns a timestamp's age and records when
+//! that text changes next; one task redraws the windows at the earliest recorded time,
+//! and the redraw renders every age again. A redraw happens every second only while a
+//! drawn age is under a minute. `date_time_tooltip` shows the full date and time.
 
 use crate::util::{age, date_time};
 use gpui_kit::component::label::Label;

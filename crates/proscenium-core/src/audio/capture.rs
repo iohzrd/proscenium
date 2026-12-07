@@ -184,5 +184,5 @@ impl AudioCapture {
     }
 }
 
-/// Shared handle for mid-call device switching from the command layer.
+/// Shared handle for mid-call device switching from `api`.
 pub type SharedCapture = Arc<Mutex<Option<AudioCapture>>>;

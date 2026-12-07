@@ -45,8 +45,8 @@ pub(super) enum SyncSource {
 /// Public profile in the summary of `SyncSource::Author` is recorded with
 /// `Storage::confirm_public_profile`.
 ///
-/// Emits `feed-updated` once at the end if a post row was inserted or deleted or a new
-/// tombstone was stored. Rows that already existed produce no event.
+/// Emits `AppEvent::FeedUpdated` once at the end if a post row was inserted or deleted or
+/// a new tombstone was stored. Rows that already existed produce no event.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn sync_from_peer(
     endpoint: &Endpoint,

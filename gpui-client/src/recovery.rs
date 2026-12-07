@@ -1,6 +1,5 @@
-//! The recovery phrase parts shared by Preferences and Welcome, as the Svelte client's
-//! `SeedWordGrid` and `SeedVerification`: the words in a numbered grid, and the check
-//! that the phrase was written down.
+//! The recovery phrase parts shared by Preferences and Welcome: the words in a numbered
+//! grid, and the check that the phrase was written down.
 
 use crate::node::Node;
 use gpui_kit::component::button::{Button, ButtonVariants};

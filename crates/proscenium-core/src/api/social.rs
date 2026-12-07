@@ -5,20 +5,17 @@ use crate::storage::RemoteListKind;
 use proscenium_types::{
     FollowResponse, SocialGraphEntry, Visibility, is_valid_pubkey, now_millis, short_id,
 };
-use serde::Serialize;
 use std::sync::Arc;
 
 /// 60-minute cache staleness threshold.
 const CACHE_MAX_AGE_MS: u64 = 60 * 60 * 1000;
 
-#[derive(Serialize)]
 pub struct RemoteFollowsResult {
     pub follows: Vec<SocialGraphEntry>,
     pub hidden: bool,
     pub cached: bool,
 }
 
-#[derive(Serialize)]
 pub struct RemoteFollowersResult {
     pub followers: Vec<SocialGraphEntry>,
     pub hidden: bool,
@@ -26,8 +23,6 @@ pub struct RemoteFollowersResult {
 }
 
 /// Result of `follow_user`.
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
 pub enum FollowOutcome {
     /// The follow is stored.
     Followed,
@@ -42,12 +37,12 @@ pub enum FollowOutcome {
 /// Follow the user whose device has transport NodeId `node_id`.
 ///
 /// The node's identity is verified before anything is stored. If `expected_pubkey` is
-/// given, the command fails unless the node's master pubkey equals it. Unless the node
+/// given, the function fails unless the node's master pubkey equals it. Unless the node
 /// returned a Public profile (a node returns a Listed or Private profile only to approved
 /// followers), the follow is stored and then a follow request is sent; a denial or a
 /// failed request removes the follow again. The follow is stored before the request
-/// because a Private user that approves it sends a follow request back at once, which
-/// the local node approves only if it already follows that user.
+/// because a Private user that approves it sends a follow request back at once, which the
+/// local node approves only if it already follows that user.
 pub async fn follow_user(
     state: &Arc<AppState>,
     node_id: String,
@@ -168,7 +163,7 @@ pub async fn follow_user(
 /// delete the stored posts of `pubkey`.
 ///
 /// Fails for the local user's own pubkey. Posts are deleted only if an active follow
-/// existed, so the command cannot be used to delete posts of an arbitrary author.
+/// existed, so the function cannot be used to delete posts of an arbitrary author.
 pub async fn unfollow_user(state: &Arc<AppState>, pubkey: String) -> CmdResult<()> {
     let my_id = state.identity.read().await.master_pubkey.clone();
     if pubkey == my_id {

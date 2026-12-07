@@ -6,7 +6,7 @@
 
 **Protocol version 2:** Wire formats, signature formats and post ids changed after 0.2.31. A version 2 node does not connect to older nodes, and content signed by older versions does not verify. Discovery servers drop their version 1 tables on upgrade; users register again.
 
-A decentralized peer-to-peer social network built with [Iroh](https://iroh.computer/), [Tauri 2](https://tauri.app/), and [SvelteKit 5](https://svelte.dev/).
+A decentralized peer-to-peer social network built with [Iroh](https://iroh.computer/) and [GPUI](https://www.gpui.rs).
 
 Successor to [follow](https://github.com/iohzrd/follow) and [identia](https://github.com/iohzrd/identia), rebuilt on iroh's QUIC transport with end-to-end encrypted messaging.
 
@@ -39,7 +39,7 @@ The ALPNs are `proscenium/peer/2`, `proscenium/dm/3`, `proscenium/call/3` and `p
 - **Sync** -- Historical pull over the peer ALPN. A node serves its own posts to the user's other devices and to requesters its visibility allows (Public: anyone; Listed: approved followers; Private: mutuals). The requester sends its signed device list, counts and a digest of the post ids it holds, and the earliest timestamp it stores (`since`); the responder considers only content at or after `since`. At most 64 connections and 4 syncs are served at once, each sync for at most 5 minutes. A profile view of a user the local user does not follow is recorded before its sync and trimmed after it, also after a failed sync, and at the next start. A blocked user is refused at any visibility, and blocking withdraws its approval as follower. Syncing the profile of a user the local user does not follow keeps that user's newest 2,000 posts and interactions, for at most 50 such users and 7 days. The responder answers up-to-date, sends newer posts, or asks for the id list and sends the missing posts. Signed deletion records (tombstones) are part of the exchange, so deletions reach followers that were offline, and a deleted post is not stored again. The responder's signed device list travels with every sync and push, so a follower learns device list changes it missed.
 - **Mirrors** -- When none of an author's devices answers a sync of a followed author whose stored profile is Public, the requester asks up to 3 of its neighbors on the author's gossip topic (other followers that are online; stored discovery servers are skipped), each for at most 60 s, and sends them no device list. Such a node serves the author's stored posts, post deletions and signed profile only if its own profile is Public and it shares its follow list (serving reveals that it follows the author), it follows the author and has not muted or blocked the author, it holds the author's profile as Public and a device of the author sent that Public profile in a sync within the last 7 days, and the requester is not mapped to a user it blocked. The author signs all of it, so the requester verifies it as it verifies the author's own response. A mirror sends no interactions (interaction deletions are not signed records it could relay; the requester discards any it receives), no device list and no stage announcement. The requester applies a mirror's signed post deletions and deletes nothing else because of its response. Every push carries the author's current profile, stored before the pushed posts, so a follower that holds non-Public posts also holds the non-Public profile. A follower from the author's Public period that missed a switch to Listed or Private receives neither push nor sync from the author, and stops serving it within 7 days.
 - **Push** -- Listed and Private users deliver new content directly to their followers. A node accepts a push only from a user it follows, and a Private node only from a mutual.
-- **Blobs** -- Content-addressed media (iroh-blobs). The size of a remote blob is proven by the provider before download; blobs over 50 MiB are rejected. Media and avatars load without a click only if the declared size and the proven size are at most 10 MiB. Such automatic loads and the loads the user requests have separate limits of 4 transfers each, and a load connects to the provider only once it holds a transfer slot. An automatic load ends after 2 minutes, a requested one after 10, and either ends when no data arrives within 30 s. The webview passes a file to the blob store in chunks of 1 MiB (raw on desktop; base64 on Android, whose IPC carries bytes as JSON), a pasted image as PNG, and "Save as" leaves the writing of the file to the backend, so no IPC message holds a whole file.
+- **Blobs** -- Content-addressed media (iroh-blobs). The size of a remote blob is proven by the provider before download; blobs over 50 MiB are rejected. Media and avatars load without a click only if the declared size and the proven size are at most 10 MiB. Such automatic loads and the loads the user requests have separate limits of 4 transfers each, and a load connects to the provider only once it holds a transfer slot. An automatic load ends after 2 minutes, a requested one after 10, and either ends when no data arrives within 30 s. The client adds a picked, dropped or pasted file to the blob store from a file on disk (a pasted image is written to a temporary file first), and "Save as" writes the blob's bytes to the file the user chose.
 - **DM** -- End-to-end encrypted direct messages. See "Direct Messaging".
 - **Call** -- 1:1 voice calls. Opus at 48 kHz mono in 20 ms frames over a QUIC bi-stream. Signaling travels as DMs. The audio connection is accepted only after the local user accepted the call, and both sides prove knowledge of the call id before audio starts.
 - **Stage** -- Live audio rooms. See "Stage (Live Audio Rooms)".
@@ -67,11 +67,11 @@ All data is persisted in a local SQLite database. The app works offline and sync
 - Image lightbox for fullscreen viewing
 - File downloads for non-media attachments
 - Media downloads: at most 4 automatic and 4 requested transfers at once
-- Desktop: closing the window keeps the app running; starting it again shows the window; quit from Preferences or the tray
+- Linux: one running app per user; a second launch hands its arguments, such as a `proscenium://` link, to the running app
 - Infinite scroll with cursor-based pagination
 - Real-time feed updates via gossip
 - Unread message badge in navigation
-- Automatic sync request every 10 minutes while the window is visible, and when it becomes visible
+- Automatic sync request every 10 minutes while the window is active, and when it becomes active a minute or more after the last request
 - Connection status indicator (relay + peer count)
 - Confirmation dialogs for destructive actions
 - Dark theme UI
@@ -91,51 +91,29 @@ All data is persisted in a local SQLite database. The app works offline and sync
 ## Prerequisites
 
 - [Rust](https://www.rust-lang.org/tools/install) (latest stable)
-- [Node.js](https://nodejs.org/) (v18+)
-- [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your platform
+- On the desktop, the GStreamer 1.x libraries, which play video and audio attachments: gst-plugins-base, -good for VP8/WebM, and -bad or -libav for other formats
 
-### Linux (GNOME)
-
-The system tray icon requires `libayatana-appindicator`. GNOME does not display tray icons by default -- you need the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/):
+## Running
 
 ```bash
-# Arch
-pacman -S gnome-shell-extension-appindicator
-# Ubuntu/Debian
-apt install gnome-shell-extension-appindicator
-# Fedora
-dnf install gnome-shell-extension-appindicator
+cargo run
 ```
 
-Enable and restart your session:
-
-```bash
-gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com
-# Log out and back in
-```
-
-## Development
-
-```bash
-npm install
-npm run tauri dev
-```
-
-This starts both the Vite dev server (port 1420) and the Tauri backend.
+`gpui-client`, the client, is the workspace's default member. [gpui-client/README.md](gpui-client/README.md) describes how it is built, its data directory, a demo peer that fills an empty identity, and its checks.
 
 ## Building
 
 ```bash
-npm run tauri build
+cargo build --release
 ```
 
-Produces a native desktop application in `src-tauri/target/release/`.
+Writes the client to `target/release/proscenium-gpui`.
 
 ## Versions
 
-- The app's version is `version` in `src-tauri/tauri.conf.json` (Android's version code is derived from it), with the same value in `package.json`. It changes only for a release: set both, commit, and push a `v<version>` tag, which starts `.github/workflows/release.yml`.
+- The client's version is `version` in `gpui-client/Cargo.toml`; the Android build sets `versionName` and `versionCode` in `gpui-client/android/app/build.gradle.kts`. There is no release workflow.
 - The discovery server reports the date (UTC) and short hash of the commit it was built from, for example `2026.12.06+abc1234` (`.modified` when `server/` or `crates/proscenium-types/` differed from that commit), at `/api/v1/info`. `scripts/server-version.sh` prints it, and `deploy-server.sh` and `provision-server.sh` build with it. A build without it reports `dev`.
-- The crates' own versions (`Cargo.toml`, `server/Cargo.toml`) stay `0.0.0`: nothing reads them, and a version that never changes leaves the lockfiles and build caches unchanged between commits.
+- The library crates' versions (`Cargo.toml`) and the server's (`server/Cargo.toml`) stay `0.0.0`: nothing reads them, and a version that never changes leaves the lockfiles and build caches unchanged between commits.
 
 ## Android
 
@@ -143,72 +121,41 @@ Produces a native desktop application in `src-tauri/target/release/`.
 
 1. Install [Android Studio](https://developer.android.com/studio)
 2. Install the Android SDK (API level 36) and NDK via Android Studio's SDK Manager
-3. Install the Android Rust targets:
+3. Install the Android Rust targets (`armv7-linux-androideabi` too, for `armeabi-v7a`):
    ```bash
-   rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+   rustup target add aarch64-linux-android x86_64-linux-android
    ```
-4. Set environment variables (add to your shell profile):
+4. Install [Gradle](https://gradle.org/install/) and set environment variables (add to your shell profile):
    ```bash
    export ANDROID_HOME="$HOME/Android/Sdk"
-   export NDK_HOME="$ANDROID_HOME/ndk/<version>"
-   export ANDROID_NDK_HOME="$NDK_HOME"  # read by the opusic-sys build script
    # Gradle 9.6 runs on JDK 17 to 25; Android Studio bundles one.
    export JAVA_HOME=/opt/android-studio/jbr
    ```
-
-### Development
-
-Run on a connected device or emulator:
-
-```bash
-npm run tauri android dev
-```
-
-To view logs:
-
-```bash
-adb logcat -s proscenium
-```
-
-Use a broader filter if needed (the tag may vary):
-
-```bash
-adb logcat | grep -i proscenium
-```
+   The build uses the newest NDK under `$ANDROID_HOME/ndk` unless `ANDROID_NDK_HOME` names one.
 
 ### Building
 
 ```bash
-npm run tauri android build -- --aab
+gpui-client/android/build.sh                     # debug APK for arm64-v8a and x86_64
+gpui-client/android/build.sh release arm64-v8a   # release APK for arm64-v8a
+adb install gpui-client/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The bundle is written to `src-tauri/gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab`.
+The Gradle project has no signing configuration, so the release APK is unsigned.
 
-Release builds are signed with the upload key named in `src-tauri/gen/android/keystore.properties` (gitignored). Without that file, release builds are unsigned. To create the key:
+To view logs:
 
 ```bash
-keytool -genkeypair -v -keystore ~/.android/proscenium-upload.jks -storetype PKCS12 \
-  -keyalg RSA -keysize 4096 -validity 10000 -alias upload -dname "CN=Proscenium"
+adb logcat -s proscenium-gpui
 ```
-
-and write `keystore.properties`:
-
-```properties
-keyAlias=upload
-password=<keystore password>
-storeFile=/home/<user>/.android/proscenium-upload.jks
-```
-
-Google Play re-signs the app with its app signing key; the upload key only authenticates uploads, and Play can replace a lost upload key.
 
 ### Notes
 
-- The app uses `tauri-plugin-log` which routes to Android logcat automatically
 - Network change detection does not work natively on Android with iroh -- the app polls `endpoint.network_change()` every 30 seconds to keep connectivity alive
-- QR code scanning uses `tauri-plugin-barcode-scanner` which requires the CAMERA permission (declared in the manifest)
+- QR code scanning reads camera frames (Camera2); the CAMERA permission is asked on the first scan, and without a camera a link code can still be pasted
 - Deep links use the `proscenium://` scheme
 - App data, which holds the master and transport keys, is excluded from cloud backup and device-to-device transfer (`android:allowBackup="false"` and `res/xml/data_extraction_rules.xml`)
-- The application ID is `com.proscenium.app`
+- The application ID is `com.proscenium.gpui`
 
 ## Terms of Use and Privacy Policy
 
@@ -342,16 +289,16 @@ Multi-participant audio rooms over a QUIC protocol (`proscenium/stage/2`) with r
 Several devices can share one identity.
 
 - **Pairing**: the existing device shows a QR code (or its text form for a device without a camera) that holds its NodeId and a one-time secret valid for 60 seconds. The new device generates a new transport key, dials that NodeId, so QUIC authenticates the existing device, and sends the secret, the NodeId of the new key and its device name. The existing device compares the secret in constant time.
-- **Link code**: both devices then show a 6-digit code computed from the existing NodeId and the new NodeId (SHA-256). The existing device sends the link bundle only after the user confirmed in a native dialog that the codes match. It does not store the new NodeId then: it stores it when the new device first device-syncs with it, so a new device that fails to install the identity leaves no device entry behind. The new NodeId is generated after the QR code was read and travels only inside the QUIC connection, so a device that also read the QR code cannot produce the same code.
-- **Bundle**: the master key, the signed device list (with the removed NodeIds), profile, follows, moderation entries, bookmarks and the device lists of followed users. Linking replaces the identity, the transport key and all local data of the new device, after confirmation in a native dialog.
+- **Link code**: both devices then show a 6-digit code computed from the existing NodeId and the new NodeId (SHA-256). The existing device sends the link bundle only after the user confirmed in a dialog that the codes match. It does not store the new NodeId then: it stores it when the new device first device-syncs with it, so a new device that fails to install the identity leaves no device entry behind. The new NodeId is generated after the QR code was read and travels only inside the QUIC connection, so a device that also read the QR code cannot produce the same code.
+- **Bundle**: the master key, the signed device list (with the removed NodeIds), profile, follows, moderation entries, bookmarks and the device lists of followed users. Linking replaces the identity, the transport key and all local data of the new device, after confirmation in a dialog.
 - **Keys**: every device holds the master key and its own random transport key.
-- **Removal**: removing a device records its NodeId as removed; each device keeps the 256 newest removed NodeIds and does not store them as devices again, and the device list carries the 16 newest. Followers stop dialing it when they receive the newer list. Removals are accepted only from a device that is already stored as one of the user's devices. When a device sync shows a device a list that removes it, it asks in a native dialog whether to delete its data, key files included, and restart with a new identity; any holder of the master key can sign a removal, so nothing is deleted without that confirmation. A device that is not connected keeps the identity until then, and a device that someone else controls can decline: only a new identity protects against a stolen device.
+- **Removal**: removing a device records its NodeId as removed; each device keeps the 256 newest removed NodeIds and does not store them as devices again, and the device list carries the 16 newest. Followers stop dialing it when they receive the newer list. Removals are accepted only from a device that is already stored as one of the user's devices. When a device sync shows a device a list that removes it, it asks in a dialog whether to delete its data, key files included, and restart with a new identity; any holder of the master key can sign a removal, so nothing is deleted without that confirmation. A device that is not connected keeps the identity until then, and a device that someone else controls can decline: only a new identity protects against a stolen device.
 - **Device sync**: each side sends its device list signed by the master key, and the other side continues only if the list is signed by its own master key, contains the NodeId of the connection, and that NodeId was not removed and is a stored device or one this device linked (recorded when it sent the link bundle). Every device holds the master key, so a removed device that generates a new NodeId is refused until a stored device's list names it. A device learned through device sync is stored with the time it was learned: the own device list holds the 16 devices stored longest, so a removed device that syncs with a device that has not merged its removal cannot push stored devices out of that list. Both sides store the devices of the other's list, and its removed NodeIds if the other side is a stored device. The responder sends its list before it checks the requester, so a removed requester receives the list that removes it. Devices exchange follows with the device lists of the followed users, moderation entries, bookmarks and follow requests (last writer wins; for a follow request, the later approval or denial), direct messages (by id, among the newest 50,000) and deletions of own interactions. After that, each side fetches the other's own posts, interactions and post deletions with the sync protocol; a device serves that sync to its other devices whatever its visibility.
 - **Not replicated**: read state of direct messages.
 
 ## Recommended IDE Setup
 
-[VS Code](https://code.visualstudio.com/) + [Svelte](https://marketplace.visualstudio.com/items?itemName=svelte.svelte-vscode) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer).
+[VS Code](https://code.visualstudio.com/) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer).
 
 ## License
 

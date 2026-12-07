@@ -1,5 +1,5 @@
-//! The call overlay of the Svelte layout (`CallOverlay.svelte`): the peer of a call and
-//! its state, with Answer and Decline, Cancel, Mute, the audio devices and Hang up.
+//! The call overlay: the peer of a call and its state, with Answer and Decline, Cancel,
+//! Mute, the audio devices and Hang up.
 
 use crate::audio_route::AudioRoute;
 use crate::cache::Cache;

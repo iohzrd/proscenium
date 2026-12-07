@@ -1,5 +1,5 @@
-//! The Discover page, as the Svelte one: the users, posts and trending tags of a
-//! discovery server the user added, with search.
+//! The Discover page: the users, posts and trending tags of a discovery server the user
+//! added, with search.
 
 use crate::app::{open_profile, open_servers, reload_feed};
 use crate::node::Node;
@@ -23,7 +23,7 @@ use proscenium_types::{
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
-/// Users and posts asked of a server at a time, as in the Svelte page.
+/// Users and posts asked of a server at a time.
 const RESULT_LIMIT: i64 = 50;
 const TRENDING_LIMIT: i64 = 20;
 
@@ -116,8 +116,8 @@ impl DiscoverView {
         }
     }
 
-    /// Read the server list and the follows again, as the Svelte page does each time it
-    /// opens. The server shown stays if it is still in the list.
+    /// Read the server list and the follows again, each time the page opens. The server
+    /// shown stays if it is still in the list.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let fetch = Node::global(cx).call(|state| async move {
             let follows = api::get_follows(&state).await?;

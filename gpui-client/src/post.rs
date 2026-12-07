@@ -20,10 +20,10 @@ use gpui_kit::{
 use proscenium_core::api;
 use proscenium_types::{MediaAttachment, Post, short_id};
 
-/// Characters of a replied-to post shown above the reply, as in the Svelte reply context.
+/// Characters of a replied-to post shown above the reply.
 const REPLY_PREVIEW_CHARS: usize = 100;
 
-/// Characters of a quoted post shown under the quote, as in the Svelte embed.
+/// Characters of a quoted post shown under the quote.
 const QUOTE_PREVIEW_CHARS: usize = 200;
 
 pub fn avatar(cache: &Cache, pubkey: &str) -> Avatar {
@@ -73,8 +73,7 @@ pub fn body(id: impl Into<ElementId>, text: &str, cache: &Cache) -> TextView {
 pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Handlers of the card actions that open a composer. Without a Reply handler the card
-/// shows only the number of replies, and without a Quote handler no Quote action, as the
-/// Svelte card without `onreply` and `onquote`.
+/// shows only the number of replies, and without a Quote handler no Quote action.
 pub struct CardActions {
     pub reply: Option<ClickHandler>,
     pub quote: Option<ClickHandler>,
@@ -110,8 +109,7 @@ pub fn post_card(
         _ => post,
     };
 
-    // As in the Svelte card, a post reposted from someone else names its author even
-    // where authors are left out.
+    // A post reposted from someone else names its author even where authors are left out.
     let header = h_flex()
         .gap_2()
         .items_center()

@@ -1,7 +1,6 @@
-//! The Preferences page, as the Svelte one: the identity, the discovery servers, the
-//! audio devices, the accent color, the privacy settings, the recovery phrase, quitting
-//! and deleting all data. It also sets the interface size, which the Svelte page does
-//! not offer.
+//! The Preferences page: the identity, the discovery servers, the audio devices, the
+//! accent color, the interface size, the privacy settings, the recovery phrase, quitting
+//! and deleting all data.
 
 use crate::accent::{self, ACCENTS};
 use crate::align::AlignLabel;
@@ -82,7 +81,7 @@ impl Privacy {
         }
     }
 
-    /// The value shown until the stored one is read, as in the Svelte page.
+    /// The value shown until the stored one is read.
     fn initial(self) -> bool {
         matches!(self, Privacy::ShareFollows | Privacy::ShareFollowers)
     }
@@ -147,7 +146,7 @@ impl PreferencesView {
         }
     }
 
-    /// Read every setting again, as the Svelte page does each time it opens.
+    /// Read every setting again, each time the page opens.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         // Headsets come and go; the outputs are listed again when asked for.
         self.audio.route = None;
@@ -255,7 +254,7 @@ impl PreferencesView {
         cx.notify();
     }
 
-    /// Apply the accent `name` and store it; storing is best effort, as in Svelte.
+    /// Apply the accent `name` and store it; storing is best effort.
     fn pick_accent(&mut self, name: &'static str, cx: &mut Context<Self>) {
         self.accent = name;
         accent::apply(name, cx);
@@ -590,8 +589,8 @@ impl PreferencesView {
 
     fn audio(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        // As the Svelte page: on Android, audio goes to a communication device, such as
-        // the earpiece or a headset, rather than to a chosen microphone and speaker.
+        // On Android, audio goes to a communication device, such as the earpiece or a
+        // headset, rather than to a chosen microphone and speaker.
         if cfg!(target_os = "android") {
             let section = Self::section("Audio", cx).child(
                 div()

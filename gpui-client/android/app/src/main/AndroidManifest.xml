@@ -7,8 +7,7 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- Stages and calls: asked for at runtime (microphone.rs) before capture starts. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- Declared as in the Tauri app, which runs the same core audio routing
-         (AudioManager's mode and communication device). -->
+    <!-- The core's audio routing sets AudioManager's mode and communication device. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Asked for at startup (notifications.rs), from Android 13. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -21,12 +20,15 @@
     <uses-feature android:name="android.hardware.vulkan.level" android:required="false" android:version="0" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <!-- The Tauri app's scanner plugin requires a camera; here, without one, the scanner
-         reports that there is none and a link code can still be pasted. -->
+    <!-- Without a camera the scanner reports that there is none, and a link code can
+         still be pasted. -->
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
+    <!-- allowBackup="false" stops all backups up to Android 11 and cloud backup on
+         Android 12+; dataExtractionRules also excludes device-to-device transfer. -->
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -51,7 +53,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- proscenium:// links (links.rs), as the Tauri app's deep-link plugin declares. -->
+            <!-- proscenium:// links (links.rs). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <action android:name="org.chromium.arc.intent.action.VIEW" />

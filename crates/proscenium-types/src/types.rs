@@ -241,21 +241,21 @@ pub struct ServerEntry {
     pub added_at: i64,
 }
 
-// ── Frontend / Tauri IPC response types ───────────────────────────────────────
+// ── Node status and sync results ──────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct FrontendSyncResult {
     pub posts: Vec<Post>,
     /// Post count the author's device reported; `None` if a mirror answered.
     pub remote_total: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct SyncStatus {
     pub local_count: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct NodeStatus {
     pub node_id: String,
     pub has_relay: bool,

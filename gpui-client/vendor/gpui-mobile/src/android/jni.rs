@@ -91,8 +91,7 @@ static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The soft keyboard's insets `(left, top, right, bottom)` in physical pixels, as
 /// `GpuiInputActivity` last reported them; zero while it is hidden.
-static IME_INSETS: parking_lot::Mutex<(i32, i32, i32, i32)> =
-    parking_lot::Mutex::new((0, 0, 0, 0));
+static IME_INSETS: parking_lot::Mutex<(i32, i32, i32, i32)> = parking_lot::Mutex::new((0, 0, 0, 0));
 
 /// URLs the activity was asked to open (the intent that started it, then each
 /// `onNewIntent`), waiting for GPUI's native thread to hand them to `on_open_urls`.
@@ -353,7 +352,11 @@ fn vibrator<'local>(
     );
     let sdk = checked(env, sdk.and_then(|v| v.i()))?;
     let name = env
-        .new_string(if sdk >= 31 { "vibrator_manager" } else { "vibrator" })
+        .new_string(if sdk >= 31 {
+            "vibrator_manager"
+        } else {
+            "vibrator"
+        })
         .e()?;
     let service = env.call_method(
         activity,

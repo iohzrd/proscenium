@@ -14,11 +14,11 @@ use proscenium_core::api;
 use proscenium_types::Post;
 
 const PAGE_SIZE: usize = 50;
-/// Most replies one refresh reads again, as in the Svelte thread.
+/// Most replies one refresh reads again.
 const REFRESH_MAX: usize = 200;
 
-/// A post and its direct replies, oldest first, as in the Svelte thread page. Replies come
-/// from storage a page at a time.
+/// A post and its direct replies, oldest first. Replies come from storage a page at a
+/// time.
 pub struct ThreadView {
     id: String,
     cache: Entity<Cache>,
@@ -184,8 +184,8 @@ impl PostListOwner for ThreadView {
 }
 
 impl ThreadView {
-    /// Put the reply composer under the replies heading once the post is shown, as the
-    /// Svelte thread does. A reply written there goes to the end of the thread.
+    /// Put the reply composer under the replies heading once the post is shown. A reply
+    /// written there goes to the end of the thread.
     fn add_reply_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.posts.reply_composer().is_some() {
             return;

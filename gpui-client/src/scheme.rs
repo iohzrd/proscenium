@@ -1,9 +1,8 @@
-//! Makes the app the desktop's handler for `proscenium://` links on Linux, as
-//! tauri-plugin-deep-link's `register` does: a desktop entry in
-//! `$XDG_DATA_HOME/applications` that starts the app with the link as its argument, made
-//! the default application for `x-scheme-handler/proscenium` with `xdg-mime`. The
-//! desktop then starts the app for a link, and `single_instance` hands the link to the
-//! running app.
+//! Makes the app the desktop's handler for `proscenium://` links on Linux: a desktop
+//! entry in `$XDG_DATA_HOME/applications` that starts the app with the link as its
+//! argument, made the default application for `x-scheme-handler/proscenium` with
+//! `xdg-mime`. The desktop then starts the app for a link, and `single_instance` hands
+//! the link to the running app.
 
 use crate::links::SCHEME;
 use std::io;

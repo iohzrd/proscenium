@@ -1,7 +1,6 @@
-//! The Svelte stage: the state of the stage the user is in and the stages followed users
-//! announce (`stage.svelte.ts`), the stage page with its landing and its room
-//! (`/stage` and `src/lib/stage`), the indicator shown on other pages
-//! (`StageIndicator.svelte`) and the live stage cards (`StageCard.svelte`).
+//! Stages: the state of the stage the user is in and the stages followed users announce,
+//! the stage page with its landing and its room, the indicator shown on other pages and
+//! the live stage cards.
 
 use crate::align::AlignLabel;
 use crate::app::open_stage;
@@ -45,8 +44,7 @@ const MAX_ENDED_STAGES: usize = 200;
 /// How long a failed command's message stays in the room.
 const TOAST_DURATION: Duration = Duration::from_secs(4);
 /// Below this window width the room shows the chat under the participants instead of
-/// beside them, and the reactions on a row of their own (the Svelte room's 640 px
-/// breakpoint, at which it hides the chat).
+/// beside them, and the reactions on a row of their own.
 const ROOM_NARROW_WIDTH: Rems = rems(40.);
 
 pub const QUICK_REACTIONS: [&str; 6] = [
@@ -566,7 +564,7 @@ impl LiveStage {
     }
 }
 
-/// How long ago a stage started, as the Svelte stage card says it.
+/// How long ago a stage started, as a stage card shows it.
 pub fn elapsed_label(started_at: u64, now: u64) -> String {
     let secs = now.saturating_sub(started_at) / 1000;
     if secs < 60 {
@@ -595,8 +593,8 @@ pub fn live_cards(model: &StageModel, cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// The Svelte right sidebar: the same cards under a "Live Stages" heading, beside every
-/// page of a wide window.
+/// The right sidebar: the same cards under a "Live Stages" heading, beside every page of
+/// a wide window.
 pub fn live_panel(model: &StageModel, cx: &App) -> Option<AnyElement> {
     if model.live.is_empty() {
         return None;
@@ -1742,7 +1740,7 @@ impl StageView {
             .into_any_element()
     }
 
-    /// A host's or co-host's actions for `target`, as the Svelte participant popover.
+    /// A host's or co-host's actions for `target`.
     fn actions(
         &self,
         target: &StageParticipant,
@@ -2476,7 +2474,7 @@ mod tests {
     }
 
     #[test]
-    fn elapsed_times_read_as_the_svelte_card_reads_them() {
+    fn elapsed_times_are_read() {
         let start = 1_000_000;
         assert_eq!(elapsed_label(start, start + 59_999), "just started");
         assert_eq!(elapsed_label(start, start + 60_000), "1m");

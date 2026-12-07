@@ -1,6 +1,6 @@
-//! The Activity page, as the Svelte notifications page: mentions, likes, replies, quotes,
-//! new followers and follow requests, newest first, with filters by kind. Notifications
-//! not yet read when they were loaded are marked out.
+//! The Activity page: mentions, likes, replies, quotes, new followers and follow
+//! requests, newest first, with filters by kind. Notifications not yet read when they
+//! were loaded are marked out.
 
 use crate::app::open_profile;
 use crate::cache::Cache;
@@ -23,7 +23,7 @@ use proscenium_types::{Notification, Post};
 use std::collections::{HashMap, HashSet};
 
 const PAGE_SIZE: usize = 30;
-/// Most notifications one refresh reads again, as in the Svelte page.
+/// Most notifications one refresh reads again.
 const REFRESH_MAX: usize = 90;
 
 /// The filters, by the kind they show, with their labels; `None` shows every kind.
@@ -821,7 +821,7 @@ mod tests {
             &format!("unread-{}", mentioned.id),
             cx
         ));
-        // The card shows no Reply or Quote, as the Svelte page.
+        // The card shows no Reply or Quote.
         assert!(!row_shows(window, &like, &format!("reply-{}", post.id), cx));
         assert!(!row_shows(window, &like, &format!("quote-{}", post.id), cx));
 

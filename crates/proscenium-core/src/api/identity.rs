@@ -69,7 +69,7 @@ pub async fn mark_seed_phrase_backed_up(state: &Arc<AppState>) -> CmdResult<()> 
 /// Returns `false` unless `checks` names at least `MIN_VERIFY_WORDS` distinct positions,
 /// all inside the phrase, and every word matches. After `MAX_FAILED_VERIFICATIONS` calls
 /// that returned `false`, further calls return an error until the app is restarted, so
-/// the command cannot be used to find the phrase word by word.
+/// the function cannot be used to find the phrase word by word.
 pub async fn verify_seed_phrase_words(
     state: &Arc<AppState>,
     checks: Vec<(usize, String)>,

@@ -1,4 +1,4 @@
-//! The Svelte welcome page, shown instead of the app while the user has no profile: it
+//! The welcome page, shown instead of the app while the user has no profile: it
 //! introduces the identity, shows the recovery phrase and checks that it was written
 //! down, recovers another identity from its phrase, and sets up the profile.
 
@@ -17,7 +17,7 @@ use gpui_kit::{
 use proscenium_core::api;
 use std::time::Duration;
 
-/// The discovery server the Svelte profile setup offers.
+/// The discovery server the profile setup offers by default.
 pub const DEFAULT_DISCOVERY_SERVER: &str = "https://discovery.identia.app";
 
 /// The discovery server the profile setup offers in place of the default one.

@@ -1,8 +1,8 @@
-//! One running app per user on Linux, as the Tauri app's `tauri-plugin-single-instance`:
-//! the first launch owns a well-known name on the session bus and serves an object
-//! there; a later launch hands its command-line arguments to that object and exits. The
-//! running app then comes to the front and opens the link among the arguments, which is
-//! how a `proscenium://` link reaches it once the desktop starts the app for the link.
+//! One running app per user on Linux: the first launch owns a well-known name on the
+//! session bus and serves an object there; a later launch hands its command-line
+//! arguments to that object and exits. The running app then comes to the front and opens
+//! the link among the arguments, which is how a `proscenium://` link reaches it once the
+//! desktop starts the app for the link.
 
 use crate::links::{self, Incoming};
 use tokio::sync::mpsc::UnboundedSender;

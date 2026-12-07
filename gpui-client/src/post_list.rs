@@ -89,8 +89,7 @@ impl PostList {
         self
     }
 
-    /// Leave out the author of each card, except on a repost of someone else's post, as
-    /// the Svelte profile does.
+    /// Leave out the author of each card, except on a repost of someone else's post.
     pub fn without_authors(mut self) -> Self {
         self.authors = false;
         self

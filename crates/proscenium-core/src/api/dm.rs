@@ -14,7 +14,7 @@ const MAX_DM_PAGE_LIMIT: usize = 200;
 /// Store a message to `to` and attempt delivery.
 ///
 /// Returns the stored message; `delivered` is true if the peer acknowledged it before
-/// this command returned. A message that was not acknowledged stays in the outbox and is
+/// this function returned. A message that was not acknowledged stays in the outbox and is
 /// sent again by the flush loop. Returns an error, and stores nothing, if `to` is not a
 /// canonical pubkey of another user, or if the content, attachments or `reply_to` are
 /// invalid or exceed the size limits.
@@ -144,8 +144,8 @@ pub async fn send_dm_signal(
 }
 
 /// Wake the outbox flush loop. The pass it starts also attempts messages whose retry
-/// delay has not elapsed. Returns before the pass runs; `dm-delivered` is emitted for
-/// each message a peer acknowledges.
+/// delay has not elapsed. Returns before the pass runs; `AppEvent::DmDelivered` is
+/// emitted for each message a peer acknowledges.
 pub async fn flush_dm_outbox(state: &Arc<AppState>) -> CmdResult<()> {
     state.dm().request_outbox_flush();
     Ok(())

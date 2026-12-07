@@ -1,12 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/proscenium-core", "crates/proscenium-types", "src-tauri"]
-exclude = ["gpui-client", "server"]
+members = ["crates/proscenium-core", "crates/proscenium-types", "gpui-client"]
+default-members = ["gpui-client"]
+exclude = ["server"]
 
 [workspace.package]
 edition = "2024"
-# Fixed: nothing reads the version of these crates. The Tauri app's version is in
-# src-tauri/tauri.conf.json.
 version = "0.0.0"
 
 [workspace.dependencies]
@@ -15,3 +14,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 
+# Reading QR codes from camera frames is several times slower unoptimized.
+[profile.dev.package.rxing]
+opt-level = 3
+
+# Converting and turning each video frame on Android.
+[profile.dev.package.yuv]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3

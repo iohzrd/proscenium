@@ -256,8 +256,8 @@ pub async fn verify_and_apply_post_tombstones(
     }
 }
 
-/// Emit `stage-announced` for a stage announcement received from `author` in a sync
-/// summary or a push, only if `author` is its host and signed it.
+/// Emit `AppEvent::StageAnnounced` for a stage announcement received from `author` in a
+/// sync summary or a push, only if `author` is its host and signed it.
 pub fn emit_verified_stage(stage: &StageAnnouncement, author: &str, host: &Host, label: &str) {
     if stage.host_pubkey != author {
         log::warn!("[{label}] ignored stage announcement with another host");
@@ -291,8 +291,8 @@ pub fn emit_verified_stage(stage: &StageAnnouncement, author: &str, host: &Host,
     });
 }
 
-/// Emit `stage-ended-remote` for the end of a stage received from `author` in a push,
-/// only if `author` is its host and signed it.
+/// Emit `AppEvent::StageEndedRemote` for the end of a stage received from `author` in a
+/// push, only if `author` is its host and signed it.
 pub fn emit_verified_stage_end(end: &StageEnd, author: &str, host: &Host, label: &str) {
     if end.host_pubkey != author {
         log::warn!("[{label}] ignored stage end with another host");

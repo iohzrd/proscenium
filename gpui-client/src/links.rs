@@ -1,7 +1,6 @@
-//! `proscenium://` links, as the Svelte layout's `handleDeepLink`: a link to a profile,
-//! `proscenium://profile/<pubkey>` (or `user/<pubkey>`) with an optional
-//! `transport=<node id>` that the profile follows through when the node knows no device
-//! of the user. Anything else is ignored.
+//! `proscenium://` links: a link to a profile, `proscenium://profile/<pubkey>` (or
+//! `user/<pubkey>`) with an optional `transport=<node id>` that the profile follows
+//! through when the node knows no device of the user. Anything else is ignored.
 //!
 //! Links reach the app as `Incoming` messages: from the platform (Android intents,
 //! macOS), from the command line, and from a second launch of the app on Linux
@@ -55,8 +54,8 @@ pub fn parse(link: &str) -> Option<ProfileLink> {
     })
 }
 
-/// The profile a scanned code names, as the Svelte `ScannerModal` reads it: as `parse`,
-/// but a code whose `transport` is not a node ID is refused rather than read without it.
+/// The profile a scanned code names: as `parse`, but a code whose `transport` is not a
+/// node ID is refused rather than read without it.
 pub fn parse_scanned(text: &str) -> Option<ProfileLink> {
     let link = parse(text)?;
     let named = Url::parse(text)
@@ -116,8 +115,7 @@ fn open(link: &str, cx: &mut App) {
     }
 }
 
-/// 64 lowercase hexadecimal digits: the text form of a public key or node ID, as the
-/// Svelte `isPubkeyFormat`.
+/// 64 lowercase hexadecimal digits: the text form of a public key or node ID.
 fn is_pubkey_format(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -127,7 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_links_as_the_svelte_layout_reads_them() {
+    fn profile_links_are_read() {
         let (a, b) = ("a".repeat(64), "0123456789abcdef".repeat(4));
         let link = |text: &str| parse(text);
         let profile = |pubkey: &str, transport: Option<&str>| {

@@ -7,8 +7,7 @@ use jiff::{Timestamp, ZonedDateTime};
 use std::io::Cursor;
 use std::ops::Range;
 
-/// Attachments up to this size are downloaded without the user asking, as in the Tauri
-/// frontend (`AUTO_FETCH_MAX_BYTES` in `src/lib/blobs.ts`).
+/// Attachments up to this size are downloaded without the user asking.
 pub const AUTO_FETCH_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Length of a hex pubkey.
@@ -86,8 +85,8 @@ impl AgeUnit {
     }
 }
 
-/// The units of `age`, largest first. The lengths and texts are those of the Svelte
-/// `Timeago` with `Intl.RelativeTimeFormat("en-US", { numeric: "auto" })`.
+/// The units of `age`, largest first, with the texts of
+/// `Intl.RelativeTimeFormat("en-US", { numeric: "auto" })`.
 const AGE_UNITS: [AgeUnit; 7] = [
     AgeUnit::new(365 * 86_400_000, "year", Some(("last year", "next year"))),
     AgeUnit::new(30 * 86_400_000, "month", Some(("last month", "next month"))),
@@ -98,10 +97,10 @@ const AGE_UNITS: [AgeUnit; 7] = [
     AgeUnit::new(1_000, "second", None),
 ];
 
-/// Age of a Unix-millisecond timestamp at `now_ms`, as the Svelte `Timeago` shows it, in
-/// the largest unit not longer than the distance between the two: `now`, `5 seconds
-/// ago`, `1 hour ago`, `yesterday`, `last week`, `in 2 minutes`, `next year`. Also the
-/// Unix-millisecond time at which that text changes next.
+/// Age of a Unix-millisecond timestamp at `now_ms`, in the largest unit not longer than
+/// the distance between the two: `now`, `5 seconds ago`, `1 hour ago`, `yesterday`, `last
+/// week`, `in 2 minutes`, `next year`. Also the Unix-millisecond time at which that text
+/// changes next.
 pub fn age(timestamp_ms: u64, now_ms: u64) -> (String, u64) {
     let past = now_ms >= timestamp_ms;
     let distance = now_ms.abs_diff(timestamp_ms);
@@ -141,8 +140,8 @@ pub fn age(timestamp_ms: u64, now_ms: u64) -> (String, u64) {
     (text, changes_at)
 }
 
-/// A Unix-millisecond timestamp's date and time in `tz`, as the Svelte `Timeago`'s title
-/// (`toLocaleString` in en-US): `12/6/2026, 3:13:20 PM`.
+/// A Unix-millisecond timestamp's date and time in `tz`, as `toLocaleString` formats it
+/// in en-US: `12/6/2026, 3:13:20 PM`.
 pub fn date_time(timestamp_ms: u64, tz: &TimeZone) -> String {
     zoned(timestamp_ms, tz)
         .strftime("%-m/%-d/%Y, %-I:%M:%S %p")
@@ -166,8 +165,8 @@ pub fn clock_time(timestamp_ms: u64, tz: &TimeZone) -> String {
     zoned(timestamp_ms, tz).strftime("%H:%M").to_string()
 }
 
-/// A day divider label, as in the Svelte conversation view: `Today`, `Yesterday`,
-/// `Mar 5`, or `Mar 5, 2024` outside the current year.
+/// A day divider label: `Today`, `Yesterday`, `Mar 5`, or `Mar 5, 2024` outside the
+/// current year.
 pub fn day_label(date: Date, today: Date) -> String {
     if date == today {
         "Today".into()
@@ -180,16 +179,15 @@ pub fn day_label(date: Date, today: Date) -> String {
     }
 }
 
-/// Most characters of a suggested file name, as in the Svelte `sanitizeFilename`.
+/// Most characters of a suggested file name.
 const MAX_FILENAME_CHARS: usize = 128;
 /// Most characters of an extension kept when a file name is shortened.
 const MAX_EXTENSION_CHARS: usize = 16;
 
 /// A file name to suggest when saving an attachment named `name` by its sender: the last
-/// path component without control or bidirectional formatting characters, with
-/// characters that Windows forbids replaced, without leading dots or spaces or trailing
-/// ones, and at most `MAX_FILENAME_CHARS` characters, keeping a short extension. As the
-/// Svelte `sanitizeFilename`.
+/// path component without control or bidirectional formatting characters, with characters
+/// that Windows forbids replaced, without leading dots or spaces or trailing ones, and at
+/// most `MAX_FILENAME_CHARS` characters, keeping a short extension.
 pub fn sanitize_filename(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let control_or_bidi = |c: char| matches!(c as u32, 0..=0x1f | 0x7f..=0x9f | 0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069);
@@ -393,8 +391,8 @@ mod tests {
 
     const PK: &str = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
 
-    /// The texts are those of `Intl.RelativeTimeFormat("en-US", { numeric: "auto" })` in
-    /// the Svelte `Timeago`. Each changes when its count does, or at the next larger unit.
+    /// The texts are those of `Intl.RelativeTimeFormat("en-US", { numeric: "auto" })`.
+    /// Each changes when its count does, or at the next larger unit.
     #[test]
     fn ages_change_when_their_count_does() {
         const S: u64 = 1_000;

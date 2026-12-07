@@ -21,8 +21,8 @@ pub const PCM_CHANNEL_CAPACITY: usize = 32;
 pub struct MicConfig {
     /// Input device name, or `None` for the default device.
     pub device: Option<String>,
-    /// Receives the open capture so the command layer can switch the device.
-    /// Cleared when the thread exits.
+    /// Receives the open capture so `api` can switch the device. Cleared when the thread
+    /// exits.
     pub shared_capture: SharedCapture,
     /// While set, the thread outputs zeros instead of the microphone signal.
     pub muted: Arc<AtomicBool>,

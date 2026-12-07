@@ -1,14 +1,8 @@
 .DS_Store
-node_modules
-/build
-/.svelte-kit
-/package
 /target/
 .env
 .env.*
 !.env.example
-vite.config.js.timestamp-*
-vite.config.ts.timestamp-*
 infra-resources.md
 docs/current-task.md
 identity.txt

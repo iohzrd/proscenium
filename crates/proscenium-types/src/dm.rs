@@ -91,8 +91,7 @@ pub struct AudioFrameHeader {
 }
 
 /// Call state emitted to the frontend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallState {
     /// Outgoing call ringing (waiting for answer).
     Ringing,
@@ -107,7 +106,7 @@ pub enum CallState {
 }
 
 /// Event payload emitted to the frontend for call state changes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct CallEvent {
     pub call_id: String,
     pub peer_pubkey: String,
@@ -116,7 +115,7 @@ pub struct CallEvent {
 
 // -- Frontend-facing types --
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ConversationMeta {
     pub peer_pubkey: String,
     pub last_message_at: u64,

@@ -1,7 +1,7 @@
 //! Where call and stage audio plays on Android: the earpiece, the speaker, or a wired or
-//! Bluetooth headset, as the Svelte client's picker of Android communication devices.
-//! Choosing one routes the audio there and restarts the streams of a call in progress.
-//! Android lists these devices from API 31; below that the list is empty.
+//! Bluetooth headset, from Android's communication devices. Choosing one routes the audio
+//! there and restarts the streams of a call in progress. Android lists these devices from
+//! API 31; below that the list is empty.
 
 use crate::node::Node;
 use gpui_kit::component::button::{Button, ButtonVariants};

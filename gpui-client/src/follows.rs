@@ -1,6 +1,6 @@
-//! The Follows page, as the Svelte one: whom the user follows (with following by Node
-//! ID, or by scanning a profile's QR code where there is a camera), who follows them,
-//! follow requests, and the muted and blocked users.
+//! The Follows page: whom the user follows (with following by Node ID, or by scanning a
+//! profile's QR code where there is a camera), who follows them, follow requests, and the
+//! muted and blocked users.
 
 use crate::app::{close_scanner, open_profile, reload_feed, show_scanner};
 use crate::cache::Cache;
@@ -57,7 +57,7 @@ impl Section {
     }
 }
 
-/// A message about the last action, as the Svelte page's toast.
+/// A message about the last action.
 struct Notice {
     text: SharedString,
     error: bool,
@@ -83,7 +83,7 @@ pub struct FollowsView {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Tell the user why a scan gave nothing to follow, as the Svelte scanner's error dialog.
+/// Tell the user why a scan gave nothing to follow.
 fn scan_error(message: &str, window: &mut Window, cx: &mut App) {
     let answer = window.prompt(PromptLevel::Warning, message, None, &["Close"], cx);
     cx.spawn(async move |_| {
@@ -151,7 +151,7 @@ impl FollowsView {
         cx.notify();
     }
 
-    /// Read every list again, as the Svelte page does each time it opens.
+    /// Read every list again, each time the page opens.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.load_follows(cx);
         self.load_followers(cx);
@@ -334,7 +334,7 @@ impl FollowsView {
         cx.notify();
     }
 
-    /// Open the scanner for a profile's QR code, as the Svelte `ScannerModal`.
+    /// Open the scanner for a profile's QR code.
     fn scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scan.is_some() {
             return;
@@ -362,9 +362,8 @@ impl FollowsView {
         show_scanner(scanner, cx);
     }
 
-    /// Read the profile link scanned, as the Svelte page's `handleScanned`: without a
-    /// device in the link, the first device of the user that the node knows; then ask
-    /// whether to follow.
+    /// Read the profile link scanned: without a device in the link, the first device of
+    /// the user that the node knows; then ask whether to follow.
     fn scanned(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ProfileLink { pubkey, transport }) = parse_scanned(text) else {
             scan_error("The scanned code is not an invite link.", window, cx);

@@ -59,14 +59,3 @@ png = "0.18"
 yuv = "0.8.21"
 iroh = "1.6"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal"] }
-
-# Reading QR codes from camera frames is several times slower unoptimized.
-[profile.dev.package.rxing]
-opt-level = 3
-
-# Converting and turning each video frame on Android.
-[profile.dev.package.yuv]
-opt-level = 3
-
-[profile.dev.package.image]
-opt-level = 3

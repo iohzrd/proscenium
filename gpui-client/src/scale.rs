@@ -167,10 +167,10 @@ pub fn count_badge(id: &str, count: usize, color: Hsla, child: impl IntoElement)
         .into_any_element()
 }
 
-/// `child` with `count` inside its right end, centered vertically, in `color`, or
-/// `child` alone when `count` is 0, for full-width buttons whose label is centered. Sized
-/// as the Tauri sidebar's unread count: 18 px tall at 16 px per rem. The number has the
-/// id `{id}-count` and no hitbox, so a click on it reaches `child`.
+/// `child` with `count` inside its right end, centered vertically, in `color`, or `child`
+/// alone when `count` is 0, for full-width buttons whose label is centered: 18 px tall at
+/// 16 px per rem. The number has the id `{id}-count` and no hitbox, so a click on it
+/// reaches `child`.
 pub fn count_at_end(id: &str, count: usize, color: Hsla, child: impl IntoElement) -> AnyElement {
     div()
         .relative()

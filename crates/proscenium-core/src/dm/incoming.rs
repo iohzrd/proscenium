@@ -66,9 +66,9 @@ impl DmHandler {
     /// stored, or for another payload if a conversation with the sender exists or the
     /// sender is followed, so signals from unknown identities add no rows.
     ///
-    /// A stored message is reported with `dm-received`. Its `notify` is set for a message
-    /// of a contact, and for the first message of a new stranger conversation within
-    /// `MAX_STRANGER_NOTIFICATIONS` per `STRANGER_WINDOW`.
+    /// A stored message is reported with `AppEvent::DmReceived`. Its `notify` is set for
+    /// a message of a contact, and for the first message of a new stranger conversation
+    /// within `MAX_STRANGER_NOTIFICATIONS` per `STRANGER_WINDOW`.
     ///
     /// `Ok(DmAck::Rejected)` means the envelope was refused. `Err` means a local failure
     /// (storage); no answer is sent, so the sender keeps the message queued.

@@ -1,8 +1,8 @@
-//! A test client for the Proscenium node, built on GPUI through gpui-kit.
+//! The client for the Proscenium node, built on GPUI through gpui-kit.
 //!
-//! It runs the node from `proscenium-core` on its own Tokio runtime and shows the pages of
-//! the Svelte client; see the README. On the desktop `run` starts it; on Android the
-//! vendored gpui-mobile supplies the platform and `android_main` starts it.
+//! It runs the node from `proscenium-core` on its own Tokio runtime and shows its pages;
+//! see the README. On the desktop `run` starts it; on Android the vendored gpui-mobile
+//! supplies the platform and `android_main` starts it.
 
 mod accent;
 mod activity;
@@ -77,9 +77,8 @@ const APP_NAME: &str = "Proscenium (GPUI)";
 /// The log filter (`env_logger` syntax) on desktop, where `RUST_LOG` replaces it, and on
 /// Android. Without a tracing subscriber, `tracing` logs the creation of a span, and each
 /// value recorded on it, as a `log` record at the span's level: with the span's target,
-/// or with `tracing::span` when it carries no field. iroh-gossip's error-level spans would
-/// be logged as errors for every connection, so those targets are turned off, as in the
-/// Tauri app.
+/// or with `tracing::span` when it carries no field. iroh-gossip's error-level spans
+/// would be logged as errors for every connection, so those targets are turned off.
 const LOG_FILTER: &str = "info,iroh=warn,iroh_relay=warn,iroh_gossip=off,tracing=off,zbus=warn";
 
 /// The node, started on a runtime that must outlive the application.
@@ -212,11 +211,10 @@ fn return_large_frees_to_the_system() {
 }
 
 /// Runs the desktop app. The data directory is `$PROSCENIUM_DATA_DIR`, or
-/// `com.proscenium.gpui` in the platform data directory, so it never shares an identity
-/// with the Tauri app. With the platform's data directory, on Linux, a launch while the
-/// app runs hands its arguments to the running app and exits (`single_instance`), and
-/// the app registers itself as the handler of `proscenium://` links (`scheme`); an app
-/// on a data directory of its own does neither.
+/// `com.proscenium.gpui` in the platform data directory. With the platform's data
+/// directory, on Linux, a launch while the app runs hands its arguments to the running
+/// app and exits (`single_instance`), and the app registers itself as the handler of
+/// `proscenium://` links (`scheme`); an app on a data directory of its own does neither.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn run() -> Result<(), Error> {
     use gpui_kit::{Bounds, TitlebarOptions, WindowBounds, px, size};

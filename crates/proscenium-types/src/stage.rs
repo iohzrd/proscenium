@@ -337,7 +337,7 @@ impl FromStr for StageTicket {
 }
 
 /// Current state snapshot for a Stage participant (sent to frontend).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct StageParticipant {
     /// Master pubkey.
     pub pubkey: String,
@@ -352,7 +352,7 @@ pub struct StageParticipant {
 
 /// Full room state snapshot delivered to the frontend on join or change.
 /// `host_pubkey` and `my_pubkey` are master pubkeys.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct StageState {
     pub stage_id: String,
     pub title: String,
@@ -369,10 +369,9 @@ pub struct StageState {
     pub hand_raised: bool,
 }
 
-/// Events emitted to the Tauri frontend on the "stage-event" channel.
-/// Every `pubkey` is a master pubkey.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+/// A change in the stage the local user is in, emitted to the frontend. Every `pubkey` is
+/// a master pubkey.
+#[derive(Debug, Clone)]
 pub enum StageEvent {
     /// Full state snapshot (on join or after a role change).
     StateSnapshot(StageState),

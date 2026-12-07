@@ -29,14 +29,14 @@ const PAGE_SIZE: usize = 50;
 
 /// Bound on remembered delivery notices whose message is not in the list yet.
 const MAX_DELIVERED_EARLY: usize = 200;
-/// Most bytes of message text the core sends, as the Svelte message composer counts.
+/// Most bytes of message text the core sends.
 const MAX_MESSAGE_BYTES: usize = 10_000;
 
 /// An own message without a delivery acknowledgement this long after it was sent is shown
-/// as failed, with a retry, as in the Svelte view.
+/// as failed, with a retry.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The shortest time between two typing signals to the peer, as in the Svelte view.
+/// The shortest time between two typing signals to the peer.
 const TYPING_SIGNAL_INTERVAL: Duration = Duration::from_secs(3);
 
 /// How long the peer is shown typing after their last typing signal.
@@ -412,8 +412,7 @@ impl MessagesView {
     }
 
     /// While the open conversation is on screen in the active window, mark it read and
-    /// send the peer a read receipt for the newest of their messages that was unread, as
-    /// the Svelte conversation view does.
+    /// send the peer a read receipt for the newest of their messages that was unread.
     fn report_read(&mut self, cx: &mut Context<Self>) {
         let Some(peer) = self.active.clone() else {
             return;

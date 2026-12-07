@@ -27,7 +27,7 @@ mod state;
 mod storage;
 mod sync;
 mod tasks;
-pub mod util;
+mod util;
 
 pub use setup::{shutdown, start};
 pub use state::AppState;

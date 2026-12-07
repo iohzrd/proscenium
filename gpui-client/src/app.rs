@@ -49,7 +49,7 @@ const TAB_BAR_HEIGHT: Rems = rems(3.5);
 /// Most pages kept for going back.
 const MAX_HISTORY: usize = 20;
 
-/// How often the node's status is read again, as in the Svelte client.
+/// How often the node's status is read again.
 const STATUS_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
@@ -972,8 +972,8 @@ impl Render for AppView {
             return root.child(acceptance.clone()).into_any_element();
         }
 
-        // As the Svelte client's mobile header and `BottomNav`: five pages in a bar below
-        // the page, and the user's profile, Follows and Preferences in its More menu.
+        // A narrow window: five pages in a bar below the page, and the user's profile,
+        // Follows and Preferences in its More menu.
         if window.viewport_size().width < NARROW_WIDTH.to_pixels(rem) {
             let header = h_flex()
                 .w_full()
@@ -1429,8 +1429,8 @@ pub mod tests {
         assert!(!shows(window, "relay-banner", cx));
     }
 
-    /// A narrow window has the Svelte client's mobile layout: five pages in a bar along
-    /// the bottom, and the others in its More menu.
+    /// A narrow window has five pages in a bar along the bottom, and the others in its
+    /// More menu.
     #[gpui_kit::test]
     fn a_narrow_window_navigates_from_a_bottom_bar(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);

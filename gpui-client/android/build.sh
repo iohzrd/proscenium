@@ -11,6 +11,8 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 client=$(dirname "$here")
+# gpui-client is a member of the repository's workspace, which builds into its target/.
+target_dir=$(dirname "$client")/target
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
 ndk=${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)}
 bin=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
@@ -48,7 +50,7 @@ for abi in "${abis[@]}"; do
     mkdir -p "$here/app/src/main/jniLibs/$abi"
     "$bin/llvm-strip" --strip-debug \
         -o "$here/app/src/main/jniLibs/$abi/libproscenium_gpui.so" \
-        "$client/target/$target/$profile/libproscenium_gpui.so"
+        "$target_dir/$target/$profile/libproscenium_gpui.so"
 done
 
 # Android's own emoji font is COLRv1, which the text system cannot draw; gpui-mobile loads

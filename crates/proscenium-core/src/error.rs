@@ -1,7 +1,6 @@
 /// Unified error type for the entire application.
 ///
 /// Every layer (storage, service, API) returns `Result<T, AppError>`.
-/// The manual `Serialize` impl converts it to a plain string for the frontend.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     // -- storage / database --
@@ -91,16 +90,7 @@ impl From<&str> for AppError {
     }
 }
 
-impl serde::Serialize for AppError {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::ser::Serializer,
-    {
-        serializer.serialize_str(&self.to_string())
-    }
-}
-
-/// Shorthand used by all command return types.
+/// `Result` with `AppError`, returned by the `api` functions.
 pub type CmdResult<T> = Result<T, AppError>;
 
 #[cfg(test)]
@@ -117,13 +107,6 @@ mod tests {
     fn error_from_str() {
         let err = AppError::from("bad input");
         assert_eq!(err.to_string(), "bad input");
-    }
-
-    #[test]
-    fn error_serializes_to_string() {
-        let err = AppError::Other("test error".into());
-        let json = serde_json::to_string(&err).unwrap();
-        assert_eq!(json, r#""test error""#);
     }
 
     #[test]

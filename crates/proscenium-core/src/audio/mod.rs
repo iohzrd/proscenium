@@ -16,10 +16,9 @@ pub use transport::{TAG_CHECKPOINT, TAG_NORMAL, WireFrame, read_audio_frame, wri
 
 use capture::device_name;
 use cpal::traits::HostTrait;
-use serde::Serialize;
 use std::collections::HashSet;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct AudioDevice {
     pub name: String,
     pub is_default: bool,

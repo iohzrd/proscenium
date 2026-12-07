@@ -1,8 +1,7 @@
-//! The QR code scanner, as the Svelte `QrScanner` with tauri-plugin-barcode-scanner,
-//! which only the mobile apps have: the camera's picture over the whole window, dimmed
-//! around a viewfinder, with a hint and Cancel. It reports the text of the first QR code
-//! it reads anywhere in the picture, or why there is no scan. The camera runs while the
-//! scanner is open.
+//! The QR code scanner: the camera's picture over the whole window, dimmed around a
+//! viewfinder, with a hint and Cancel. It reports the text of the first QR code it reads
+//! anywhere in the picture, or why there is no scan. The camera runs while the scanner is
+//! open.
 //!
 //! The camera is a `Camera` global, which the Android app sets (`Camera::android`) and the
 //! tests set to frames of their own; without it there is no scanner. Frames are read with
@@ -315,7 +314,6 @@ async fn scan(
 
 impl Render for Scanner {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The Svelte scanner's --overlay-medium, --overlay-light and --overlay-white-faint.
         let dim = rgba(0x0c0a08b3);
         let button = rgba(0x0c0a0899);
         let button_border = rgba(0xffffff4d);

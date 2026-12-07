@@ -7,11 +7,11 @@
 - **ALWAYS** thoroughly and completely research the APIs/libraries relevant to the task at hand BEFORE writing ANY code.
 - **NEVER USE EMOJIS** in code or commits.
 - Always use latest dependency versions possible.
-- Always run code formatters before committing (`cargo fmt` for backend, `npm run check` and `npx prettier --plugin prettier-plugin-svelte --write "src/**/*.{ts,svelte}" 2>&1` for frontend).
+- Always run code formatters before committing (`cargo fmt --all`).
 - Always run `cargo clippy --workspace --all-targets -- -D warnings` before committing and fix any warnings.
 - Always omit Claude signature when writing commit messages.
 - Always follow Rust idioms and best practices.
-- Always follow the idioms and best practices of the project dependencies (e.g Tokio, Tauri, etc).
+- Always follow the idioms and best practices of the project dependencies (e.g Tokio, GPUI, etc).
 
 ## Task Continuity (anti-compaction-drift)
 

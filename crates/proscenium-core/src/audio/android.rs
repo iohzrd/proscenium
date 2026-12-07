@@ -15,10 +15,8 @@ use jni::strings::JNIStr;
 #[cfg(target_os = "android")]
 use jni::{Env, JValue, JValueOwned, JavaVM, jni_sig, jni_str};
 
-use serde::Serialize;
-
 /// A communication audio endpoint returned by `getAvailableCommunicationDevices`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct CommAudioDevice {
     /// Android AudioDeviceInfo ID.
     pub id: i32,

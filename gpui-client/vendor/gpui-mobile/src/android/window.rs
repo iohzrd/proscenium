@@ -2159,9 +2159,15 @@ mod tests {
 
         let seen = seen.lock();
         assert_eq!(seen.len(), 3);
-        assert_eq!((seen[0].0.top, seen[0].0.bottom, seen[0].1.bottom), (68.0, 32.0, 0.0));
+        assert_eq!(
+            (seen[0].0.top, seen[0].0.bottom, seen[0].1.bottom),
+            (68.0, 32.0, 0.0)
+        );
         assert_eq!((seen[1].0.bottom, seen[1].1.bottom), (32.0, 450.0));
-        assert_eq!((seen[2].0.top, seen[2].0.bottom, seen[2].1.bottom), (0.0, 0.0, 0.0));
+        assert_eq!(
+            (seen[2].0.top, seen[2].0.bottom, seen[2].1.bottom),
+            (0.0, 0.0, 0.0)
+        );
     }
 
     #[test]

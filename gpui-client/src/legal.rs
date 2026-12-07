@@ -1,5 +1,5 @@
-//! The terms of use and the privacy policy (`docs/`), shown as the Svelte client's
-//! `src/lib/legal` shows them, and the acceptance the app asks for before it is used.
+//! The terms of use and the privacy policy (`docs/`), and the acceptance the app asks for
+//! before it is used.
 
 use crate::node::Node;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -330,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn documents_are_parsed_as_the_svelte_client_parses_them() {
+    fn documents_are_parsed() {
         let source = "# Title\n\nLast updated: 2026-01-02\n\nFirst line\nsecond line.\n\
                       ## Heading\n- one\n  continued\n- two\nAfter the list.\n\n  \n## End\n";
         assert_eq!(

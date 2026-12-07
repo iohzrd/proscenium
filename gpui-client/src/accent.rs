@@ -1,5 +1,5 @@
-//! The accent colors of the Svelte client (`src/lib/accent.ts`), applied to
-//! gpui-component's theme: primary buttons, switches, focus rings and links.
+//! The accent colors, applied to gpui-component's theme: primary buttons, switches, focus
+//! rings and links.
 
 use gpui_kit::component::theme::Theme;
 use gpui_kit::{App, Hsla, rgb, white};
@@ -79,7 +79,7 @@ pub const ACCENTS: [Accent; 7] = [
     },
 ];
 
-/// The accent used until the user picks one, as in the Svelte client.
+/// The accent used until the user picks one.
 pub const DEFAULT_ACCENT: &str = "red";
 
 /// The accent named `name`, or the default for an unknown name.
@@ -91,9 +91,9 @@ pub fn accent(name: &str) -> &'static Accent {
         .expect("the default accent is listed")
 }
 
-/// Color the theme with the accent named `name`. Text on the accent is white, as the
-/// Svelte client's `--text-on-accent`. `Theme::update` carries the colors into the
-/// theme's tokens, which gpui-component's buttons read, and redraws every window.
+/// Color the theme with the accent named `name`. Text on the accent is white.
+/// `Theme::update` carries the colors into the theme's tokens, which gpui-component's
+/// buttons read, and redraws every window.
 pub fn apply(name: &str, cx: &mut App) {
     let accent = accent(name);
     let (color, hover): (Hsla, Hsla) = (rgb(accent.accent).into(), rgb(accent.hover).into());

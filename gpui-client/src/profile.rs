@@ -70,8 +70,7 @@ pub struct ProfileView {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Which of a user's posts the profile lists, by their attachments, as in the Svelte
-/// profile.
+/// Which of a user's posts the profile lists, by their attachments.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MediaFilter {
     All,
@@ -388,8 +387,8 @@ impl ProfileView {
         &self.pubkey
     }
 
-    /// Follow the user through `node_id` when the node knows no device of theirs, as
-    /// the Svelte profile does with its `transport` parameter.
+    /// Follow the user through `node_id` when the node knows no device of theirs: the
+    /// `transport` parameter of a profile link.
     pub fn set_transport_hint(&mut self, node_id: String) {
         self.transport_hint = Some(node_id);
     }

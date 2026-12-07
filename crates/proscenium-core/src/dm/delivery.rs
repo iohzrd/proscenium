@@ -147,8 +147,8 @@ impl DmHandler {
     ///
     /// Returns true if the peer acknowledged the message within that time. Otherwise the
     /// attempt continues in a background task; an undelivered message stays in the outbox
-    /// and `dm-delivered` is emitted when a later attempt succeeds.
-    /// Returns an error, and stores nothing, if the message exceeds a size limit.
+    /// and `AppEvent::DmDelivered` is emitted when a later attempt succeeds. Returns an
+    /// error, and stores nothing, if the message exceeds a size limit.
     pub async fn send_dm(&self, message: &StoredMessage) -> Result<bool, AppError> {
         let direct_message = DirectMessage {
             id: message.id.clone(),
@@ -309,8 +309,8 @@ impl DmHandler {
         }
     }
 
-    /// Mark a message the local user sent to `peer_pubkey` as delivered, remove its outbox
-    /// entry and emit `dm-delivered`.
+    /// Mark a message the local user sent to `peer_pubkey` as delivered, remove its
+    /// outbox entry and emit `AppEvent::DmDelivered`.
     async fn mark_delivered(&self, peer_pubkey: &str, message_id: &str) {
         let my_pubkey = self.identity.read().await.master_pubkey.clone();
         let conv_id = Storage::conversation_id(&my_pubkey, peer_pubkey);

@@ -61,8 +61,8 @@ pub(crate) fn require_pubkey(pubkey: &str) -> CmdResult<()> {
 }
 
 /// Cursor for a page ordered by `(timestamp, id)` descending, from the `before` and
-/// `before_id` command arguments. Without `before_id` the page starts at the first row
-/// with a smaller timestamp.
+/// `before_id` arguments. Without `before_id` the page starts at the first row with a
+/// smaller timestamp.
 pub(crate) fn before_cursor(
     before: Option<u64>,
     before_id: Option<String>,
@@ -71,8 +71,8 @@ pub(crate) fn before_cursor(
 }
 
 /// Cursor for a page ordered by `(timestamp, id)` ascending, from the `after` and
-/// `after_id` command arguments. Without `after_id` the page starts at the first row
-/// with a greater timestamp.
+/// `after_id` arguments. Without `after_id` the page starts at the first row with a
+/// greater timestamp.
 pub(crate) fn after_cursor(after: Option<u64>, after_id: Option<String>) -> Option<(u64, String)> {
     after.map(|timestamp| {
         (

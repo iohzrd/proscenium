@@ -358,9 +358,9 @@ impl PeerHandler {
     /// Serve one link request: check the secret and remove the session, then run
     /// `confirm_and_send`.
     ///
-    /// Emits `device-link-progress`: `confirming` before the code dialog, then `declined`
-    /// or `failed` if the link did not complete. A request refused before the dialog emits
-    /// nothing, so it does not end a link whose dialog is shown.
+    /// Emits `AppEvent::DeviceLinkProgress`: `Confirming` before the code dialog, then
+    /// `Declined` or `Failed` if the link did not complete. A request refused before the
+    /// dialog emits nothing, so it does not end a link whose dialog is shown.
     async fn serve_link_request(
         &self,
         send: SendStream,
@@ -501,10 +501,10 @@ impl PeerHandler {
     /// New-device side of device linking.
     ///
     /// Generates the transport key of the new identity, connects to the device named in
-    /// `payload`, sends the secret and the NodeId of that key, emits `device-link-code`
-    /// with the `link_code` to compare, and receives and validates the link bundle.
-    /// Returns the keys of the identity to install and the bundle (with
-    /// `master_secret_key` cleared). Writes nothing to disk.
+    /// `payload`, sends the secret and the NodeId of that key, emits
+    /// `AppEvent::DeviceLinkCode` with the `link_code` to compare, and receives and
+    /// validates the link bundle. Returns the keys of the identity to install and the
+    /// bundle (with `master_secret_key` cleared). Writes nothing to disk.
     pub async fn request_link(
         &self,
         endpoint: &Endpoint,

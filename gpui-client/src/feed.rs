@@ -17,7 +17,7 @@ use proscenium_types::Post;
 use std::time::{Duration, Instant};
 
 const PAGE_SIZE: usize = 30;
-/// Most posts one refresh reads again, as in the Svelte feed.
+/// Most posts one refresh reads again.
 const REFRESH_MAX: usize = 100;
 /// How often the feed asks for a sync of every followed user while the window is active.
 const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(600);
@@ -25,8 +25,8 @@ const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(600);
 const ACTIVATION_SYNC_MIN_INTERVAL: Duration = Duration::from_secs(60);
 /// Within this time of the last sync request, Refresh only reads the feed again.
 const SYNC_REQUEST_MIN_INTERVAL: Duration = Duration::from_secs(10);
-/// How far a pull shows past which releasing it refreshes the feed, as in the Svelte
-/// feed. A pull shows half the distance the finger moved, up to `PULL_MAX`.
+/// How far a pull shows past which releasing it refreshes the feed. A pull shows half the
+/// distance the finger moved, up to `PULL_MAX`.
 const PULL_THRESHOLD: Pixels = px(80.);
 const PULL_MAX: Pixels = px(120.);
 

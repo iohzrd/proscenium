@@ -1,5 +1,5 @@
-//! The profile QR code, as the Svelte profile's QR dialog: a `proscenium://` link to the
-//! profile, encoded with error correction level H like `@svelte-put/qr`'s default.
+//! The profile QR code: a `proscenium://` link to the profile, encoded with error
+//! correction level H.
 
 use crate::scale;
 use gpui_kit::component::button::Button;
@@ -19,7 +19,7 @@ const QUIET_ZONE: usize = 4;
 /// Largest side of the drawn code, quiet zone included, at the default interface scale.
 const MAX_SIDE: f32 = 240.;
 
-/// The link the Svelte profile encodes: the profile's public key and, when known, the
+/// The link a profile's QR code encodes: the profile's public key and, when known, the
 /// first of its devices' node IDs, each escaped as JavaScript's `encodeURIComponent`.
 pub fn profile_link(pubkey: &str, node_id: Option<&str>) -> String {
     let link = format!("proscenium://profile/{}", encode_uri_component(pubkey));

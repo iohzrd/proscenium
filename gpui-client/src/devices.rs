@@ -1,6 +1,6 @@
-//! The Svelte devices page (`/preferences/devices`): the devices of the identity, removing
-//! one, enrolling a new device with a link code, and joining another device's identity
-//! with a link code scanned, where there is a camera, or pasted.
+//! The devices page, opened from Preferences: the devices of the identity, removing one,
+//! enrolling a new device with a link code, and joining another device's identity with a
+//! link code scanned, where there is a camera, or pasted.
 
 use crate::align::AlignLabel;
 use crate::app::{close_scanner, go_back, show_scanner};
@@ -24,10 +24,10 @@ use proscenium_types::{DeviceEntry, LinkQrPayload, is_valid_pubkey, now_millis, 
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The longest relay URL a pasted link code may name, as in the Svelte scanner.
+/// The longest relay URL a link code may name.
 const MAX_RELAY_URL_LENGTH: usize = 2048;
-/// JavaScript's `Number.MAX_SAFE_INTEGER`, the largest expiry the Svelte scanner takes.
-const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+/// The latest expiry a link code may name, in Unix ms: 2^53 - 1.
+const MAX_EXPIRY: u64 = (1 << 53) - 1;
 
 /// A link secret: 32 bytes in base64, standard or URL-safe, with at most one padding
 /// character.
@@ -39,7 +39,7 @@ fn is_secret(secret: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"+/_-".contains(&b))
 }
 
-/// A relay URL the Svelte scanner takes: not too long, and http or https.
+/// A relay URL a link code may name: not too long, and http or https.
 fn is_relay_url(url: &str) -> bool {
     url.len() <= MAX_RELAY_URL_LENGTH
         && ["https://", "http://"].iter().any(|scheme| {
@@ -49,15 +49,15 @@ fn is_relay_url(url: &str) -> bool {
         })
 }
 
-/// The link code in `text`, checked as the Svelte scanner checks it, or the reason it is
-/// refused. The node checks it again before linking.
+/// The link code in `text`, or the reason it is refused. The node checks it again before
+/// linking.
 pub fn parse_link_code(text: &str, now: u64) -> Result<LinkQrPayload, &'static str> {
     const NOT_A_CODE: &str = "Not a device link code.";
     let payload: LinkQrPayload = serde_json::from_str(text).map_err(|_| NOT_A_CODE)?;
     if !is_valid_pubkey(&payload.node_id)
         || !is_secret(&payload.secret)
         || !payload.relay_url.as_deref().is_none_or(is_relay_url)
-        || payload.expires_at > MAX_SAFE_INTEGER
+        || payload.expires_at > MAX_EXPIRY
     {
         return Err(NOT_A_CODE);
     }
@@ -290,9 +290,8 @@ impl DevicesView {
         .detach();
     }
 
-    /// Scan the link code shown on the other device, as the Svelte `LinkScannerModal`:
-    /// a code read goes on to the confirmation, and one refused, or no scan, to the
-    /// dialog that takes a pasted code.
+    /// Scan the link code shown on the other device: a code read goes on to the
+    /// confirmation, and one refused, or no scan, to the dialog that takes a pasted code.
     fn scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.linking || self.join.is_some() || self.scan.is_some() {
             return;
@@ -1018,7 +1017,7 @@ mod tests {
     }
 
     #[test]
-    fn pasted_link_codes_are_checked_as_the_svelte_scanner_does() {
+    fn pasted_link_codes_are_checked() {
         let node_id = iroh::SecretKey::generate().public().to_string();
         let secret = "A".repeat(43);
         let now = 1_000;
@@ -1061,12 +1060,7 @@ mod tests {
                 "2000",
             ),
             code_text(&node_id, &secret, "null", "2000.5"),
-            code_text(
-                &node_id,
-                &secret,
-                "null",
-                &(MAX_SAFE_INTEGER + 1).to_string(),
-            ),
+            code_text(&node_id, &secret, "null", &(MAX_EXPIRY + 1).to_string()),
         ];
         for text in refused {
             assert_eq!(

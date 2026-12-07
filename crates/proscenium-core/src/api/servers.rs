@@ -57,7 +57,7 @@ pub(crate) fn normalize_server_url(input: &str) -> CmdResult<String> {
 
 /// Normalize `url` and return it if the `servers` table has a row for it.
 ///
-/// Every command that sends a request to an existing server resolves its URL here, so
+/// Every function that sends a request to an existing server resolves its URL here, so
 /// requests go only to servers the user added with `add_server`.
 async fn stored_server_url(storage: &Storage, url: &str) -> CmdResult<String> {
     let url = normalize_server_url(url)?;
@@ -489,9 +489,9 @@ pub async fn sync_profile_to_server(state: &Arc<AppState>, url: String) -> CmdRe
 
 /// Send the stored own profile to a server the user is listed on, as a signed
 /// `ProfileUpdateRequest`, and record its `updated_at` and the time as accepted by that
-/// server. Called from `save_my_profile`, `register_with_server`, the
-/// `sync_profile_to_server` command and the task that sends the profile to servers that
-/// lack its current version or did not receive it within `SERVER_PROFILE_REFRESH`.
+/// server. Called from `save_my_profile`, `register_with_server`,
+/// `sync_profile_to_server` and the task that sends the profile to servers that lack its
+/// current version or did not receive it within `SERVER_PROFILE_REFRESH`.
 ///
 /// The server answers 410 if it expired the registration for inactivity; then the
 /// registration is sent again with the stored visibility, and the profile after it. It

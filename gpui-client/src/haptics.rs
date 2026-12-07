@@ -1,5 +1,4 @@
-//! Haptic feedback on Android, with the waveforms of Tauri's haptics plugin, which the
-//! Svelte client uses. Elsewhere these do nothing.
+//! Haptic feedback on Android. Elsewhere these do nothing.
 
 use gpui_kit::App;
 

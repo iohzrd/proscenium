@@ -4,37 +4,12 @@ on:
   push:
     branches: ['**']
   pull_request:
-  # The release workflow runs these jobs before it builds.
-  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  frontend:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: lts/*
-          cache: npm
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Svelte check
-        run: npm run check
-
-      - name: Prettier check
-        run: npx prettier --plugin prettier-plugin-svelte --check "src/**/*.{ts,svelte}"
-
-      - name: Audit runtime dependencies
-        run: npm audit --omit=dev --audit-level=high
-
-  client:
+  workspace:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -42,7 +17,11 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev
+          # GStreamer builds the client's player and plays the test clips; the single
+          # instance tests start dbus-daemon, and the scheme test runs desktop-file-validate.
+          sudo apt-get install -y libasound2-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good dbus desktop-file-utils
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
@@ -102,7 +81,7 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
 
-      - name: Audit client dependencies
+      - name: Audit workspace dependencies
         run: cargo audit --file Cargo.lock
 
       - name: Audit server dependencies

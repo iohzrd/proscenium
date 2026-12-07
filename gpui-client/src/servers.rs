@@ -1,6 +1,6 @@
-//! The Servers page, as the Svelte one: the discovery servers the user added, with
-//! adding and removing them, and a server's details: its statistics, registration with
-//! a visibility, trending tags and recent posts.
+//! The Servers page: the discovery servers the user added, with adding and removing them,
+//! and a server's details: its statistics, registration with a visibility, trending tags
+//! and recent posts.
 
 use crate::align::AlignLabel;
 use crate::app::open_profile;
@@ -17,7 +17,7 @@ use proscenium_core::api;
 use proscenium_types::{ServerEntry, ServerFeedPost, ServerInfo, TrendingHashtag, short_id};
 use std::collections::HashSet;
 
-/// Recent posts and trending tags shown for a server, as in the Svelte page.
+/// Recent posts and trending tags shown for a server.
 const FEED_LIMIT: i64 = 20;
 const TRENDING_LIMIT: i64 = 10;
 
@@ -26,8 +26,8 @@ fn is_unencrypted(url: &str) -> bool {
     url.trim().to_lowercase().starts_with("http://")
 }
 
-/// Whether `url` is an absolute http or https URL with a host, as the Svelte page
-/// checks before asking the node, which checks again.
+/// Whether `url` is an absolute http or https URL with a host, checked before asking the
+/// node, which checks again.
 fn is_server_url(url: &str) -> bool {
     let lower = url.to_lowercase();
     let rest = lower
@@ -48,7 +48,7 @@ fn dedupe<T>(list: Vec<T>, key: impl Fn(&T) -> &str) -> Vec<T> {
         .collect()
 }
 
-/// A message about the last action, as the Svelte page's toast.
+/// A message about the last action.
 struct Notice {
     text: SharedString,
     error: bool,
@@ -107,7 +107,7 @@ impl ServersView {
         }
     }
 
-    /// Read the server list again and show the list, as opening the Svelte page does.
+    /// Read the server list again and show the list.
     pub fn open(&mut self, cx: &mut Context<Self>) {
         self.close_detail(cx);
         self.notice = None;

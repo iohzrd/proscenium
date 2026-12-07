@@ -22,7 +22,7 @@ pub enum EditorEvent {
     Cancelled,
 }
 
-/// The choices of who sees the user's posts, as in the Svelte visibility picker.
+/// The choices of who sees the user's posts.
 const VISIBILITIES: [(Visibility, &str, &str); 3] = [
     (
         Visibility::Public,
@@ -48,8 +48,8 @@ struct AvatarBlob {
     ticket: String,
 }
 
-/// The first setup of the profile, as the Svelte welcome page's form: it also offers to
-/// add a discovery server and register with it.
+/// The first setup of the profile, on the welcome page: it also offers to add a discovery
+/// server and register with it.
 struct Setup {
     /// The discovery server offered.
     server: String,
@@ -60,7 +60,7 @@ struct Setup {
 }
 
 impl Setup {
-    /// The server's host, as the Svelte form names it.
+    /// The server's host, as the form names it.
     fn host(&self) -> &str {
         let rest = self
             .server

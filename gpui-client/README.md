@@ -1,23 +1,20 @@
 # proscenium-gpui
 
-A test client for the Proscenium node, for the desktop and Android, built on [GPUI](https://www.gpui.rs) through
-[gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component). It exists
-to judge whether GPUI can replace the Tauri webview. It is not a product, but it does
-what the Svelte client does: the home feed, the post composer, notifications, direct
-messages, discovery servers (their users, posts and tags, and registering with them),
-follows, preferences, linked devices, profiles (with editing one's own), post threads,
-video and audio attachments, calls and stages.
+The Proscenium client, for the desktop and Android, built on [GPUI](https://www.gpui.rs)
+through [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component):
+the home feed, the post composer, notifications, direct messages, discovery servers (their
+users, posts and tags, and registering with them), follows, preferences, linked devices,
+profiles (with editing one's own), post threads, video and audio attachments, calls and
+stages.
 
-The crate is outside the Cargo workspace (like `server/`) and has its own lockfile, so the
-GPUI dependency tree does not reach the Tauri app. On Android the platform comes from
-`vendor/gpui-mobile`, a fork of gpui-mobile moved to the client's GPUI (its README lists
-the changes).
+The crate is the default member of the repository's Cargo workspace; its vendored crates
+are excluded from the members. On Android the platform comes from `vendor/gpui-mobile`, a
+fork of gpui-mobile moved to the client's GPUI (its README lists the changes).
 
 ## Run
 
 ```sh
-cd gpui-client
-cargo run
+cargo run    # in the repository root or in gpui-client/
 ```
 
 Video and audio play through GStreamer, so the GStreamer 1.x libraries (with
@@ -26,15 +23,14 @@ installed to build and run on desktop. On Android they play through Android's
 `MediaPlayer`.
 
 The node's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.gpui` under
-the platform data directory, so the client never shares an identity with the Tauri app.
+the platform data directory.
 
-On Linux, with the platform data directory, the client runs once per user: a second
-launch hands its arguments to the running client over the session bus and exits. It
-also makes itself the handler of `proscenium://` links each time it starts, as the
-Tauri app does: it writes `com.proscenium.gpui.handler.desktop` to
-`~/.local/share/applications` and runs `xdg-mime default`, which takes the links over
-from the Tauri app. A client run with `$PROSCENIUM_DATA_DIR` does neither, so it can run
-beside another one.
+On Linux, with the platform data directory, the client runs once per user: a second launch
+hands its arguments to the running client over the session bus and exits. It also makes
+itself the handler of `proscenium://` links each time it starts: it writes
+`com.proscenium.gpui.handler.desktop` to `~/.local/share/applications` and runs `xdg-mime
+default`. A client run with `$PROSCENIUM_DATA_DIR` does neither, so it can run beside
+another one.
 
 ### Android
 
@@ -107,150 +103,138 @@ plays through a fakesink.
   poll. `GpuiFrontend` implements `proscenium_core::host::Frontend` by sending events,
   confirmations and restart requests over a channel that the window's task drains.
 - `app.rs`: navigation (a sidebar, with `scale::count_at_end` counting unread
-  notifications and messages inside the right end of the Activity and Messages buttons;
-  in a window narrower than 600 px at the default interface size, the Svelte `BottomNav`:
-  Feed, Activity, Messages, Discover and Stage in a bar along the bottom, with
-  `scale::count_badge` over the icons' top right corners, and the own profile, Follows
-  and Preferences in its More menu),
-  the
-  node event loop, confirmations (`Window::prompt`) and restart (`App::restart`). The root
-  view is padded by `Window::insets()`, which is zero on desktop. Views anywhere in the
-  window open a profile or a thread through `app::open_profile` and `app::open_thread`,
-  which reach the app view through a GPUI `Global`. Each opened profile or thread is a
-  page carrying its own view entity, and Back returns through a history of up to 20
-  pages; the sidebar buttons start a new history. Updates (own posts written anywhere,
-  through `app::posted`; posts from the network; reposts; deletions) go to the feed and
-  to every profile and thread in the history, so going back shows them current.
-  The relay connection (`api::get_node_status`, read every 10 seconds as the Svelte
-  layout does) shows as a dot with "Connected" or "Disconnected" in the sidebar and a
-  dot in the narrow header, both with the Svelte tooltips, and while there is no relay a
-  "Relay disconnected" banner tops every page.
-  `lib.rs` starts in gpui-component's dark theme and blocks in
-  `on_app_quit` until the node has shut down, because GPUI gives quit handlers only 200 ms.
+  notifications and messages inside the right end of the Activity and Messages buttons; in
+  a window narrower than 600 px at the default interface size, a bottom bar: Feed,
+  Activity, Messages, Discover and Stage in a bar along the bottom, with
+  `scale::count_badge` over the icons' top right corners, and the own profile, Follows and
+  Preferences in its More menu), the node event loop, confirmations (`Window::prompt`) and
+  restart (`App::restart`). The root view is padded by `Window::insets()`, which is zero
+  on desktop. Views anywhere in the window open a profile or a thread through
+  `app::open_profile` and `app::open_thread`, which reach the app view through a GPUI
+  `Global`. Each opened profile or thread is a page carrying its own view entity, and Back
+  returns through a history of up to 20 pages; the sidebar buttons start a new history.
+  Updates (own posts written anywhere, through `app::posted`; posts from the network;
+  reposts; deletions) go to the feed and to every profile and thread in the history, so
+  going back shows them current. The relay connection (`api::get_node_status`, read every
+  10 seconds) shows as a dot with "Connected" or "Disconnected" in the sidebar and a dot
+  in the narrow header, both with tooltips, and while there is no relay a "Relay
+  disconnected" banner tops every page. `lib.rs` starts in gpui-component's dark theme and
+  blocks in `on_app_quit` until the node has shut down, because GPUI gives quit handlers
+  only 200 ms.
 - `post_list.rs` / `feed.rs` / `post.rs`: a variable-height virtual list (`ListState`),
   newest first (oldest first in a thread), that asks for the next page as the end comes
   into view; the feed, the profile page and the thread share it. On each feed update a
   view reads its first posts again (as many as are shown, up to 100, or 200 replies) and
-  `PostList::merge_head` makes the start of the list match them, as Svelte's
-  `mergeFirstPage` does: new posts are inserted and posts deleted elsewhere removed, each
-  with a `ListState::splice`. `splice` moves the scroll position down past items
-  inserted above it, which hides new posts even when the list is at the top, so the
-  list scrolls back to the top after a change when it was there. Once the first post
-  scrolls out of view a Top button appears over the list. The feed's Refresh button
-  asks the node to sync every followed user (`api::sync_all_peers`), as do a timer every
-  10 minutes while the window is active and activating the window a minute or more
-  after the last request; within 10 seconds of a request, Refresh only reads the feed
-  again, as in the Svelte feed. On a touch screen, pulling the top of the feed down
-  does the same, as the Svelte `PullToRefresh`: GPUI delivers a pan as touch
-  `ScrollEvent`s that the list passes up to the feed, which shows an arrow that turns
-  with the pull (half the finger's travel, at most 120 px) and refreshes, with a haptic
-  impact, when released past 80 px. Clicking an author
-  opens their profile; clicking a post's age or a quoted post opens its thread. Below
-  each post: Like, Reply with the reply count, Repost,
-  Quote and Bookmark, and Delete on the user's own posts (confirmed with `Window::prompt`),
-  as text labels (Svelte's symbols may have no glyph in GPUI's fonts) that continue on a
-  second line when the card is too narrow for one, with counts read
-  from storage again after each action and interaction event, as in the Svelte post
-  actions. Reply and Quote open a composer inside the post's list row, as Svelte's
-  `PostFeed` does; `ListState::remeasure_items` makes the list measure that row again.
-  A quote without text is a repost. Views that own a list implement `PostListOwner`. A
-  repost card shows the post reposted, a quote shows the start of the quoted post, and a
-  reply starts with the author and the start of the post it replies to, all loaded from
-  storage (`api::get_post`) into the cache, which remembers the ones not stored ("Quoted
-  post unavailable") and looks for them again after each feed update. Post and message text is a selectable gpui-component `TextView`, fed Markdown
+  `PostList::merge_head` makes the start of the list match them: new posts are inserted
+  and posts deleted elsewhere removed, each with a `ListState::splice`. `splice` moves the
+  scroll position down past items inserted above it, which hides new posts even when the
+  list is at the top, so the list scrolls back to the top after a change when it was
+  there. Once the first post scrolls out of view a Top button appears over the list. The
+  feed's Refresh button asks the node to sync every followed user (`api::sync_all_peers`),
+  as do a timer every 10 minutes while the window is active and activating the window a
+  minute or more after the last request; within 10 seconds of a request, Refresh only
+  reads the feed again. On a touch screen, pulling the top of the feed down does the same:
+  GPUI delivers a pan as touch `ScrollEvent`s that the list passes up to the feed, which
+  shows an arrow that turns with the pull (half the finger's travel, at most 120 px) and
+  refreshes, with a haptic impact, when released past 80 px. Clicking an author opens
+  their profile; clicking a post's age or a quoted post opens its thread. Below each post:
+  Like, Reply with the reply count, Repost, Quote and Bookmark, and Delete on the user's
+  own posts (confirmed with `Window::prompt`), as text labels (symbols may have no glyph
+  in GPUI's fonts) that continue on a second line when the card is too narrow for one,
+  with counts read from storage again after each action and interaction event. Reply and
+  Quote open a composer inside the post's list row; `ListState::remeasure_items` makes the
+  list measure that row again. A quote without text is a repost. Views that own a list
+  implement `PostListOwner`. A repost card shows the post reposted, a quote shows the
+  start of the quoted post, and a reply starts with the author and the start of the post
+  it replies to, all loaded from storage (`api::get_post`) into the cache, which remembers
+  the ones not stored ("Quoted post unavailable") and looks for them again after each feed
+  update. Post and message text is a selectable gpui-component `TextView`, fed Markdown
   that `util::body_markdown` escapes so that the text renders literally; mentions become
-  `@Name` links to the profile and web addresses become links that open in the browser. Images are
-  sized from their headers (`util::probe_image`) and drawn through `pictures.rs`.
-- `composer.rs`: posts, replies and quotes: a `Textarea` that submits on Enter (Shift+Enter adds a line), with a
-  mention list drawn with `deferred`. Capture-phase action handlers give the arrow keys,
-  Enter and Escape to the list while it is open. A byte count warns at 90% of the core's
-  10,000-byte limit and Post is disabled over it; the message input shows the count only
-  over its limit, as the Svelte composers do.
+  `@Name` links to the profile and web addresses become links that open in the browser.
+  Images are sized from their headers (`util::probe_image`) and drawn through
+  `pictures.rs`.
+- `composer.rs`: posts, replies and quotes: a `Textarea` that submits on Enter
+  (Shift+Enter adds a line), with a mention list drawn with `deferred`. Capture-phase
+  action handlers give the arrow keys, Enter and Escape to the list while it is open. A
+  byte count warns at 90% of the core's 10,000-byte limit and Post is disabled over it;
+  the message input shows the count only over its limit.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
-  following, prepending older pages) with `Bubble`s; below 900 px at the default size, one of the two with a
-  Back button. Attach and Send buttons sit beside the input. Messages show their local time on a
-  24-hour clock and a divider ("Today", "Yesterday", "Mar 5") starts each day, both from
-  jiff with the system time zone; the Svelte view uses the locale's clock format, which
-  jiff does not provide. As in the Svelte view, an open
-  conversation is marked read, and the peer sent a read receipt, only while the Messages
-  page is shown in the active window (`Window::is_window_active`, kept current with
-  `observe_window_activation`). Typing sends the peer a typing signal at most every 3
-  seconds; the peer's signal shows "is typing..." for 4 seconds, or until their message
-  arrives. An own message with no delivery acknowledgement 30 seconds after it was sent
-  shows "failed, retry", which asks the node to flush its outbox (one GPUI timer per
-  waiting message).
-- `activity.rs`: the Svelte notifications page: mentions, likes, replies, quotes, new
-  followers and follow requests, newest first, under filter buttons by kind. A row names
-  its actor ("You" for the user), what they did and when, then the post it is about (the
-  liked post for a like) as a card without Reply and Quote, as the Svelte page shows
-  `PostCard` without `onreply` and `onquote`, or "Post no longer available"; a follower
+  following, prepending older pages) with `Bubble`s; below 900 px at the default size, one
+  of the two with a Back button. Attach and Send buttons sit beside the input. Messages
+  show their local time on a 24-hour clock and a divider ("Today", "Yesterday", "Mar 5")
+  starts each day, both from jiff with the system time zone (jiff does not provide the
+  locale's clock format). An open conversation is marked read, and the peer sent a read
+  receipt, only while the Messages page is shown in the active window
+  (`Window::is_window_active`, kept current with `observe_window_activation`). Typing
+  sends the peer a typing signal at most every 3 seconds; the peer's signal shows "is
+  typing..." for 4 seconds, or until their message arrives. An own message with no
+  delivery acknowledgement 30 seconds after it was sent shows "failed, retry", which asks
+  the node to flush its outbox (one GPUI timer per waiting message).
+- `activity.rs`: the Activity page: mentions, likes, replies, quotes, new followers and
+  follow requests, newest first, under filter buttons by kind. A row names its actor
+  ("You" for the user), what they did and when, then the post it is about (the liked post
+  for a like) as a card without Reply and Quote, or "Post no longer available"; a follower
   links to their profile. A bar at the left marks the ones unread when loaded. The view
-  lives as long as the window, for the unread count (`get_unread_notification_count`,
-  read again on each notification event and after marking), and marks everything read
-  while the page is shown in the active window: on showing, on activation and after
-  each refresh. Each notification event reads the first rows again (up to 90) and
-  merges them as `mergeFirstPage` does. Its list ends with a loading entry while older
-  notifications remain; GPUI's list reports scrolling only for wheel events, so the
-  entry asks for the next page when the list lays it out, which also keeps loading
-  while a filter leaves too few rows to scroll, the case Svelte's `checkSentinel`
-  handles. Each row's elements sit under its own id, so a post shown by two
-  notifications keeps separate element state. A follow request links to the Requests
-  tab of the Follows page (`app::open_follow_requests`).
-- `follows.rs`: the Svelte Follows page under a gpui-component `TabBar`: Following,
-  with an input that follows a pasted Node ID (`follow_user` without an expected key,
-  reporting a request sent or denied as the Svelte toast does), Copy key and Unfollow
-  (confirmed with `Window::prompt`; the feed is reloaded, as unfollowing deletes the
-  user's posts); Scan, on Android, which reads a profile code with the camera
-  (`scanner.rs`) and, once the key is confirmed, follows through the device the code
-  names, checked against that key, as the Svelte `ScannerModal` does; Followers, with
-  their online state; and Requests, with Approve and
-  Deny and the resolved ones under a collapsible "Resolved (n)". Muted and blocked
-  users are listed under every tab in collapsible sections with Unmute and Unblock.
-  The lists are read again each time the page is shown, since follows, mutes and blocks
-  also change on profiles, and the followers and requests on their node events.
-- `discover.rs`: the Svelte Discover page for the discovery servers the user added: a
-  chip per server when there are several, a search input, and Users (with Follow
-  through the device the server names, checked against the key it lists, and Following,
-  which unfollows once confirmed), Posts (the server's feed, or a search, with author
-  names from the user list) and Trending tabs; a tag searches its posts. As in Svelte,
-  answers from a server no longer selected, and to searches made before the latest, are
-  dropped. The server list and follows are read again each time the page is shown,
-  keeping the server shown if it is still listed; the view keeps its window's handle so
-  that this reload, started by navigation, can clear the search input.
-- `servers.rs`: the Svelte Servers page, opened from Discover while no server is added
-  (`app::open_servers`, keeping the page to go back to): adding a server by URL (with
-  the Svelte page's warning for `http://`), removing one (confirmed), and a server's
-  details: its statistics (`refresh_server_info`), registration as Public, Listed or
-  Private and unregistration, trending tags and recent posts. Answers for a server no
-  longer shown are dropped.
-- `preferences.rs`: the Svelte Preferences page: the device's Node ID and the public key
-  with Copy buttons, a summary of the discovery servers with a button to the Servers
-  page, a button to the devices page, the privacy switches (mDNS discovery, DHT discovery, sharing whom one follows and
-  who follows one), the accent color, the interface size (not in the Svelte page), the
-  audio input and output device, the recovery
-  phrase, Quit, the terms of use and privacy policy, and "Delete all data". The audio devices are listed only once "Choose devices" is pressed,
-  since listing them opens each one (cpal's `supported_input_configs` opens the PCM).
-  On Android the page also has the Svelte page's output choice (`audio_route.rs`),
-  listed once "Choose output" is pressed.
-  Deleting all data asks through the core's own confirmation (`Frontend::confirm`, a
-  `Window::prompt`) rather than the Svelte page's extra dialog.
-  The recovery phrase is shown once the node's confirmation is accepted, in a dialog
-  that alone holds the words; while the phrase is not backed up the page says so and
-  the dialog offers to verify it.
+  lives as long as the window, for the unread count (`get_unread_notification_count`, read
+  again on each notification event and after marking), and marks everything read while the
+  page is shown in the active window: on showing, on activation and after each refresh.
+  Each notification event reads the first rows again (up to 90) and merges them into the
+  start of the list. Its list ends with a loading entry while older notifications remain;
+  GPUI's list reports scrolling only for wheel events, so the entry asks for the next page
+  when the list lays it out, which also keeps loading while a filter leaves too few rows
+  to scroll. Each row's elements sit under its own id, so a post shown by two
+  notifications keeps separate element state. A follow request links to the Requests tab
+  of the Follows page (`app::open_follow_requests`).
+- `follows.rs`: the Follows page under a gpui-component `TabBar`: Following, with an input
+  that follows a pasted Node ID (`follow_user` without an expected key, reporting a
+  request sent or denied), Copy key and Unfollow (confirmed with `Window::prompt`; the
+  feed is reloaded, as unfollowing deletes the user's posts); Scan, on Android, which
+  reads a profile code with the camera (`scanner.rs`) and, once the key is confirmed,
+  follows through the device the code names, checked against that key; Followers, with
+  their online state; and Requests, with Approve and Deny and the resolved ones under a
+  collapsible "Resolved (n)". Muted and blocked users are listed under every tab in
+  collapsible sections with Unmute and Unblock. The lists are read again each time the
+  page is shown, since follows, mutes and blocks also change on profiles, and the
+  followers and requests on their node events.
+- `discover.rs`: the Discover page for the discovery servers the user added: a chip per
+  server when there are several, a search input, and Users (with Follow through the device
+  the server names, checked against the key it lists, and Following, which unfollows once
+  confirmed), Posts (the server's feed, or a search, with author names from the user list)
+  and Trending tabs; a tag searches its posts. Answers from a server no longer selected,
+  and to searches made before the latest, are dropped. The server list and follows are
+  read again each time the page is shown, keeping the server shown if it is still listed;
+  the view keeps its window's handle so that this reload, started by navigation, can clear
+  the search input.
+- `servers.rs`: the Servers page, opened from Discover while no server is added
+  (`app::open_servers`, keeping the page to go back to): adding a server by URL (with a
+  warning for `http://`), removing one (confirmed), and a server's details: its statistics
+  (`refresh_server_info`), registration as Public, Listed or Private and unregistration,
+  trending tags and recent posts. Answers for a server no longer shown are dropped.
+- `preferences.rs`: the Preferences page: the device's Node ID and the public key with
+  Copy buttons, a summary of the discovery servers with a button to the Servers page, a
+  button to the devices page, the privacy switches (mDNS discovery, DHT discovery, sharing
+  whom one follows and who follows one), the accent color, the interface size, the audio
+  input and output device, the recovery phrase, Quit, the terms of use and privacy policy,
+  and "Delete all data". The audio devices are listed only once "Choose devices" is
+  pressed, since listing them opens each one (cpal's `supported_input_configs` opens the
+  PCM). On Android the page also has the output choice (`audio_route.rs`), listed once
+  "Choose output" is pressed. Deleting all data asks through the core's own confirmation
+  (`Frontend::confirm`, a `Window::prompt`). The recovery phrase is shown once the node's
+  confirmation is accepted, in a dialog that alone holds the words; while the phrase is
+  not backed up the page says so and the dialog offers to verify it.
 - `recovery.rs`: the recovery phrase parts shared with the welcome page: the numbered
   word grid and the check that asks for three words at random positions (`rand`),
   ignoring spaces and case, and marks the phrase as backed up once the node finds them
   right.
-- `devices.rs`: the Svelte devices page (`/preferences/devices`), opened from
-  Preferences: the devices of the identity, with Remove (confirmed by the node);
-  "Generate link code", which shows the node's link code as a QR code (`qr.rs`) with
-  its countdown and a button that copies it as text (the clipboard is cleared when the
-  dialog closes), and follows the link's progress events; and "Scan / Paste" ("Paste
-  link code" without a camera), which reads the code with the camera and, as the Svelte
-  page does, falls back to pasting it when the camera is refused or fails, or the code
-  read is not a link code. The code is checked as the Svelte scanner does; the page
-  asks to acknowledge losing an identity whose phrase is not backed up, and once the
-  node has replaced the identity starts the app again, as every view holds the old one.
+- `devices.rs`: the devices page, opened from Preferences: the devices of the identity,
+  with Remove (confirmed by the node); "Generate link code", which shows the node's link
+  code as a QR code (`qr.rs`) with its countdown and a button that copies it as text (the
+  clipboard is cleared when the dialog closes), and follows the link's progress events;
+  and "Scan / Paste" ("Paste link code" without a camera), which reads the code with the
+  camera and falls back to pasting it when the camera is refused or fails, or the code
+  read is not a link code. The code is checked (`parse_link_code`); the page asks to
+  acknowledge losing an identity whose phrase is not backed up, and once the node has
+  replaced the identity starts the app again, as every view holds the old one.
 - `scanner.rs`: the QR code scanner, over the whole window like the lightbox: the
   camera's picture, dimmed outside a viewfinder, with a hint and Cancel (or Escape,
   which Android's Back is). The camera is a `Global` that only the Android app sets
@@ -263,74 +247,64 @@ plays through a fakesink.
   and wrapping their text. GPUI asks the platform first; Linux and Android have no
   prompt of their own, which left GPUI's fallback, a fixed-width box whose message and
   detail are cut off. Escape answers with the Cancel button and Enter with the first.
-- `legal.rs`: the terms of use and the privacy policy, compiled in from `docs/` and
-  parsed as the Svelte client parses their Markdown subset, shown in a dialog; and the
-  screen shown instead of the app until the terms dated by their "Last updated:" line
-  are accepted, as the Svelte layout's `TermsAcceptance`. Test nodes accept the current
-  terms when they start.
-- `call.rs`: the Svelte call overlay, over the whole window while the node reports a
-  call: the peer, Calling... with Cancel, an incoming call with Answer and Decline, an
-  active call's duration with Mute, Audio (the devices, listed only when opened, and on
-  Android the output choice of `audio_route.rs`) and Hang up, and Call ended or Call failed, removed two seconds later. Profiles of other
-  users have a Call button (`api::start_call`).
-- `notifications.rs`: the Svelte layout's system notifications, through GPUI's
-  `show_system_notification`: a direct message the node allows a notification for
-  (`notify`), titled with the sender's name, with the text cut to 100 characters, or "New
-  message request" for a stranger, unless its conversation is open in the active window;
-  and a mention, "Name mentioned you", unless the Activity page is shown in the active
-  window. A newer message from the same peer replaces the older one's notification where
-  the platform can (Android). On Android it asks for `POST_NOTIFICATIONS` at startup, as
-  the Svelte layout does when it mounts.
-- `links.rs`: `proscenium://` links, as the Svelte layout's `handleDeepLink`: a link to
-  a profile (`profile/<pubkey>` or `user/<pubkey>`) opens it, and its `transport` node
-  ID is what the profile follows through when the node knows no device of the user, as
-  the Svelte profile's `transportHint`. Links arrive from GPUI's `on_open_urls` (Android
-  intents through the fork, and macOS), from the command line, and from a second launch.
-- `single_instance.rs` (Linux): the Tauri app's `tauri-plugin-single-instance`. The
-  first launch owns `com.proscenium.gpui.SingleInstance` on the session bus (zbus, with
-  name replacement off) and serves an object there; a later launch calls it with its
-  arguments and exits, and the running client comes to the front and opens the link
-  among them.
-- `scheme.rs` (Linux): tauri-plugin-deep-link's `register`: the desktop entry that runs
-  the client for a link, with its `Exec` value quoted and escaped as the Desktop Entry
-  Specification 1.5 requires (§7 and §4), made the default for
-  `x-scheme-handler/proscenium` with `xdg-mime`.
-- `audio_route.rs`: on Android, where calls and stages play, as the Svelte picker of
-  Android communication devices: the earpiece, the speaker or a headset
-  (`api::list_android_audio_devices`, from API 31), and choosing one
-  (`api::set_android_audio_device`) moves the audio there, restarting a call's streams.
-  Android does not report the device in use, so the choice made here is the one marked.
-- `haptics.rs`: on Android, the vibrations of Tauri's haptics plugin, which the Svelte
-  client uses: a medium impact when a pull refreshes the feed, and two pulses when a
-  scanned link code or profile code is accepted. It calls the fork's
+- `legal.rs`: the terms of use and the privacy policy, compiled in from `docs/` and parsed
+  as a Markdown subset, shown in a dialog; and the screen shown instead of the app until
+  the terms dated by their "Last updated:" line are accepted. Test nodes accept the
+  current terms when they start.
+- `call.rs`: the call overlay, over the whole window while the node reports a call: the
+  peer, Calling... with Cancel, an incoming call with Answer and Decline, an active call's
+  duration with Mute, Audio (the devices, listed only when opened, and on Android the
+  output choice of `audio_route.rs`) and Hang up, and Call ended or Call failed, removed
+  two seconds later. Profiles of other users have a Call button (`api::start_call`).
+- `notifications.rs`: system notifications, through GPUI's `show_system_notification`: a
+  direct message the node allows a notification for (`notify`), titled with the sender's
+  name, with the text cut to 100 characters, or "New message request" for a stranger,
+  unless its conversation is open in the active window; and a mention, "Name mentioned
+  you", unless the Activity page is shown in the active window. A newer message from the
+  same peer replaces the older one's notification where the platform can (Android). On
+  Android it asks for `POST_NOTIFICATIONS` at startup.
+- `links.rs`: `proscenium://` links: a link to a profile (`profile/<pubkey>` or
+  `user/<pubkey>`) opens it, and its `transport` node ID is what the profile follows
+  through when the node knows no device of the user. Links arrive from GPUI's
+  `on_open_urls` (Android intents through the fork, and macOS), from the command line, and
+  from a second launch.
+- `single_instance.rs` (Linux): one running client per user. The first launch owns
+  `com.proscenium.gpui.SingleInstance` on the session bus (zbus, with name replacement
+  off) and serves an object there; a later launch calls it with its arguments and exits,
+  and the running client comes to the front and opens the link among them.
+- `scheme.rs` (Linux): the desktop entry that runs the client for a link, with its `Exec`
+  value quoted and escaped as the Desktop Entry Specification 1.5 requires (§7 and §4),
+  made the default for `x-scheme-handler/proscenium` with `xdg-mime`.
+- `audio_route.rs`: on Android, where calls and stages play, from Android's communication
+  devices: the earpiece, the speaker or a headset (`api::list_android_audio_devices`, from
+  API 31), and choosing one (`api::set_android_audio_device`) moves the audio there,
+  restarting a call's streams. Android does not report the device in use, so the choice
+  made here is the one marked.
+- `haptics.rs`: on Android, vibrations: a medium impact when a pull refreshes the feed,
+  and two pulses when a scanned link code or profile code is accepted. It calls the fork's
   `android::jni::vibrate` (`VibrationEffect.createWaveform`), which needs the `VIBRATE`
   permission; elsewhere it does nothing.
-- `microphone.rs`: the Svelte `ensureMicrophonePermission`. On Android it asks for
-  `RECORD_AUDIO` before creating a stage, raising a hand, and placing or answering a
-  call, and fails the action if it is denied; elsewhere it does nothing.
-- `stage.rs`: the Svelte stage (`stage.svelte.ts`, `/stage`, `src/lib/stage`). A model
-  applies the node's stage events on every page: the snapshot, joins and departures,
-  roles, mutes, raised hands, chat (200 messages of at most 500 characters) and
-  reactions (shown for two seconds), and the notice when the stage ends or the user is
-  removed. The Stage page creates or joins a stage by ticket and shows the room: the
-  speakers and listeners, raised hands with Promote, the chat, Mute or Raise Hand, quick
-  reactions, Leave or End, the invite ticket for the host, and a host's or co-host's
-  actions for a participant (promote, demote, mute, remove, ban after a confirmation).
-  Below 640 px at the default size (the Svelte room's breakpoint, where it hides the
-  chat) the chat is under the participants and the reactions have a row of their own.
-  Participants, chat senders and announcing hosts are named, with their avatars, from
-  their stored profiles in `Cache`, as on other pages; the core's `StageParticipant`
-  `display_name` and `avatar_hash` are never filled, and the Svelte room and stage cards
-  show short ids. Other pages show a bar with the stage, Mute and Leave. Stages announced by followed
-  users are shown above the feed with Join, which opens the Stage page with the ticket
-  filled in, until the stage ends or its announcement is not repeated for two minutes;
-  a window at least 1150 px wide at the default size also shows them beside every page, as the Svelte
-  `RightSidebar`.
-- `accent.rs`: the Svelte accent presets (`src/lib/accent.ts`), applied to
-  gpui-component's theme: primary buttons (white text, as the Svelte
-  `--text-on-accent`), switches, focus rings and links, set through `Theme::update` so
-  the theme's tokens, which the buttons read, follow. The stored accent is applied at
-  startup.
+- `microphone.rs`: the microphone permission. On Android it asks for `RECORD_AUDIO` before
+  creating a stage, raising a hand, and placing or answering a call, and fails the action
+  if it is denied; elsewhere it does nothing.
+- `stage.rs`: stages. A model applies the node's stage events on every page: the snapshot,
+  joins and departures, roles, mutes, raised hands, chat (200 messages of at most 500
+  characters) and reactions (shown for two seconds), and the notice when the stage ends or
+  the user is removed. The Stage page creates or joins a stage by ticket and shows the
+  room: the speakers and listeners, raised hands with Promote, the chat, Mute or Raise
+  Hand, quick reactions, Leave or End, the invite ticket for the host, and a host's or
+  co-host's actions for a participant (promote, demote, mute, remove, ban after a
+  confirmation). Below 640 px at the default size the chat is under the participants and
+  the reactions have a row of their own. Participants, chat senders and announcing hosts
+  are named, with their avatars, from their stored profiles in `Cache`, as on other pages;
+  the core's `StageParticipant` `display_name` and `avatar_hash` are never filled. Other
+  pages show a bar with the stage, Mute and Leave. Stages announced by followed users are
+  shown above the feed with Join, which opens the Stage page with the ticket filled in,
+  until the stage ends or its announcement is not repeated for two minutes; a window at
+  least 1150 px wide at the default size also shows them beside every page.
+- `accent.rs`: the accent presets, applied to gpui-component's theme: primary buttons
+  (white text), switches, focus rings and links, set through `Theme::update` so the
+  theme's tokens, which the buttons read, follow. The stored accent is applied at startup.
 - `scale.rs`: the interface size, 75% to 200% in nine steps, stored in the node's
   preferences (`api::get_ui_scale` / `set_ui_scale`) and applied before the window
   opens. gpui-component sets the window's rem to the theme's font size, so the scale sets
@@ -346,67 +320,63 @@ plays through a fakesink.
   Cancel, Copy, Close, Mute) shows no box until hovered, so `AlignLabel` moves it out of
   the column by gpui-component's padding for its size and its label lines up with the
   column's text; its hover background extends past the column by that padding.
-- `clock.rs`: ages that change as time passes, as the Svelte `Timeago` component, in
-  posts, quoted posts, Activity, the conversation list and the devices list.
-  `time_ago` returns `util::age`, the text of the Svelte component's
+- `clock.rs`: ages that change as time passes, in posts, quoted posts, Activity, the
+  conversation list and the devices list. `time_ago` returns `util::age`, the text of
   `Intl.RelativeTimeFormat` in en-US (`now`, `5 seconds ago`, `1 hour ago`, `yesterday`,
-  `last week`, `in 2 minutes`), and records when that text changes next; one task
-  redraws the windows (`App::refresh_windows`) at the earliest recorded time, and the
-  redraw renders every drawn age again. The windows are redrawn every second only while
-  a drawn age is under a minute, then at the minute, hour or day at which a drawn age
-  changes. Svelte gives each label its own timer instead. `date_time_tooltip` shows the
-  date and time in the system time zone after a hover of 500 ms, as the component's
-  title (`toLocaleString` in en-US, `12/6/2026, 3:13:20 PM`). A post header's key is
-  truncated before the author's name (`post::SHORT_ID_SHRINK`), and a device's key and
-  age are placed on two lines when one line beside the Remove button is too narrow.
+  `last week`, `in 2 minutes`), and records when that text changes next; one task redraws
+  the windows (`App::refresh_windows`) at the earliest recorded time, and the redraw
+  renders every drawn age again. The windows are redrawn every second only while a drawn
+  age is under a minute, then at the minute, hour or day at which a drawn age changes.
+  `date_time_tooltip` shows the date and time in the system time zone after a hover of 500
+  ms, as `toLocaleString` formats it in en-US (`12/6/2026, 3:13:20 PM`). A post header's
+  key is truncated before the author's name (`post::SHORT_ID_SHRINK`), and a device's key
+  and age are placed on two lines when one line beside the Remove button is too narrow.
 - `profile.rs`: a user's avatar, name and bio (in a narrow window Message, Call and
   Follow, or Edit profile, wrap under the name), their public key and node IDs with Copy
-  buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that opens the
-  conversation (`app::open_conversation`), follow and unfollow (confirmed with
-  `Window::prompt`), mute and block, whom they follow and who follows them (asked
-  of their device or a server, `get_remote_follows` / `get_remote_followers`; each list
-  opens on a click, or says the user hides it), and their stored posts under a "Posts (n)" heading
+  buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that
+  opens the conversation (`app::open_conversation`), follow and unfollow (confirmed with
+  `Window::prompt`), mute and block, whom they follow and who follows them (asked of their
+  device or a server, `get_remote_follows` / `get_remote_followers`; each list opens on a
+  click, or says the user hides it), and their stored posts under a "Posts (n)" heading
   (cards leave out the owner as author, naming only the author of a post they reposted)
-  with how many are stored and, once their device was asked, how many it has. A filter
-  bar lists only posts with images, videos, audio or other files, or without any
-  (`get_user_posts`' media filter). Unfollowing, muting and
-  blocking reload the home feed, whose query leaves those users out; once storage runs out, the user's device is
-  asked for theirs, once (`api::sync_posts`), as the Svelte profile view does.
-- `thread.rs`: a post and its direct replies, oldest first, as on the Svelte post page:
-  the post from `api::get_post`, then replies a page at a time from `api::get_replies`
-  after the last one shown, under a "Replies (n)" heading counted from storage. Under the
-  heading a reply composer is always open, without Cancel, and Reply on the post focuses
-  it; the view creates it while rendering, the first place it has a `Window` once the
-  post is loaded. A post that is not in storage, or was deleted while shown, says so.
-- `qr.rs`: the profile QR dialog, a gpui-component `Dialog` (`WindowExt::open_dialog`)
-  as the Svelte `QrModal`: "Scan to follow", the code of
-  `proscenium://profile/<pubkey>?transport=<first node ID>`, the link and Copy. Each
-  part is escaped as ECMA-262's `encodeURIComponent` (§19.2.6.4 and §19.2.6.5). The
-  `qrcode` crate encodes it with error correction level H, `@svelte-put/qr`'s default,
-  and a `canvas` paints each row's runs of dark modules as quads, whole pixels each,
-  inside a four-module quiet zone. A test draws the runs into a bitmap and reads the link
-  back with the scanner's decoder.
-- `profile_editor.rs`: the user's own profile, opened with Edit profile: an avatar
-  picked with `App::prompt_for_paths` (pictures only) or removed, display name and bio
+  with how many are stored and, once their device was asked, how many it has. A filter bar
+  lists only posts with images, videos, audio or other files, or without any
+  (`get_user_posts`' media filter). Unfollowing, muting and blocking reload the home feed,
+  whose query leaves those users out; once storage runs out, the user's device is asked
+  for theirs, once (`api::sync_posts`).
+- `thread.rs`: a post and its direct replies, oldest first: the post from `api::get_post`,
+  then replies a page at a time from `api::get_replies` after the last one shown, under a
+  "Replies (n)" heading counted from storage. Under the heading a reply composer is always
+  open, without Cancel, and Reply on the post focuses it; the view creates it while
+  rendering, the first place it has a `Window` once the post is loaded. A post that is not
+  in storage, or was deleted while shown, says so.
+- `qr.rs`: the profile QR dialog, a gpui-component `Dialog` (`WindowExt::open_dialog`):
+  "Scan to follow", the code of `proscenium://profile/<pubkey>?transport=<first node ID>`,
+  the link and Copy. Each part is escaped as ECMA-262's `encodeURIComponent` (§19.2.6.4
+  and §19.2.6.5). The `qrcode` crate encodes it with error correction level H, and a
+  `canvas` paints each row's runs of dark modules as quads, whole pixels each, inside a
+  four-module quiet zone. A test draws the runs into a bitmap and reads the link back with
+  the scanner's decoder.
+- `profile_editor.rs`: the user's own profile, opened with Edit profile: an avatar picked
+  with `App::prompt_for_paths` (pictures only) or removed, display name and bio
   (gpui-component `Input` and `Textarea`), and the Public, Listed or Private visibility,
-  saved with `api::save_my_profile` once something changed, as the Svelte editor does.
-  The same form, in its setup mode, creates the profile on the welcome page, with the
-  Svelte setup form's switch that adds the default discovery server and registers with
-  it (off and disabled for Private).
-- `welcome.rs`: the Svelte welcome page, shown in place of the feed while the user has
-  no profile (navigation stays, so that a device can still be linked): the identity's
-  keys, the recovery phrase revealed on request and checked with `recovery.rs` (or
-  skipped), recovering an identity from a typed phrase (the app starts again once the
-  node has replaced it), the notice that another device removed this one, and the
-  profile setup. A phrase already backed up leads straight to the setup. Tests offer a
-  local stand-in server (`OfferedServer`) instead of the default one.
-- `lightbox.rs`: a picture clicked in a post or a message opens over the whole window
-  (an absolutely positioned, `occlude`d child of the app view, focused so that Escape
-  closes it; a click beside the picture or Close does too), as the Svelte lightbox.
-  Save as there, and beside every attachment that is not a shown picture, asks for a
-  file with `App::prompt_for_new_path` (on Android, see below, Android's save dialog),
-  suggesting the sender's file name made safe (`util::sanitize_filename`, as Svelte's
-  `sanitizeFilename`), and writes the blob's bytes there (`api::fetch_blob_bytes`).
+  saved with `api::save_my_profile` once something changed. The same form, in its setup
+  mode, creates the profile on the welcome page, with a switch that adds the default
+  discovery server and registers with it (off and disabled for Private).
+- `welcome.rs`: the welcome page, shown in place of the feed while the user has no profile
+  (navigation stays, so that a device can still be linked): the identity's keys, the
+  recovery phrase revealed on request and checked with `recovery.rs` (or skipped),
+  recovering an identity from a typed phrase (the app starts again once the node has
+  replaced it), the notice that another device removed this one, and the profile setup. A
+  phrase already backed up leads straight to the setup. Tests offer a local stand-in
+  server (`OfferedServer`) instead of the default one.
+- `lightbox.rs`: a picture clicked in a post or a message opens over the whole window (an
+  absolutely positioned, `occlude`d child of the app view, focused so that Escape closes
+  it; a click beside the picture or Close does too). Save as there, and beside every
+  attachment that is not a shown picture, asks for a file with `App::prompt_for_new_path`
+  (on Android, see below, Android's save dialog), suggesting the sender's file name made
+  safe (`util::sanitize_filename`), and writes the blob's bytes there
+  (`api::fetch_blob_bytes`).
 - `attachments.rs`: files picked with `App::prompt_for_paths`, dropped on a composer
   (`on_drop::<ExternalPaths>`, highlighted with `drag_over`), or pasted (the `Textarea`
   paste hook takes an image without text, or copied files), added to the blob store and
@@ -418,50 +388,48 @@ plays through a fakesink.
   stays, which the tests check. The headless tests answer the prompt with
   `simulate_path_prompt_response`, write to the test clipboard and dispatch
   `FileDropEvent`s.
-- `player.rs`: the Svelte client's `<video controls>` and `<audio controls>`. Play on a
-  video or audio attachment fetches its blob into a file in a temporary directory (named
-  by a counter, never by data from the post) and opens it on a background thread, since
-  opening blocks until the file is ready to play. `player/gstreamer.rs` plays on desktop:
-  video with the vendored `gpui-video-player`, sound with a `playbin` of its own (the
-  vendored player requires a video stream). Both are a `playbin` underneath, which
-  answers for the state, position, duration, mute and volume. `player/android.rs` plays
-  on Android through the fork's `android::media_player`, and `player/frame.rs` turns the
-  video's frames into pictures (see Video below). A video plays in place, fitted to 480
-  by 360 like pictures; below it, or alone for sound, are Pause/Play (a click on the
-  picture works too), a seek bar (gpui-component's `Slider`, shown once GStreamer knows
-  the length; playback stops moving it while it is dragged, and the release seeks), the
-  position, Mute, a volume slider and Close. After the end, Play starts again. Starting
-  one pauses the one playing, and changing page pauses all of them. A timer follows the
-  playback four times a second (the end of a sound arrives on its bus), and the player
-  redraws when the play state, the tenths of the position or the mute change; the video
-  element itself requests animation frames while it plays (on Android each new frame
-  redraws it). Tests send sound to a `fakesink`. On iOS the module is compiled out and
-  the attachment says video and audio play on desktop and Android only. On Android the
-  temporary directory is the app's cache directory; the app is stopped there without
-  quitting, so the first Play of a run removes the directories of earlier runs. As in
-  the Svelte post, a played attachment has a Re-download link, which closes the player
-  and plays the blob fetched again from a peer that has it (`api::refetch_blob_bytes`),
-  past the local store.
-- `pictures.rs`: pictures decoded at the size they are drawn at, not at full size: the
-  box of a post or message picture, the largest avatar, or the display for the lightbox,
-  in device pixels. `img` loads them through an `ImageSource::Custom`; the first draw
-  decodes the blob in the background (two at a time, each held at full size only while
-  it is resized), turned as its EXIF orientation says, GIF and WebP animations frame by
-  frame. Once the decoded pixels pass 64 MiB, the pictures the last draw left out are
-  released, drawn longest ago first, with `App::drop_image` for their atlas textures;
-  a picture scrolled back into view is decoded again. A draw is every picture loaded
-  between two turns of the event loop, and trimming runs between draws, so no picture on
-  screen is released. GPUI's own `Image` sources would keep every encoded file, its
-  full-size decode and its texture for the whole run: on Android, scrolling past 24
-  twelve-megapixel photos took the app from 360 MB to 1.4 GB, and on desktop from
-  390 MB to 1.4 GB plus 1 GB of GPU memory. With `pictures.rs` the app stays under 290 MB
-  on Android and under 240 MB (and 125 MB of GPU memory) on desktop. On Linux with glibc
-  that needs `lib.rs` to set glibc's mmap threshold to 1 MiB: with glibc's default, the
-  freed decoding buffers stay in its heaps, about 400 MB after the same scroll.
-  A picture that fails to load, or that loads but cannot be decoded, offers Re-download,
-  as the Svelte post does: the blob is fetched again from a peer
-  (`api::refetch_blob_bytes`) and `Pictures::replace` keeps those bytes for the ticket,
-  so the picture is decoded from them again after being released.
+- `player.rs`: video and audio attachments played in place. Play on a video or audio
+  attachment fetches its blob into a file in a temporary directory (named by a counter,
+  never by data from the post) and opens it on a background thread, since opening blocks
+  until the file is ready to play. `player/gstreamer.rs` plays on desktop: video with the
+  vendored `gpui-video-player`, sound with a `playbin` of its own (the vendored player
+  requires a video stream). Both are a `playbin` underneath, which answers for the state,
+  position, duration, mute and volume. `player/android.rs` plays on Android through the
+  fork's `android::media_player`, and `player/frame.rs` turns the video's frames into
+  pictures (see Video below). A video plays in place, fitted to 480 by 360 like pictures;
+  below it, or alone for sound, are Pause/Play (a click on the picture works too), a seek
+  bar (gpui-component's `Slider`, shown once GStreamer knows the length; playback stops
+  moving it while it is dragged, and the release seeks), the position, Mute, a volume
+  slider and Close. After the end, Play starts again. Starting one pauses the one playing,
+  and changing page pauses all of them. A timer follows the playback four times a second
+  (the end of a sound arrives on its bus), and the player redraws when the play state, the
+  tenths of the position or the mute change; the video element itself requests animation
+  frames while it plays (on Android each new frame redraws it). Tests send sound to a
+  `fakesink`. On iOS the module is compiled out and the attachment says video and audio
+  play on desktop and Android only. On Android the temporary directory is the app's cache
+  directory; the app is stopped there without quitting, so the first Play of a run removes
+  the directories of earlier runs. A played attachment has a Re-download link, which
+  closes the player and plays the blob fetched again from a peer that has it
+  (`api::refetch_blob_bytes`), past the local store.
+- `pictures.rs`: pictures decoded at the size they are drawn at, not at full size: the box
+  of a post or message picture, the largest avatar, or the display for the lightbox, in
+  device pixels. `img` loads them through an `ImageSource::Custom`; the first draw decodes
+  the blob in the background (two at a time, each held at full size only while it is
+  resized), turned as its EXIF orientation says, GIF and WebP animations frame by frame.
+  Once the decoded pixels pass 64 MiB, the pictures the last draw left out are released,
+  drawn longest ago first, with `App::drop_image` for their atlas textures; a picture
+  scrolled back into view is decoded again. A draw is every picture loaded between two
+  turns of the event loop, and trimming runs between draws, so no picture on screen is
+  released. GPUI's own `Image` sources would keep every encoded file, its full-size decode
+  and its texture for the whole run: on Android, scrolling past 24 twelve-megapixel photos
+  took the app from 360 MB to 1.4 GB, and on desktop from 390 MB to 1.4 GB plus 1 GB of
+  GPU memory. With `pictures.rs` the app stays under 290 MB on Android and under 240 MB
+  (and 125 MB of GPU memory) on desktop. On Linux with glibc that needs `lib.rs` to set
+  glibc's mmap threshold to 1 MiB: with glibc's default, the freed decoding buffers stay
+  in its heaps, about 400 MB after the same scroll. A picture that fails to load, or that
+  loads but cannot be decoded, offers Re-download: the blob is fetched again from a peer
+  (`api::refetch_blob_bytes`) and `Pictures::replace` keeps those bytes for the ticket, so
+  the picture is decoded from them again after being released.
 - `cache.rs`: profiles, the sizes of images whose blobs are stored, quoted posts, post
   counts and bookmark state, the users offered for mentions, and the media players by
   blob ticket, shared by all views; the post actions run here so every card of a post
@@ -513,13 +481,12 @@ What works well:
 - **Links and single instance.** GPUI delivers opened URLs on macOS only; on Linux and
   Windows `register_url_scheme` is unimplemented and `on_open_urls` never fires, so the
   client registers the scheme and hands links between launches itself on Linux. Headless
-  tests check how links are read, a link opening a profile whose Follow then goes
-  through the device the link names between two real nodes, the hand-off between
-  launches on a private `dbus-daemon` (never the session bus), and the desktop entry
-  (checked with `desktop-file-validate`). Registering with the desktop and opening a
-  link from a browser are untried, as is Windows, where the client neither registers
-  the scheme nor stays single (the Tauri app does both); macOS would need an app bundle
-  declaring the scheme.
+  tests check how links are read, a link opening a profile whose Follow then goes through
+  the device the link names between two real nodes, the hand-off between launches on a
+  private `dbus-daemon` (never the session bus), and the desktop entry (checked with
+  `desktop-file-validate`). Registering with the desktop and opening a link from a browser
+  are untried, as is Windows, where the client neither registers the scheme nor stays
+  single; macOS would need an app bundle declaring the scheme.
 - **Size of the code.** The client is about 24,600 lines of Rust, tests included, plus
   the 230-line demo peer, the 1,400-line vendored video player and the 13,200 lines
   (Rust and Java) of the vendored gpui-mobile fork.
@@ -558,48 +525,44 @@ Problems and gaps:
     that does not scroll can still end up under the bottom bar when the keyboard is tall.
   - Emoji: Android 16's own emoji font is COLRv1, which the text system cannot draw;
     gpui-mobile falls back to a color-bitmap Noto Color Emoji in the APK's assets.
-  - The microphone permission. The Tauri app gets `RECORD_AUDIO` granted by calling the
-    webview's `getUserMedia` (`src/lib/microphone.ts`), because the Rust side cannot ask.
-    The fork asks directly (`android::permissions`, from upstream's `permission_handler`):
-    `NativeActivity` does not receive `onRequestPermissionsResult`, so a translucent
-    `GpuiPermissionActivity` asks and hands the answer back to a thread of its own, since
-    blocking the event loop while Android pauses the activity would deadlock. Checked
-    with a build that asked at startup: the system dialog shows over the app; "Don't
-    allow" fails with the Svelte client's message, a second denial and every later
-    request with the one pointing to Android's settings, without a dialog; "While using
-    the app" resolves, and so does every later request without a dialog. Creating a stage,
-    raising a hand and calls have not been tried on Android.
-  - Notifications. The Tauri app sends them with `tauri-plugin-notification`; the fork
-    implements GPUI's `show_system_notification` and `dismiss_system_notification` from
-    upstream's `notifications` package, on a channel named Default with the system's
-    info icon, as the Tauri plugin does by default. Checked with a build that posted test
+  - The microphone permission. The fork asks for `RECORD_AUDIO` directly
+    (`android::permissions`, from upstream's `permission_handler`): `NativeActivity` does
+    not receive `onRequestPermissionsResult`, so a translucent `GpuiPermissionActivity`
+    asks and hands the answer back to a thread of its own, since blocking the event loop
+    while Android pauses the activity would deadlock. Checked with a build that asked at
+    startup: the system dialog shows over the app; "Don't allow" fails with "Microphone
+    permission is required", a second denial and every later request with the one pointing
+    to Android's settings, without a dialog; "While using the app" resolves, and so does
+    every later request without a dialog. Creating a stage, raising a hand and calls have
+    not been tried on Android.
+  - Notifications. The fork implements GPUI's `show_system_notification` and
+    `dismiss_system_notification` from upstream's `notifications` package, on a channel
+    named Default with the system's info icon. Checked with a build that posted test
     notifications at startup: the app asks for `POST_NOTIFICATIONS` over the welcome page;
     after "Allow" the notifications show in the shade under the app's name, one posted
     with the tag of a shown one replaces it, a dismissed one goes away, and a tap brings
     the running app back to the front and clears the notification. After "Don't allow"
     Android drops them and the app runs on. A tap is not reported to the app, and a
     notification from a real message has not been seen there.
-  - `proscenium://` links. The Tauri app gets them from `tauri-plugin-deep-link` and its
-    intent filter; the client's manifest has the same filter on `GpuiActivity`, and the
-    fork hands the URL of the intent that started the activity, and of each later one
-    (`onNewIntent`), to GPUI's `on_open_urls`. Checked with `am start -a VIEW -d`: a link
-    while the app was stopped started it on the profile, one while it ran in the
-    background brought the same process to the front on the next profile, and a link to
-    no profile was logged and ignored.
-  - The QR scanner. The Tauri app uses `tauri-plugin-barcode-scanner`, whose manifest
-    requires a camera; the client's declares the camera not required, and without one
-    a link code can still be pasted. Upstream's `camera` package gives a preview and
+  - `proscenium://` links. The client's manifest has an intent filter for them on
+    `GpuiActivity`, and the fork hands the URL of the intent that started the activity,
+    and of each later one (`onNewIntent`), to GPUI's `on_open_urls`. Checked with `am
+    start -a VIEW -d`: a link while the app was stopped started it on the profile, one
+    while it ran in the background brought the same process to the front on the next
+    profile, and a link to no profile was logged and ignored.
+  - The QR scanner. The client's manifest declares the camera not required, and without
+    one a link code can still be pasted. Upstream's `camera` package gives a preview and
     `take_picture`, not frames, so the fork streams frames from Camera2 to the app
-    (`android::camera`), which decodes them in Rust. `rxing` reads codes that `rqrr`
-    did not: of the emulator's camera picture of a profile code, `rqrr` read 2 of 13
-    scalings and `rxing` all of them. Checked with the emulator's virtual scene camera
-    (`-camera-back virtualscene`, a code as the wall poster): the camera permission
-    asked on the first Scan, "Don't allow" giving "Camera permission denied"; the
-    picture upright and in colour; a profile code read into the confirmation; a code
-    that is not a link code opening the paste dialog with "Not a device link code.";
-    Back closing the scanner and the camera; and the camera closed while the app is in
-    the background and opened again on its return. The picture in landscape is
-    unchecked: the virtual scene turns with the emulated device and lost the poster.
+    (`android::camera`), which decodes them in Rust. `rxing` reads codes that `rqrr` did
+    not: of the emulator's camera picture of a profile code, `rqrr` read 2 of 13 scalings
+    and `rxing` all of them. Checked with the emulator's virtual scene camera
+    (`-camera-back virtualscene`, a code as the wall poster): the camera permission asked
+    on the first Scan, "Don't allow" giving "Camera permission denied"; the picture
+    upright and in colour; a profile code read into the confirmation; a code that is not a
+    link code opening the paste dialog with "Not a device link code."; Back closing the
+    scanner and the camera; and the camera closed while the app is in the background and
+    opened again on its return. The picture in landscape is unchecked: the virtual scene
+    turns with the emulated device and lost the poster.
   - Back. The fork hands Back to GPUI as the Escape key and leaves the app only when
     nothing consumed it. Targeting API 36, Android 16 sends predictive back to the
     activity instead of `KEYCODE_BACK` unless it opts out, which the client's manifest
@@ -607,18 +570,16 @@ Problems and gaps:
     from an open scanner, dialog or prompt. Leaving the app moves its task to the back,
     as GPUI cannot start again in the same process. Checked: Back closes the scanner
     and a dialog with its keyboard, and then leaves the app, which comes back as it was.
-  - Saving files. The Tauri app asks with `tauri-plugin-dialog` (`ACTION_CREATE_DOCUMENT`)
-    and writes to the `content://` document it returns through `tauri-plugin-fs`. A
-    document has no path, which is all `App::prompt_for_new_path` can return, so the fork
-    answers that prompt with an error and offers `document_picker::create_document`
-    instead: it asks in the same dialog and hands back the document open for writing
-    (mode `wt`, as `tauri-plugin-fs` opens it), which `save_attachment` writes and
-    closes. The document's type is the attachment's MIME type if it is well formed (RFC
-    6838 §4.2), else `application/octet-stream`; Android requires a concrete type,
-    where the Tauri app passes `*/*`. Checked by saving a posted picture: the dialog
-    opens in Downloads with the file's name, the saved file matches the original byte
-    for byte, a second save of the same name becomes `name (1).png`, and Back in the
-    dialog saves nothing and shows no error.
+  - Saving files. Android's save dialog (`ACTION_CREATE_DOCUMENT`) returns a `content://`
+    document, not a path, and a path is all `App::prompt_for_new_path` can return, so the
+    fork answers that prompt with an error and offers `document_picker::create_document`
+    instead: it asks in the same dialog and hands back the document open for writing (mode
+    `wt`), which `save_attachment` writes and closes. The document's type is the
+    attachment's MIME type if it is well formed (RFC 6838 §4.2), else
+    `application/octet-stream`; Android requires a concrete type. Checked by saving a
+    posted picture: the dialog opens in Downloads with the file's name, the saved file
+    matches the original byte for byte, a second save of the same name becomes `name
+    (1).png`, and Back in the dialog saves nothing and shows no error.
   - Opening URLs (links in posts) starts an `ACTION_VIEW` intent; it has not been
     exercised, as that needs a post with a link.
   - Pull-to-refresh, haptics and the audio output choice, checked on the API 36 emulator
@@ -651,11 +612,8 @@ Problems and gaps:
     its last frame), and starting a sound pauses the video, through audio focus. The
     emulator has no sound output, so nothing was heard, and a played post (rather than
     the composer's attachments) has not been tried.
-  - What the Tauri app takes from Tauri on Android, and where upstream gpui-mobile (commit
-    `5f6afdb`) offers it in the packages the fork leaves out, to be brought back from
-    upstream when needed. Read from its source, not yet run:
-    - The core's own JNI code (`audio/android.rs`, through `ndk_context`): android-activity
-      0.6.1, which gpui-mobile runs on, initializes `ndk-context` (`src/init.rs`).
+  - The core's own JNI code (`audio/android.rs`) reaches the JVM through `ndk_context`,
+    which android-activity 0.6.1, the base of gpui-mobile, initializes (`src/init.rs`).
 - **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
   0.3.9, so it is vendored in `vendor/gpui-video-player`, moved to 0.3.15 (its README
   lists the changes). GStreamer decodes into NV12 in an appsink on a worker thread; on
@@ -687,15 +645,14 @@ Problems and gaps:
   stride, without an error, while Android's buffers may end with their last pixel, so the
   planes are padded to whole rows. Playing asks for audio focus (`USAGE_MEDIA`) and
   pauses on losing it, and the activity pauses every player when it is paused.
-- **Stage and calls.** Their audio needs nothing from the webview: the core captures,
-  encodes and plays it itself (cpal and Opus, `audio/` and `stage/`), so a GPUI client
-  only adds their UI. That UI is tested from the node's events alone: creating or
-  joining a stage, or placing or answering a call, opens the system's default
-  microphone and speakers, and the core has no stand-in device that would let a
-  headless test do it. Neither has been used with real audio.
-- **Fonts.** The default UI font on Linux had no bold face on the test machine, and text in
-  scripts without an installed font (CJK here) renders as boxes; the webview falls back
-  more gracefully. On Android the system fonts cover both.
+- **Stage and calls.** The core captures, encodes and plays their audio itself (cpal and
+  Opus, `audio/` and `stage/`), so the client only adds their UI. That UI is tested from
+  the node's events alone: creating or joining a stage, or placing or answering a call,
+  opens the system's default microphone and speakers, and the core has no stand-in device
+  that would let a headless test do it. Neither has been used with real audio.
+- **Fonts.** The default UI font on Linux had no bold face on the test machine, and text
+  in scripts without an installed font (CJK here) renders as boxes. On Android the system
+  fonts cover both.
 - **Native verification is still manual.** The headless tests do not cover a real OS IME,
   the file picker (xdg-desktop-portal on Linux), animated GIF playback, scrolling feel or
   native Wayland. The DM screens, the narrow layouts and the image sizing have been
@@ -716,8 +673,8 @@ Problems and gaps:
   seeking, muting and closing videos and sounds, and the feed's Top button.
   The clipboard image and the file drop come from the test platform; whether the Linux
   platform delivers a pasted image or a drop from a file manager is untried.
-- **Build weight.** The debug binary is about 1.3 GB (Tauri debug: about 0.86 GB) and the
-  first build compiles the whole GPUI stack.
+- **Build weight.** The debug binary is about 1.3 GB and the first build compiles the
+  whole GPUI stack.
 - **TLS provider.** rustls 0.23.48 deprecates its ring provider because ring has no
   post-quantum key exchange. iroh, even at 1.6, still defaults to ring for QUIC and relays.
   `proscenium-core` now installs iroh's provider (`iroh::tls::default_provider`) for

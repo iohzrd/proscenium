@@ -599,13 +599,12 @@ impl DeviceSync<'_> {
 ///
 /// A user followed by a merged row is queued for a gossip subscription; for a user that
 /// was followed before a merged row removed the follow, the subscription is closed and
-/// the user's posts are deleted, as `commands::social::unfollow_user` does. If follows or
-/// follow requests were merged, a Private user's pending requests of followed users are
-/// approved (`approve_followed_requests`). Emits
-/// `feed-updated` if interactions or posts were removed, `dm-synced`
-/// (`{ peer, messages }`) for each conversation with imported direct messages, and
-/// `linked-devices-changed` and broadcasts the device announcement if devices were added
-/// or removed.
+/// the user's posts are deleted, as `api::unfollow_user` does. If follows or follow
+/// requests were merged, a Private user's pending requests of followed users are approved
+/// (`approve_followed_requests`). Emits `AppEvent::FeedUpdated` if interactions or posts
+/// were removed, `AppEvent::DmSynced` for each conversation with imported direct
+/// messages, and `AppEvent::LinkedDevicesChanged` and broadcasts the device announcement
+/// if devices were added or removed.
 async fn after_sync(
     storage: &Storage,
     identity: &SharedIdentity,

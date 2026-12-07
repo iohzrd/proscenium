@@ -16,8 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Delay of a reload of all post counts after an event that names no post, as in the
-/// Svelte post actions: a sync sends many such events in a row.
+/// Delay of a reload of all post counts after an event that names no post: a sync sends
+/// many such events in a row.
 const ENGAGEMENT_RELOAD_DELAY: Duration = Duration::from_millis(500);
 
 /// The start of the name of the directory played files are written to.

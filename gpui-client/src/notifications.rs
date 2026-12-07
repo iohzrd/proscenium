@@ -1,8 +1,7 @@
-//! System notifications, as the Svelte layout sends them (`src/routes/+layout.svelte`): a
-//! direct message that the node allows a notification for, unless its conversation is on
-//! screen in the active window, and a mention, unless the Activity page is. They go
-//! through GPUI's `show_system_notification`, which the desktop platforms implement and
-//! the vendored gpui-mobile implements on Android.
+//! System notifications: a direct message that the node allows a notification for, unless
+//! its conversation is on screen in the active window, and a mention, unless the Activity
+//! page is. They go through GPUI's `show_system_notification`, which the desktop
+//! platforms implement and the vendored gpui-mobile implements on Android.
 //!
 //! The tag of a message's notification names its conversation, so a newer message from
 //! the same peer replaces it where the platform supports that (Android).
@@ -15,8 +14,8 @@ use proscenium_types::{Post, StoredMessage, short_id, truncate_chars};
 /// Most characters of a message or post that a notification shows.
 const BODY_CHARS: usize = 100;
 
-/// Give the platform the app's identity, which notifications need, and on Android ask
-/// for the permission to post them, as the Svelte layout does when it mounts.
+/// Give the platform the app's identity, which notifications need, and on Android ask for
+/// the permission to post them.
 pub fn init(cx: &mut App) {
     cx.set_app_identity(crate::APP_ID, crate::APP_NAME);
     #[cfg(target_os = "android")]
@@ -76,7 +75,7 @@ fn show(
     let node = Node::global(cx);
     let own = node.pubkey().to_string();
     let short = short_id(&pubkey).to_string();
-    // As the Svelte `getDisplayName`: "You", the stored profile's name, or the short id.
+    // "You", the stored profile's name, or the short id.
     let name = node.call(move |state| async move {
         if pubkey == own {
             return Ok("You".to_string());

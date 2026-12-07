@@ -19,8 +19,8 @@ pub enum LightboxEvent {
     Close,
 }
 
-/// A picture shown over the whole window, as the Svelte lightbox: Escape, Close or a click
-/// beside the picture closes it, and Save as stores it in a file.
+/// A picture shown over the whole window: Escape, Close or a click beside the picture
+/// closes it, and Save as stores it in a file.
 pub struct Lightbox {
     attachment: MediaAttachment,
     cache: Entity<Cache>,

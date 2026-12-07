@@ -1,5 +1,4 @@
-//! The microphone permission, as the Svelte client's `ensureMicrophonePermission`
-//! (`src/lib/microphone.ts`). On Android the core captures audio itself and cannot ask
+//! The microphone permission. On Android the core captures audio itself and cannot ask
 //! for the runtime permission, so the client asks before anything that starts capture:
 //! creating a stage, raising a hand, and placing or answering a call.
 

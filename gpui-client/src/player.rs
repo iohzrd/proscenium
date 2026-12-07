@@ -1,7 +1,6 @@
-//! Video and audio attachments played in place, like the Svelte client's `<video
-//! controls>` and `<audio controls>`: with GStreamer on the desktop (`gstreamer.rs`) and
-//! with Android's `MediaPlayer` on Android (`android.rs`), whose video frames are drawn as
-//! pictures (`frame.rs`).
+//! Video and audio attachments played in place: with GStreamer on the desktop
+//! (`gstreamer.rs`) and with Android's `MediaPlayer` on Android (`android.rs`), whose
+//! video frames are drawn as pictures (`frame.rs`).
 
 #[cfg(target_os = "android")]
 mod android;

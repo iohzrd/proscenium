@@ -6,14 +6,10 @@
 use crate::state::AppState;
 use futures_lite::future::Boxed;
 use proscenium_types::{CallEvent, Interaction, Post, StageEvent, StoredMessage};
-use serde::Serialize;
 use std::sync::{Arc, OnceLock, Weak};
 
-/// A change the frontend may show. Serializes to the event payload only: a unit variant
-/// as `null`, a newtype variant as its value, a struct variant as a map. `name` returns
-/// the event name.
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
+/// A change the frontend may show.
+#[derive(Debug, Clone)]
 pub enum AppEvent {
     /// The feed holds new, changed or deleted posts or interactions.
     FeedUpdated,
@@ -73,38 +69,8 @@ pub enum AppEvent {
     DeviceLinkProgress(LinkProgress),
 }
 
-impl AppEvent {
-    /// The event name.
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::FeedUpdated => "feed-updated",
-            Self::NotificationReceived => "notification-received",
-            Self::MentionedInPost(_) => "mentioned-in-post",
-            Self::ProfileUpdated(_) => "profile-updated",
-            Self::InteractionReceived(_) => "interaction-received",
-            Self::InteractionDeleted { .. } => "interaction-deleted",
-            Self::FollowerChanged(_) => "follower-changed",
-            Self::NewFollower(_) => "new-follower",
-            Self::FollowRequestReceived(_) => "follow-request-received",
-            Self::DmReceived { .. } => "dm-received",
-            Self::DmDelivered { .. } => "dm-delivered",
-            Self::DmRead { .. } => "dm-read",
-            Self::DmSynced { .. } => "dm-synced",
-            Self::TypingIndicator { .. } => "typing-indicator",
-            Self::CallState(_) => "call-state",
-            Self::StageAnnounced { .. } => "stage-announced",
-            Self::StageEndedRemote(_) => "stage-ended-remote",
-            Self::Stage(_) => "stage-event",
-            Self::LinkedDevicesChanged => "linked-devices-changed",
-            Self::DeviceLinkCode(_) => "device-link-code",
-            Self::DeviceLinkProgress(_) => "device-link-progress",
-        }
-    }
-}
-
 /// A step of a device link served by this device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkProgress {
     /// The new device connected; the user compares the link code.
     Confirming,
@@ -215,39 +181,5 @@ pub(crate) mod test_support {
     /// A `Host` with a `TestFrontend` that confirms nothing.
     pub(crate) fn test_host() -> Host {
         Host::new(Arc::new(TestFrontend::default()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn payloads_serialize_without_the_variant_name() {
-        let payload = |event: AppEvent| serde_json::to_value(&event).unwrap();
-        assert_eq!(payload(AppEvent::FeedUpdated), json!(null));
-        assert_eq!(payload(AppEvent::ProfileUpdated("pk".into())), json!("pk"));
-        assert_eq!(
-            payload(AppEvent::DmRead {
-                message_id: "m".into()
-            }),
-            json!({ "message_id": "m" })
-        );
-        assert_eq!(
-            payload(AppEvent::InteractionDeleted {
-                id: "i".into(),
-                author: "a".into()
-            }),
-            json!({ "id": "i", "author": "a" })
-        );
-        assert_eq!(
-            payload(AppEvent::DeviceLinkProgress(LinkProgress::BundleSent)),
-            json!("bundle_sent")
-        );
-        assert_eq!(
-            payload(AppEvent::Stage(StageEvent::Kicked)),
-            json!({ "type": "kicked" })
-        );
     }
 }
