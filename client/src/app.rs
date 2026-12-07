@@ -328,7 +328,7 @@ impl AppView {
         let discover = cx.new(|cx| DiscoverView::new(window, cx));
         let servers = cx.new(|cx| ServersView::new(window, cx));
         let follows = cx.new(|cx| FollowsView::new(cache.clone(), window, cx));
-        let preferences = cx.new(|_| PreferencesView::new());
+        let preferences = cx.new(|cx| PreferencesView::new(window, cx));
         let devices = cx.new(|_| DevicesView::new());
         let stage = cx.new(|cx| StageModel::new(cache.clone(), cx));
         stage.update(cx, |stage, cx| stage.refresh(cx)).detach();
