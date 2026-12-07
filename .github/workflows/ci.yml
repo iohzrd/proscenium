@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   workspace:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -24,7 +24,7 @@ jobs:
           # scheme test runs desktop-file-validate.
           sudo apt-get install -y libasound2-dev libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev libunwind-dev gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good libfontconfig1-dev libxcb1-dev libxkbcommon-dev \
+            gstreamer1.0-plugins-good libfontconfig-dev libxcb1-dev libxkbcommon-dev \
             libxkbcommon-x11-dev dbus desktop-file-utils
           pkg-config --print-errors --exists gstreamer-1.0 gstreamer-app-1.0 \
             gstreamer-video-1.0 alsa fontconfig xcb xkbcommon xkbcommon-x11
@@ -50,7 +50,7 @@ jobs:
         run: cargo test --workspace --locked
 
   audit:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
