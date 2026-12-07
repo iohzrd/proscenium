@@ -4,7 +4,6 @@ use image::{ImageDecoder, ImageReader};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
-use proscenium_types::now_millis;
 use std::io::Cursor;
 use std::ops::Range;
 
@@ -71,15 +70,83 @@ pub fn fit(natural: Size<u32>, max: Size<Pixels>) -> Size<Pixels> {
     }
 }
 
-/// Age of a Unix-millisecond timestamp in the largest whole unit: `45s`, `3m`, `2h`, `5d`.
-pub fn relative_time(timestamp_ms: u64) -> String {
-    let secs = now_millis().saturating_sub(timestamp_ms) / 1000;
-    match secs {
-        0..60 => format!("{secs}s"),
-        60..3600 => format!("{}m", secs / 60),
-        3600..86400 => format!("{}h", secs / 3600),
-        _ => format!("{}d", secs / 86400),
+/// A unit of `age`.
+struct AgeUnit {
+    /// Length in milliseconds.
+    ms: u64,
+    name: &'static str,
+    /// The texts for one unit ago and one unit ahead, if not `1 {name} ago` and
+    /// `in 1 {name}`.
+    one: Option<(&'static str, &'static str)>,
+}
+
+impl AgeUnit {
+    const fn new(ms: u64, name: &'static str, one: Option<(&'static str, &'static str)>) -> Self {
+        Self { ms, name, one }
     }
+}
+
+/// The units of `age`, largest first. The lengths and texts are those of the Svelte
+/// `Timeago` with `Intl.RelativeTimeFormat("en-US", { numeric: "auto" })`.
+const AGE_UNITS: [AgeUnit; 7] = [
+    AgeUnit::new(365 * 86_400_000, "year", Some(("last year", "next year"))),
+    AgeUnit::new(30 * 86_400_000, "month", Some(("last month", "next month"))),
+    AgeUnit::new(7 * 86_400_000, "week", Some(("last week", "next week"))),
+    AgeUnit::new(86_400_000, "day", Some(("yesterday", "tomorrow"))),
+    AgeUnit::new(3_600_000, "hour", None),
+    AgeUnit::new(60_000, "minute", None),
+    AgeUnit::new(1_000, "second", None),
+];
+
+/// Age of a Unix-millisecond timestamp at `now_ms`, as the Svelte `Timeago` shows it, in
+/// the largest unit not longer than the distance between the two: `now`, `5 seconds
+/// ago`, `1 hour ago`, `yesterday`, `last week`, `in 2 minutes`, `next year`. Also the
+/// Unix-millisecond time at which that text changes next.
+pub fn age(timestamp_ms: u64, now_ms: u64) -> (String, u64) {
+    let past = now_ms >= timestamp_ms;
+    let distance = now_ms.abs_diff(timestamp_ms);
+    let unit = AGE_UNITS
+        .iter()
+        .position(|unit| distance >= unit.ms)
+        .unwrap_or(AGE_UNITS.len() - 1);
+    let AgeUnit {
+        ms: unit_ms,
+        name,
+        one,
+    } = AGE_UNITS[unit];
+    let count = distance / unit_ms;
+    let text = match (count, one) {
+        (0, _) => "now".to_string(),
+        (1, Some((ago, ahead))) => (if past { ago } else { ahead }).to_string(),
+        _ => {
+            let plural = if count == 1 { "" } else { "s" };
+            if past {
+                format!("{count} {name}{plural} ago")
+            } else {
+                format!("in {count} {name}{plural}")
+            }
+        }
+    };
+    let changes_at = if past || count == 0 {
+        // The count goes up by one, or the distance reaches the next larger unit.
+        let next_count = (count + 1).saturating_mul(unit_ms);
+        let next_unit = unit
+            .checked_sub(1)
+            .map_or(u64::MAX, |larger| AGE_UNITS[larger].ms);
+        timestamp_ms.saturating_add(next_count.min(next_unit))
+    } else {
+        // The distance goes below `count` units.
+        timestamp_ms - count * unit_ms + 1
+    };
+    (text, changes_at)
+}
+
+/// A Unix-millisecond timestamp's date and time in `tz`, as the Svelte `Timeago`'s title
+/// (`toLocaleString` in en-US): `12/6/2026, 3:13:20 PM`.
+pub fn date_time(timestamp_ms: u64, tz: &TimeZone) -> String {
+    zoned(timestamp_ms, tz)
+        .strftime("%-m/%-d/%Y, %-I:%M:%S %p")
+        .to_string()
 }
 
 fn zoned(timestamp_ms: u64, tz: &TimeZone) -> ZonedDateTime {
@@ -325,6 +392,91 @@ mod tests {
     use super::*;
 
     const PK: &str = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
+
+    /// The texts are those of `Intl.RelativeTimeFormat("en-US", { numeric: "auto" })` in
+    /// the Svelte `Timeago`. Each changes when its count does, or at the next larger unit.
+    #[test]
+    fn ages_change_when_their_count_does() {
+        const S: u64 = 1_000;
+        const M: u64 = 60 * S;
+        const H: u64 = 60 * M;
+        const D: u64 = 24 * H;
+        let t = 1_700_000_000_000;
+        let past = [
+            (0, "now", S),
+            (999, "now", S),
+            (S, "1 second ago", 2 * S),
+            (30_400, "30 seconds ago", 31 * S),
+            (M - 1, "59 seconds ago", M),
+            (M, "1 minute ago", 2 * M),
+            (2 * M, "2 minutes ago", 3 * M),
+            (H - 1, "59 minutes ago", H),
+            (H, "1 hour ago", 2 * H),
+            (7_300_000, "2 hours ago", 3 * H),
+            (D - 1, "23 hours ago", D),
+            (D, "yesterday", 2 * D),
+            (2 * D, "2 days ago", 3 * D),
+            (7 * D - 1, "6 days ago", 7 * D),
+            (7 * D, "last week", 14 * D),
+            (14 * D, "2 weeks ago", 21 * D),
+            // 4 weeks is followed by 1 month, at 30 days, not by 5 weeks.
+            (28 * D, "4 weeks ago", 30 * D),
+            (30 * D - 1, "4 weeks ago", 30 * D),
+            (30 * D, "last month", 60 * D),
+            (60 * D, "2 months ago", 90 * D),
+            // 12 months is followed by 1 year, at 365 days.
+            (365 * D - 1, "12 months ago", 365 * D),
+            (365 * D, "last year", 730 * D),
+            (730 * D, "2 years ago", 1095 * D),
+        ];
+        for (elapsed, text, changes_after) in past {
+            assert_eq!(
+                age(t, t + elapsed),
+                (text.to_string(), t + changes_after),
+                "{elapsed} ms ago"
+            );
+        }
+        // A timestamp ahead of now: the text changes when the distance goes below its
+        // count of units, and `now` changes a second after the timestamp.
+        let ahead = [
+            (999, "now", t + S),
+            (S, "in 1 second", t - S + 1),
+            (5 * S, "in 5 seconds", t - 5 * S + 1),
+            (M - 1, "in 59 seconds", t - 59 * S + 1),
+            (M, "in 1 minute", t - M + 1),
+            (H, "in 1 hour", t - H + 1),
+            (D, "tomorrow", t - D + 1),
+            (2 * D, "in 2 days", t - 2 * D + 1),
+            (7 * D, "next week", t - 7 * D + 1),
+            (30 * D, "next month", t - 30 * D + 1),
+            (365 * D, "next year", t - 365 * D + 1),
+        ];
+        for (distance, text, changes_at) in ahead {
+            assert_eq!(
+                age(t, t - distance),
+                (text.to_string(), changes_at),
+                "{distance} ms ahead"
+            );
+        }
+        assert_eq!(age(0, u64::MAX).1, u64::MAX);
+        assert_eq!(
+            age(u64::MAX, 0).0,
+            format!("in {} years", u64::MAX / (365 * D))
+        );
+    }
+
+    /// The texts are those of `toLocaleString` in en-US.
+    #[test]
+    fn date_times_are_month_day_year_and_12_hour_time() {
+        let utc = TimeZone::UTC;
+        assert_eq!(date_time(1_796_614_763_000, &utc), "12/7/2026, 3:39:23 AM");
+        assert_eq!(date_time(1_796_570_000_000, &utc), "12/6/2026, 3:13:20 PM");
+        assert_eq!(date_time(1_796_515_200_000, &utc), "12/6/2026, 12:00:00 AM");
+        assert_eq!(date_time(1_796_558_400_000, &utc), "12/6/2026, 12:00:00 PM");
+        assert_eq!(date_time(946_684_800_000, &utc), "1/1/2000, 12:00:00 AM");
+        let cet = TimeZone::fixed(jiff::tz::offset(1));
+        assert_eq!(date_time(1_796_570_000_000, &cet), "12/6/2026, 4:13:20 PM");
+    }
 
     #[test]
     fn mentions_require_exactly_64_hex_digits() {

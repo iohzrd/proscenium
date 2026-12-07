@@ -4,6 +4,7 @@
 //! not offer.
 
 use crate::accent::{self, ACCENTS};
+use crate::align::AlignLabel;
 use crate::app::{open_devices, open_servers};
 use crate::audio_route::AudioRoute;
 use crate::legal::{Document, open_document};
@@ -14,7 +15,7 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement,
     ParentElement, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div,
@@ -526,8 +527,8 @@ impl PreferencesView {
                         row.child(
                             Button::new(SharedString::from(format!("copy-{key}")))
                                 .label(if copied { "Copied" } else { "Copy" })
-                                .small()
                                 .ghost()
+                                .label_at_end(Size::Small)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.copy(key, value.clone(), cx)
                                 })),

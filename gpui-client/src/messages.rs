@@ -1,18 +1,18 @@
+use crate::align::AlignLabel;
 use crate::attachments::{Attachments, take_paste};
 use crate::cache::Cache;
+use crate::clock::{date_time_tooltip, time_ago};
 use crate::node::Node;
 use crate::post::{attachment_view, author, avatar, body};
 use crate::scale::ScaledAvatar;
-use crate::util::{
-    AUTO_FETCH_MAX_BYTES, clock_time, day_label, is_image, local_date, relative_time,
-};
+use crate::util::{AUTO_FETCH_MAX_BYTES, clock_time, day_label, is_image, local_date};
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::message::MessageAlignment;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, ExternalPaths, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Rems, Render, ScrollHandle, SharedString,
@@ -660,8 +660,10 @@ impl MessagesView {
                         .child(
                             h_flex()
                                 .justify_between()
+                                .gap_2()
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .truncate()
                                         .child(cache.display_name(&peer)),
@@ -669,9 +671,13 @@ impl MessagesView {
                                 .when(convo.last_message_at > 0, |row| {
                                     row.child(
                                         div()
+                                            .id(("conversation-time", ix))
+                                            .test_support()
+                                            .flex_none()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(relative_time(convo.last_message_at)),
+                                            .tooltip(date_time_tooltip(convo.last_message_at))
+                                            .child(time_ago(convo.last_message_at, cx)),
                                     )
                                 }),
                         )
@@ -776,7 +782,7 @@ impl MessagesView {
                             Button::new("dm-back")
                                 .label("Back")
                                 .ghost()
-                                .small()
+                                .label_at_start(Size::Small)
                                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                         )
                     })

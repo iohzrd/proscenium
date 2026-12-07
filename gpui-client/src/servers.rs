@@ -2,11 +2,12 @@
 //! adding and removing them, and a server's details: its statistics, registration with
 //! a visibility, trending tags and recent posts.
 
+use crate::align::AlignLabel;
 use crate::app::open_profile;
 use crate::node::Node;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, PromptLevel,
     Render, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*,
@@ -463,8 +464,9 @@ impl ServersView {
         let mut rows = vec![
             Button::new("server-back")
                 .label("Back")
-                .small()
                 .ghost()
+                .label_at_start(Size::Small)
+                .self_start()
                 .on_click(cx.listener(|this, _, _, cx| this.close_detail(cx)))
                 .into_any_element(),
         ];

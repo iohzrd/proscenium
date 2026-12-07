@@ -106,10 +106,12 @@ plays through a fakesink.
   start node operations on that runtime and await the `JoinHandle`, which any executor can
   poll. `GpuiFrontend` implements `proscenium_core::host::Frontend` by sending events,
   confirmations and restart requests over a channel that the window's task drains.
-- `app.rs`: navigation (a sidebar, with gpui-component's `Badge` counting unread
-  notifications and messages on the Activity and Messages buttons; in a window narrower
-  than 600 px at the default interface size, the Svelte `BottomNav`: Feed, Activity, Messages, Discover and Stage in a
-  bar along the bottom, and the own profile, Follows and Preferences in its More menu),
+- `app.rs`: navigation (a sidebar, with `scale::count_at_end` counting unread
+  notifications and messages inside the right end of the Activity and Messages buttons;
+  in a window narrower than 600 px at the default interface size, the Svelte `BottomNav`:
+  Feed, Activity, Messages, Discover and Stage in a bar along the bottom, with
+  `scale::count_badge` over the icons' top right corners, and the own profile, Follows
+  and Preferences in its More menu),
   the
   node event loop, confirmations (`Window::prompt`) and restart (`App::restart`). The root
   view is padded by `Window::insets()`, which is zero on desktop. Views anywhere in the
@@ -146,7 +148,8 @@ plays through a fakesink.
   opens their profile; clicking a post's age or a quoted post opens its thread. Below
   each post: Like, Reply with the reply count, Repost,
   Quote and Bookmark, and Delete on the user's own posts (confirmed with `Window::prompt`),
-  as text labels (Svelte's symbols may have no glyph in GPUI's fonts), with counts read
+  as text labels (Svelte's symbols may have no glyph in GPUI's fonts) that continue on a
+  second line when the card is too narrow for one, with counts read
   from storage again after each action and interaction event, as in the Svelte post
   actions. Reply and Quote open a composer inside the post's list row, as Svelte's
   `PostFeed` does; `ListState::remeasure_items` makes the list measure that row again.
@@ -313,7 +316,12 @@ plays through a fakesink.
   speakers and listeners, raised hands with Promote, the chat, Mute or Raise Hand, quick
   reactions, Leave or End, the invite ticket for the host, and a host's or co-host's
   actions for a participant (promote, demote, mute, remove, ban after a confirmation).
-  Other pages show a bar with the stage, Mute and Leave. Stages announced by followed
+  Below 640 px at the default size (the Svelte room's breakpoint, where it hides the
+  chat) the chat is under the participants and the reactions have a row of their own.
+  Participants, chat senders and announcing hosts are named, with their avatars, from
+  their stored profiles in `Cache`, as on other pages; the core's `StageParticipant`
+  `display_name` and `avatar_hash` are never filled, and the Svelte room and stage cards
+  show short ids. Other pages show a bar with the stage, Mute and Leave. Stages announced by followed
   users are shown above the feed with Join, which opens the Stage page with the ticket
   filled in, until the stage ends or its announcement is not repeated for two minutes;
   a window at least 1150 px wide at the default size also shows them beside every page, as the Svelte
@@ -329,8 +337,30 @@ plays through a fakesink.
   the font sizes and every length in rems follows: the client gives its widths, heights
   and the layout breakpoints in rems, and multiplies image and QR code sizes by the scale.
   gpui-component sizes avatars in pixels; `ScaledAvatar` replaces that with a box in
-  rems. Ctrl (Cmd on macOS) with `=`/`+`, `-` and `0` change it too.
-- `profile.rs`: a user's avatar, name and bio, their public key and node IDs with Copy
+  rems. Its `Badge` places and sizes the count in pixels too, with no style to change
+  that, so `count_badge` draws the count in rems, with its left edge at 55% of the icon
+  so a longer count extends to the right, and `count_at_end` draws it inside a
+  full-width button's right end, centered vertically. Ctrl (Cmd on macOS) with
+  `=`/`+`, `-` and `0` change it too.
+- `align.rs`: a ghost button at the start or end of a column (Back, Attach, Refresh,
+  Cancel, Copy, Close, Mute) shows no box until hovered, so `AlignLabel` moves it out of
+  the column by gpui-component's padding for its size and its label lines up with the
+  column's text; its hover background extends past the column by that padding.
+- `clock.rs`: ages that change as time passes, as the Svelte `Timeago` component, in
+  posts, quoted posts, Activity, the conversation list and the devices list.
+  `time_ago` returns `util::age`, the text of the Svelte component's
+  `Intl.RelativeTimeFormat` in en-US (`now`, `5 seconds ago`, `1 hour ago`, `yesterday`,
+  `last week`, `in 2 minutes`), and records when that text changes next; one task
+  redraws the windows (`App::refresh_windows`) at the earliest recorded time, and the
+  redraw renders every drawn age again. The windows are redrawn every second only while
+  a drawn age is under a minute, then at the minute, hour or day at which a drawn age
+  changes. Svelte gives each label its own timer instead. `date_time_tooltip` shows the
+  date and time in the system time zone after a hover of 500 ms, as the component's
+  title (`toLocaleString` in en-US, `12/6/2026, 3:13:20 PM`). A post header's key is
+  truncated before the author's name (`post::SHORT_ID_SHRINK`), and a device's key and
+  age are placed on two lines when one line beside the Remove button is too narrow.
+- `profile.rs`: a user's avatar, name and bio (in a narrow window Message, Call and
+  Follow, or Edit profile, wrap under the name), their public key and node IDs with Copy
   buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that opens the
   conversation (`app::open_conversation`), follow and unfollow (confirmed with
   `Window::prompt`), mute and block, whom they follow and who follows them (asked

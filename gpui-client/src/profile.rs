@@ -1,3 +1,4 @@
+use crate::align::AlignLabel;
 use crate::app::{go_back, open_conversation, reload_feed};
 use crate::cache::Cache;
 use crate::microphone;
@@ -10,8 +11,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement,
-    PromptLevel, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div,
-    prelude::*, rems,
+    PromptLevel, Rems, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window,
+    div, prelude::*, rems,
 };
 use proscenium_core::api::{self, FollowOutcome};
 use proscenium_core::error::{AppError, CmdResult};
@@ -21,6 +22,9 @@ use std::time::Duration;
 const PAGE_SIZE: usize = 30;
 /// Most posts one refresh reads again.
 const REFRESH_MAX: usize = 100;
+/// The width Back, the avatar and the name keep before the header's buttons move to a line
+/// of their own; the name gets what Back and the avatar leave of it.
+const IDENTITY_MIN_WIDTH: Rems = rems(18.);
 
 /// A user's profile: who they are, following them, and their posts, newest first. Posts
 /// come from storage; once it runs out, the user's device is asked for theirs, once.
@@ -856,7 +860,7 @@ impl Render for ProfileView {
                     Button::new("mute")
                         .label(if muted { "Unmute" } else { "Mute" })
                         .ghost()
-                        .xsmall()
+                        .label_at_start(Size::XSmall)
                         .disabled(disabled)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
                 )
@@ -874,41 +878,52 @@ impl Render for ProfileView {
             .p_4()
             .border_b_1()
             .border_color(theme.border)
+            // The buttons wrap under Back, the avatar and the name once those would get
+            // less than `IDENTITY_MIN_WIDTH` beside them.
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_3()
                     .items_center()
                     .child(
-                        Button::new("profile-back")
-                            .label("Back")
-                            .ghost()
-                            .small()
-                            .on_click(|_, _, cx| go_back(cx)),
-                    )
-                    .child(
-                        avatar(cache, &self.pubkey)
-                            .scaled(Size::Large)
-                            .flex_shrink_0(),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
+                        h_flex()
+                            .flex_grow(1.)
+                            .flex_basis(IDENTITY_MIN_WIDTH)
                             .min_w_0()
+                            .gap_3()
+                            .items_center()
                             .child(
-                                div()
-                                    .id("profile-name")
-                                    .test_support()
-                                    .text_lg()
-                                    .font_weight(FontWeight::BOLD)
-                                    .truncate()
-                                    .child(cache.display_name(&self.pubkey)),
+                                Button::new("profile-back")
+                                    .label("Back")
+                                    .ghost()
+                                    .label_at_start(Size::Small)
+                                    .on_click(|_, _, cx| go_back(cx)),
                             )
                             .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .truncate()
-                                    .child(short_id(&self.pubkey).to_string()),
+                                avatar(cache, &self.pubkey)
+                                    .scaled(Size::Large)
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .id("profile-name")
+                                            .test_support()
+                                            .text_lg()
+                                            .font_weight(FontWeight::BOLD)
+                                            .truncate()
+                                            .child(cache.display_name(&self.pubkey)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(short_id(&self.pubkey).to_string()),
+                                    ),
                             ),
                     )
                     .children(actions)
@@ -1059,12 +1074,20 @@ mod tests {
     };
 
     fn open(pubkey: String, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ProfileView>) {
+        open_sized(pubkey, size(px(600.), px(800.)), cx)
+    }
+
+    fn open_sized(
+        pubkey: String,
+        window_size: gpui_kit::Size<gpui_kit::Pixels>,
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, Entity<ProfileView>) {
         cx.update(|cx| {
             let cache = cx.new(Cache::new);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
-                    size: size(px(600.), px(800.)),
+                    size: window_size,
                 })),
                 ..Default::default()
             };
@@ -1161,6 +1184,43 @@ mod tests {
             let notice = view.notice.as_deref().unwrap_or_default();
             assert!(notice.starts_with("Following failed"), "{notice}");
         });
+    }
+
+    /// In a phone-width window the buttons wrap under the name, which keeps its width.
+    #[gpui_kit::test]
+    fn a_narrow_header_keeps_the_name_beside_the_avatar(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let _node = TestNode::start(cx);
+        let other = "afeff39fe7a010b279ab9fb9c1f005e51cf47a0b30d065a4fd8246c5fed59473";
+        let (window, view) = open_sized(other.into(), size(px(360.), px(800.)), cx);
+        wait_until(cx, |cx| view.read_with(cx, |view, _| settled(view)));
+        let bounds = |id: &'static str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(id).bounds()
+            })
+            .expect("profile window")
+        };
+        let name = bounds("profile-name", cx);
+        assert!(name.size.width >= px(100.), "{name:?}");
+        for id in ["profile-message", "profile-call", "follow"] {
+            let button = bounds(id, cx);
+            assert!(button.top() >= name.bottom(), "{id}: {button:?} {name:?}");
+            assert!(button.right() <= px(360.), "{id}: {button:?}");
+        }
+        // A wide window keeps them on one line.
+        let (window, view) = open_sized(other.into(), size(px(900.), px(800.)), cx);
+        wait_until(cx, |cx| view.read_with(cx, |view, _| settled(view)));
+        let (name, follow) = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    window.find("profile-name").bounds(),
+                    window.find("follow").bounds(),
+                )
+            })
+            .expect("profile window");
+        assert!(follow.top() < name.bottom(), "{follow:?} {name:?}");
     }
 
     #[gpui_kit::test]

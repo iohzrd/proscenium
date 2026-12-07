@@ -1,3 +1,4 @@
+use crate::align::AlignLabel;
 use crate::cache::Cache;
 use crate::composer::{Composer, ComposerEvent};
 use crate::haptics;
@@ -5,7 +6,7 @@ use crate::node::Node;
 use crate::post_list::{PostList, PostListOwner, load_related};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Size, h_flex, v_flex};
 use gpui_kit::{
     AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Pixels, Render,
     ScrollEvent, ScrollSource, SharedString, Styled, Subscription, Task, TestSupportExt,
@@ -302,7 +303,7 @@ impl Render for FeedView {
                         "Refresh"
                     })
                     .ghost()
-                    .small()
+                    .label_at_end(Size::Small)
                     .disabled(self.syncing)
                     .on_click(cx.listener(|this, _, _, cx| this.request_sync(cx))),
             );

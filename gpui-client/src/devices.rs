@@ -2,16 +2,17 @@
 //! one, enrolling a new device with a link code, and joining another device's identity
 //! with a link code scanned, where there is a camera, or pasted.
 
+use crate::align::AlignLabel;
 use crate::app::{close_scanner, go_back, show_scanner};
+use crate::clock::{date_time_tooltip, time_ago};
 use crate::haptics;
 use crate::node::Node;
 use crate::qr::{QrMatrix, code_element};
 use crate::scanner::{self, ScanEvent, Scanner};
-use crate::util::relative_time;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, WindowExt, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, TestSupportExt,
@@ -439,12 +440,22 @@ impl DevicesView {
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_1()
                             .text_xs()
                             .text_color(muted)
                             .child(div().font_family(mono).child(format!("{short}...")))
                             .child("·")
-                            .child(format!("Added {}", relative_time(device.added_at))),
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "device-added-{}",
+                                        device.node_id
+                                    )))
+                                    .test_support()
+                                    .tooltip(date_time_tooltip(device.added_at))
+                                    .child(format!("Added {}", time_ago(device.added_at, cx))),
+                            ),
                     ),
             )
             .when(removable, |row| {
@@ -636,7 +647,7 @@ impl Render for DevicesView {
                         Button::new("devices-back")
                             .label("Back")
                             .ghost()
-                            .small()
+                            .label_at_start(Size::Small)
                             .on_click(|_, _, cx| go_back(cx)),
                     )
                     .child(
@@ -1281,5 +1292,58 @@ mod tests {
         wait_until(cx, |_| restarted.get());
         let pubkey = node.run(|state| async move { api::get_pubkey(&state).await });
         assert_eq!(pubkey, peer.pubkey());
+    }
+
+    /// At phone width, a linked device's age stays left of its Remove button and inside
+    /// its row.
+    #[gpui_kit::test]
+    fn a_narrow_device_row_keeps_its_age_beside_the_remove_button(cx: &mut TestAppContext) {
+        use gpui_kit::{AppContext, Bounds, Point, WindowBounds, WindowOptions, px, size};
+        cx.update(gpui_kit::init);
+        let (own, other) = ("a".repeat(64), "b".repeat(64));
+        let window = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(360.), px(800.)),
+                })),
+                ..Default::default()
+            };
+            let devices = [(&own, "Laptop"), (&other, "Phone")]
+                .map(|(node_id, name)| DeviceEntry {
+                    node_id: node_id.clone(),
+                    device_name: name.into(),
+                    added_at: now_millis() - 59 * 60_000 - 30_000,
+                })
+                .to_vec();
+            gpui_kit::open_window(options, cx, |_, cx| {
+                cx.new(|_| {
+                    let mut view = DevicesView::new();
+                    view.devices = devices;
+                    view.own_node_id = own.clone();
+                    view.loaded = true;
+                    view
+                })
+            })
+            .expect("open test window")
+            .0
+        });
+        cx.run_until_parked();
+        let [row, added, remove] = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                [
+                    format!("device-{other}"),
+                    format!("device-added-{other}"),
+                    format!("remove-device-{other}"),
+                ]
+                .map(|id| window.find(SharedString::from(id)).bounds())
+            })
+            .expect("test window");
+        assert!(added.right() <= remove.left(), "{added:?}, {remove:?}");
+        assert!(
+            added.bottom() <= row.bottom() && added.left() >= row.left(),
+            "{added:?} in {row:?}"
+        );
     }
 }

@@ -6,6 +6,7 @@
 
 mod accent;
 mod activity;
+mod align;
 #[cfg(target_os = "android")]
 mod android;
 mod app;
@@ -14,6 +15,7 @@ mod attachments;
 mod audio_route;
 mod cache;
 mod call;
+mod clock;
 mod composer;
 mod devices;
 mod discover;
@@ -72,6 +74,14 @@ const APP_ID: &str = "com.proscenium.gpui";
 /// The app's name, as the window title and notifications show it.
 const APP_NAME: &str = "Proscenium (GPUI)";
 
+/// The log filter (`env_logger` syntax) on desktop, where `RUST_LOG` replaces it, and on
+/// Android. Without a tracing subscriber, `tracing` logs the creation of a span, and each
+/// value recorded on it, as a `log` record at the span's level: with the span's target,
+/// or with `tracing::span` when it carries no field. iroh-gossip's error-level spans would
+/// be logged as errors for every connection, so those targets are turned off, as in the
+/// Tauri app.
+const LOG_FILTER: &str = "info,iroh=warn,iroh_relay=warn,iroh_gossip=off,tracing=off,zbus=warn";
+
 /// The node, started on a runtime that must outlive the application.
 struct Started {
     runtime: Runtime,
@@ -123,7 +133,10 @@ fn launch(
 ) {
     gpui_kit::init(cx);
     Theme::change(ThemeMode::Dark, None, cx);
+    #[cfg(target_os = "linux")]
+    name_ui_font(cx);
     scale::init(cx);
+    clock::init(cx);
     scale::apply(scale.unwrap_or(scale::DEFAULT_SCALE), cx);
     cx.set_global(node);
     notifications::init(cx);
@@ -145,6 +158,40 @@ fn launch(
         return;
     }
     links::listen(incoming, cx);
+}
+
+/// The families GPUI draws `.SystemUIFont` with on Linux, in its order: the family it maps
+/// the name to, then the installed families of its fallback stack
+/// (`gpui::TextSystem::new`), past `.ZedMono` (Lilex, a monospace family) and `.ZedSans`
+/// (IBM Plex Sans again).
+#[cfg(target_os = "linux")]
+const LINUX_UI_FONTS: [&str; 9] = [
+    "IBM Plex Sans",
+    "Helvetica",
+    "Segoe UI",
+    "Ubuntu",
+    "Adwaita Sans",
+    "Cantarell",
+    "Noto Sans",
+    "DejaVu Sans",
+    "Arial",
+];
+
+/// Names the first installed family of `LINUX_UI_FONTS` on the theme. Otherwise the
+/// theme's `.SystemUIFont` is looked up as IBM Plex Sans, which most Linux desktops do not
+/// install, and GPUI logs a warning for each weight before it uses a fallback;
+/// gpui-component then names the fallback, but only after those lookups, and it skips a
+/// family the app named.
+#[cfg(target_os = "linux")]
+fn name_ui_font(cx: &mut App) {
+    let installed = cx.text_system().all_font_names();
+    let family = LINUX_UI_FONTS
+        .into_iter()
+        .find(|family| installed.iter().any(|name| name == family));
+    match family {
+        Some(family) => Theme::update(cx, |theme| theme.font_family = family.into()),
+        None => log::info!("no UI font of {LINUX_UI_FONTS:?} is installed"),
+    }
 }
 
 /// Makes glibc serve every allocation of 1 MiB or more with its own `mmap`, so that
@@ -174,10 +221,7 @@ fn return_large_frees_to_the_system() {
 pub fn run() -> Result<(), Error> {
     use gpui_kit::{Bounds, TitlebarOptions, WindowBounds, px, size};
 
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
-        "info,iroh=warn,iroh_relay=warn,iroh_gossip=warn,tracing=warn,zbus=warn",
-    ))
-    .init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(LOG_FILTER)).init();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     return_large_frees_to_the_system();
 

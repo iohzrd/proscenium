@@ -1,10 +1,11 @@
+use crate::align::AlignLabel;
 use crate::app::go_back;
 use crate::cache::Cache;
 use crate::composer::{ComposeTarget, Composer, ComposerEvent};
 use crate::node::Node;
 use crate::post_list::{PostList, PostListOwner, load_related};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Size, h_flex, v_flex};
 use gpui_kit::{
     AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
     Subscription, Window, div,
@@ -230,7 +231,7 @@ impl Render for ThreadView {
                 Button::new("thread-back")
                     .label("Back")
                     .ghost()
-                    .small()
+                    .label_at_start(Size::Small)
                     .on_click(|_, _, cx| go_back(cx)),
             )
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Post"));

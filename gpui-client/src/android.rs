@@ -1,7 +1,7 @@
 //! The Android entry point: gpui-mobile supplies the platform, and the node keeps its
 //! data in the app's internal storage.
 
-use crate::{Started, assets, forward_opened_urls, launch, links, scanner, start_node};
+use crate::{LOG_FILTER, Started, assets, forward_opened_urls, launch, links, scanner, start_node};
 use android_activity::AndroidApp;
 use gpui_kit::{Application, WindowOptions};
 use gpui_mobile::android::jni;
@@ -12,6 +12,11 @@ fn android_main(app: AndroidApp) {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
+            .with_filter(
+                android_logger::FilterBuilder::new()
+                    .parse(LOG_FILTER)
+                    .build(),
+            )
             .with_tag("proscenium-gpui"),
     );
     jni::install_panic_hook();

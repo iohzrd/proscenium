@@ -4,11 +4,11 @@
 
 use crate::app::open_profile;
 use crate::cache::Cache;
+use crate::clock::{date_time_tooltip, time_ago};
 use crate::node::Node;
 use crate::post::{CardActions, avatar, post_card};
 use crate::post_list::load_related;
 use crate::scale::ScaledAvatar;
-use crate::util::relative_time;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Sizable, Size, h_flex, v_flex};
@@ -498,9 +498,12 @@ impl ActivityView {
             )
             .child(
                 div()
+                    .id(SharedString::from(format!("notification-time-{nid}")))
+                    .test_support()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(relative_time(notification.timestamp)),
+                    .tooltip(date_time_tooltip(notification.timestamp))
+                    .child(time_ago(notification.timestamp, cx)),
             );
         let link = |id: String, text: &'static str, open: Box<dyn Fn(&mut App)>| {
             div()

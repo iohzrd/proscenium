@@ -1,3 +1,4 @@
+use crate::align::AlignLabel;
 use crate::attachments::{Attachments, take_paste};
 use crate::cache::Cache;
 use crate::node::Node;
@@ -8,7 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
     Enter, Escape, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
 };
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Size, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, ExternalPaths, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -333,7 +334,7 @@ impl Render for Composer {
                         Button::new("cancel-compose")
                             .label("Cancel")
                             .ghost()
-                            .xsmall()
+                            .label_at_end(Size::XSmall)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Cancelled))),
                     )
                 })
@@ -435,6 +436,7 @@ impl Render for Composer {
                         Button::new("attach")
                             .label("Attach")
                             .ghost()
+                            .label_at_start(Size::Medium)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.attachments
                                     .update(cx, |attachments, cx| attachments.pick(cx))

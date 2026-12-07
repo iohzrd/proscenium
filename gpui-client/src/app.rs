@@ -15,14 +15,13 @@ use crate::post::avatar;
 use crate::post_list::PostListOwner;
 use crate::preferences::PreferencesView;
 use crate::profile::ProfileView;
-use crate::scale::ScaledAvatar;
+use crate::scale::{ScaledAvatar, count_at_end, count_badge};
 use crate::scanner::Scanner;
 use crate::servers::ServersView;
 use crate::stage::{self, LiveStage, StageIndicator, StageModel, StageView};
 use crate::thread::ThreadView;
 use crate::welcome::{Finished, WelcomeView};
 use gpui_kit::assets;
-use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Size, h_flex, v_flex};
@@ -330,9 +329,9 @@ impl AppView {
         let follows = cx.new(|cx| FollowsView::new(cache.clone(), window, cx));
         let preferences = cx.new(|_| PreferencesView::new());
         let devices = cx.new(|_| DevicesView::new());
-        let stage = cx.new(StageModel::new);
+        let stage = cx.new(|cx| StageModel::new(cache.clone(), cx));
         stage.update(cx, |stage, cx| stage.refresh(cx)).detach();
-        let stage_view = cx.new(|cx| StageView::new(stage.clone(), window, cx));
+        let stage_view = cx.new(|cx| StageView::new(stage.clone(), cache.clone(), window, cx));
         let stage_indicator = cx.new(|cx| StageIndicator::new(stage.clone(), cx));
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(message) = node_messages.recv().await {
@@ -999,7 +998,7 @@ impl Render for AppView {
                 }));
             let own_page = matches!(&self.page, Page::Profile(p) if p.read(cx).pubkey() == own);
             let more_active = own_page || matches!(self.page, Page::Follows | Page::Preferences);
-            let (active, muted) = (theme.primary, theme.muted_foreground);
+            let (active, muted, badge) = (theme.primary, theme.muted_foreground, theme.red);
             let tab = |id: &'static str, label: &'static str, icon: Icon, on: bool, count| {
                 let color = if on { active } else { muted };
                 v_flex()
@@ -1014,11 +1013,12 @@ impl Render for AppView {
                     .cursor_pointer()
                     .text_xs()
                     .text_color(color)
-                    .child(
-                        Badge::new()
-                            .count(count)
-                            .child(icon.size_5().text_color(color)),
-                    )
+                    .child(count_badge(
+                        id,
+                        count,
+                        badge,
+                        icon.size_5().text_color(color),
+                    ))
                     .child(div().max_w_full().truncate().child(label))
             };
             let page_tab = |id, label, icon: Icon, target: Page, count| {
@@ -1183,12 +1183,18 @@ impl Render for AppView {
             .border_color(theme.sidebar_border)
             .child(title.pb_3())
             .child(feed_button.w_full())
-            .child(
-                Badge::new()
-                    .count(unread_notifications)
-                    .child(activity_button.w_full()),
-            )
-            .child(Badge::new().count(unread).child(messages_button.w_full()))
+            .child(count_at_end(
+                "sidebar-activity",
+                unread_notifications,
+                theme.red,
+                activity_button.w_full(),
+            ))
+            .child(count_at_end(
+                "sidebar-messages",
+                unread,
+                theme.red,
+                messages_button.w_full(),
+            ))
             .child(discover_button.w_full())
             .child(follows_button.w_full())
             .child(stage_button.w_full())
@@ -1785,5 +1791,38 @@ pub mod tests {
         let id = post.id.clone();
         let stored = node.run(move |state| async move { api::get_post(&state, id).await });
         assert!(stored.is_none());
+    }
+
+    /// In a phone-width window, every action of an own post, the longest action row,
+    /// ends inside the card's padding, and no two actions overlap.
+    #[gpui_kit::test]
+    fn a_narrow_window_shows_every_post_action(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let post = node.run(|state| async move {
+            api::create_post(&state, "Mine".into(), None, None, None, None, None).await
+        });
+        let width = px(360.);
+        let (window, _app) = open_sized(cx, node.take_events(), size(width, px(700.)));
+        let ids = ["like", "reply", "repost", "quote", "bookmark", "delete"]
+            .map(|action| SharedString::from(format!("{action}-{}", post.id)));
+        wait_until(cx, |cx| shows(window, &ids[5], cx));
+        let bounds = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                ids.clone().map(|id| window.find(id).bounds())
+            })
+            .expect("app window");
+        let right = width - bounds[0].left();
+        for (id, bounds) in ids.iter().zip(bounds) {
+            assert!(
+                bounds.right() <= right,
+                "{id}: {bounds:?}, right edge {right:?}"
+            );
+        }
+        for pair in bounds.windows(2) {
+            assert!(!pair[0].intersects(&pair[1]), "{pair:?}");
+        }
     }
 }

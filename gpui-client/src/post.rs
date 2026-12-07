@@ -1,12 +1,12 @@
 use crate::app::{open_lightbox, open_profile, open_thread, post_deleted};
 use crate::cache::{Cache, Media, PostAction};
+use crate::clock::{date_time_tooltip, time_ago};
 use crate::lightbox::save_attachment;
 use crate::node::Node;
 use crate::pictures::{Fit, preview_box};
 use crate::scale::ScaledAvatar;
 use crate::util::{
     AUTO_FETCH_MAX_BYTES, body_markdown, format_size, is_image, mention_link_pubkey, preview,
-    relative_time,
 };
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::Button;
@@ -85,6 +85,11 @@ pub fn is_repost(post: &Post) -> bool {
     post.quote_of.is_some() && post.content.is_empty() && post.media.is_empty()
 }
 
+/// The flex shrink factor of the key in a post's header. Taffy shrinks items in proportion
+/// to factor times width, so in a narrow header the name shrinks by under 0.001 px until
+/// the key is 0 px wide, and is not truncated before then.
+const SHORT_ID_SHRINK: f32 = 1e6;
+
 /// A post in a list. A repost shows the post it reposts once that is loaded, and a quote
 /// shows the quoted post below its own text. With `reply_context`, a reply starts with the
 /// post it replies to. Element ids name `post`, the list entry.
@@ -119,7 +124,10 @@ pub fn post_card(
                 ))
                 .child(
                     div()
+                        .id(SharedString::from(format!("short-id-{}", post.id)))
+                        .test_support()
                         .min_w_0()
+                        .flex_shrink(SHORT_ID_SHRINK)
                         .truncate()
                         .text_sm()
                         .text_color(theme.muted_foreground)
@@ -136,7 +144,8 @@ pub fn post_card(
                 .text_color(theme.muted_foreground)
                 .cursor_pointer()
                 .hover(|style| style.underline())
-                .child(relative_time(shown.timestamp))
+                .tooltip(date_time_tooltip(shown.timestamp))
+                .child(time_ago(shown.timestamp, cx))
                 .on_click(move |_, _, cx| open_thread(id.clone(), cx))
         });
 
@@ -321,9 +330,13 @@ fn quoted_post(card: &str, post: &Post, cache: &Cache, cx: &App) -> impl IntoEle
                 )
                 .child(
                     div()
+                        .id(SharedString::from(format!("quoted-time-{card}")))
+                        .test_support()
+                        .flex_none()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(relative_time(post.timestamp)),
+                        .tooltip(date_time_tooltip(post.timestamp))
+                        .child(time_ago(post.timestamp, cx)),
                 ),
         )
         .child(div().text_sm().map(|text| {
@@ -338,7 +351,7 @@ fn quoted_post(card: &str, post: &Post, cache: &Cache, cx: &App) -> impl IntoEle
 /// Like, Reply with the reply count, Repost, Quote and Bookmark for `post`, once its
 /// counts are loaded, and Delete for the list entry `entry` if it is the user's own. Like,
 /// Repost and Bookmark do the opposite of the current state (Like or Unlike); Reply and
-/// Quote run `composing`.
+/// Quote run `composing`. Actions that do not fit on one line continue on the next.
 fn post_actions(
     entry: &Post,
     post: &Post,
@@ -374,7 +387,9 @@ fn post_actions(
             })
     };
     let row = h_flex()
-        .gap_4()
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y_1()
         .text_sm()
         .text_color(theme.muted_foreground)
         .when(data.is_acting(&post.id), |row| row.opacity(0.5))
@@ -994,5 +1009,108 @@ mod tests {
                 "text: {text:?}"
             );
         }
+    }
+
+    /// A post card `width` wide by an author with a stored name, posted 13 minutes ago.
+    struct Card {
+        cache: Entity<Cache>,
+        post: Post,
+        width: Pixels,
+    }
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let actions = CardActions {
+                reply: None,
+                quote: None,
+            };
+            div()
+                .id("card")
+                .test_support()
+                .w(self.width)
+                .child(post_card(&self.post, &self.cache, actions, false, true, cx))
+        }
+    }
+
+    /// When the header is narrower than the author, key and time, the key is truncated
+    /// and the name and time keep their widths.
+    #[gpui_kit::test]
+    fn a_narrow_header_truncates_the_key_before_the_name(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let author = "ab".repeat(32);
+        let (window, view) = cx.update(|cx| {
+            let cache = cx.new(|cx| {
+                let mut cache = Cache::new(cx);
+                let profile = proscenium_types::Profile {
+                    display_name: "Bea Demo".into(),
+                    bio: String::new(),
+                    avatar_hash: None,
+                    avatar_ticket: None,
+                    visibility: Default::default(),
+                    updated_at: 0,
+                    signature: String::new(),
+                };
+                cache.insert_profile(author.clone(), profile, cx);
+                cache
+            });
+            let post = Post {
+                id: "p".into(),
+                author: author.clone(),
+                content: "Post".into(),
+                timestamp: proscenium_types::now_millis() - 13 * 60_000,
+                media: Vec::new(),
+                reply_to: None,
+                reply_to_author: None,
+                quote_of: None,
+                quote_of_author: None,
+                signature: String::new(),
+            };
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(800.), px(400.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| {
+                cx.new(|_| Card {
+                    cache,
+                    post,
+                    width: px(800.),
+                })
+            })
+            .expect("open test window")
+        });
+        let measure = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                ["card", "author-p", "short-id-p", "time-p"].map(|id| window.find(id).bounds())
+            })
+            .expect("test window")
+        };
+        let [card, name, key, time] = measure(cx);
+        assert!(
+            time.right() < card.right() - px(100.),
+            "{time:?} in {card:?}"
+        );
+
+        // A card narrower than its header's width by half the key's width.
+        let padding = name.left() - card.left();
+        let width = time.right() - card.left() + padding - key.size.width / 2.;
+        view.update(cx, |view, cx| {
+            view.width = width;
+            cx.notify();
+        });
+        let [_, narrow_name, narrow_key, narrow_time] = measure(cx);
+        assert_eq!(narrow_name.size.width, name.size.width, "{narrow_name:?}");
+        assert!(
+            (narrow_time.size.width - time.size.width).abs() < px(0.5),
+            "{narrow_time:?}, wide {time:?}"
+        );
+        assert!(
+            narrow_key.size.width < key.size.width * 0.6,
+            "{narrow_key:?}, wide {key:?}"
+        );
     }
 }

@@ -3,24 +3,29 @@
 //! (`/stage` and `src/lib/stage`), the indicator shown on other pages
 //! (`StageIndicator.svelte`) and the live stage cards (`StageCard.svelte`).
 
+use crate::align::AlignLabel;
 use crate::app::open_stage;
+use crate::cache::Cache;
 use crate::microphone;
 use crate::node::Node;
+use crate::post::avatar;
 use crate::scale::ScaledAvatar;
+use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div,
-    prelude::*, relative, rems,
+    ParentElement, Rems, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window,
+    div, prelude::*, relative, rems,
 };
 use proscenium_core::api;
 use proscenium_core::error::CmdResult;
 use proscenium_types::{
-    StageEvent, StageParticipant, StageRole, StageState, now_millis, short_id, truncate_chars,
+    StageEvent, StageParticipant, StageRole, StageState, now_millis, truncate_chars,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 const MAX_CHAT_MESSAGES: usize = 200;
@@ -39,6 +44,10 @@ const MAX_LIVE_STAGES: usize = 50;
 const MAX_ENDED_STAGES: usize = 200;
 /// How long a failed command's message stays in the room.
 const TOAST_DURATION: Duration = Duration::from_secs(4);
+/// Below this window width the room shows the chat under the participants instead of
+/// beside them, and the reactions on a row of their own (the Svelte room's 640 px
+/// breakpoint, at which it hides the chat).
+const ROOM_NARROW_WIDTH: Rems = rems(40.);
 
 pub const QUICK_REACTIONS: [&str; 6] = [
     "\u{1F44F}",
@@ -51,7 +60,8 @@ pub const QUICK_REACTIONS: [&str; 6] = [
 
 pub struct ChatMessage {
     id: u64,
-    name: String,
+    /// The sender, named when the message is drawn, so a profile loaded later applies.
+    pubkey: String,
     text: String,
 }
 
@@ -74,11 +84,19 @@ pub struct LiveStage {
     seen_at: Instant,
 }
 
-fn participant_name(participant: &StageParticipant) -> String {
-    let name = participant
-        .display_name
-        .clone()
-        .unwrap_or_else(|| short_id(&participant.pubkey).to_string());
+/// The name of `pubkey` in `stage`: the participant's stage display name, else the name
+/// of the stored profile, else the short id.
+fn name_of(stage: &StageState, pubkey: &str, cache: &Cache) -> String {
+    let stage_name = stage
+        .participants
+        .iter()
+        .find(|p| p.pubkey == pubkey)
+        .and_then(|p| p.display_name.as_deref())
+        .filter(|name| !name.trim().is_empty());
+    let name = match stage_name {
+        Some(name) => name.into(),
+        None => cache.display_name(pubkey),
+    };
     truncate_chars(&name, MAX_NAME_CHARS).to_string()
 }
 
@@ -108,6 +126,8 @@ fn can_speak(role: StageRole) -> bool {
 /// The stage the user is in, its chat and reactions, and the stages followed users
 /// announce. The app keeps it current from the node's events on every page.
 pub struct StageModel {
+    /// Loads the profiles of participants, chat senders and announcing hosts.
+    cache: Entity<Cache>,
     stage: Option<StageState>,
     chat: Vec<ChatMessage>,
     reactions: Vec<Reaction>,
@@ -126,7 +146,7 @@ pub struct StageModel {
 }
 
 impl StageModel {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
         let sweep = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(ANNOUNCEMENT_SWEEP).await;
@@ -136,6 +156,7 @@ impl StageModel {
             }
         });
         Self {
+            cache,
             stage: None,
             chat: Vec::new(),
             reactions: Vec::new(),
@@ -181,6 +202,24 @@ impl StageModel {
         self.warning = None;
     }
 
+    /// Load the stored profiles of `pubkeys` not loaded before.
+    fn load_profiles(&self, pubkeys: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
+        self.cache
+            .update(cx, |cache, cx| cache.load_profiles(pubkeys, cx));
+    }
+
+    /// Load the stored profiles of the participants of the current stage.
+    fn load_participants(&self, cx: &mut Context<Self>) {
+        if let Some(stage) = &self.stage {
+            let pubkeys: Vec<String> = stage
+                .participants
+                .iter()
+                .map(|p| p.pubkey.clone())
+                .collect();
+            self.load_profiles(pubkeys, cx);
+        }
+    }
+
     fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
@@ -223,6 +262,7 @@ impl StageModel {
             }
             self.stage = Some(snapshot);
             self.notice = None;
+            self.load_participants(cx);
             return;
         }
         let Some(stage) = self.stage.as_mut() else {
@@ -233,7 +273,7 @@ impl StageModel {
             StageEvent::ParticipantJoined { pubkey, role } => {
                 if participant_mut(stage, &pubkey).is_none() {
                     stage.participants.push(StageParticipant {
-                        pubkey,
+                        pubkey: pubkey.clone(),
                         role,
                         display_name: None,
                         avatar_hash: None,
@@ -242,6 +282,7 @@ impl StageModel {
                         host_muted: false,
                     });
                 }
+                self.load_profiles([pubkey], cx);
             }
             StageEvent::ParticipantLeft { pubkey } => {
                 stage.participants.retain(|p| p.pubkey != pubkey);
@@ -271,16 +312,11 @@ impl StageModel {
             StageEvent::HandLowered { pubkey } => set_hand(stage, &pubkey, false),
             StageEvent::Reaction { emoji, .. } => self.add_reaction(&emoji, cx),
             StageEvent::Chat { pubkey, text } => {
-                let name = stage
-                    .participants
-                    .iter()
-                    .find(|p| p.pubkey == pubkey)
-                    .map(participant_name)
-                    .unwrap_or_else(|| short_id(&pubkey).to_string());
                 let id = self.next_id();
+                self.load_profiles([pubkey.clone()], cx);
                 self.chat.push(ChatMessage {
                     id,
-                    name,
+                    pubkey,
                     text: truncate_chars(&text, MAX_CHAT_CHARS).to_string(),
                 });
                 if self.chat.len() > MAX_CHAT_MESSAGES {
@@ -322,7 +358,10 @@ impl StageModel {
             let state = state.await;
             let _ = this.update(cx, |this, cx| {
                 match state {
-                    Ok(Some(state)) => this.stage = Some(state),
+                    Ok(Some(state)) => {
+                        this.stage = Some(state);
+                        this.load_participants(cx);
+                    }
                     Ok(None) => {
                         if this.stage.is_some() {
                             this.clear();
@@ -463,6 +502,7 @@ impl StageModel {
         if self.ended.contains(&stage.stage_id) {
             return;
         }
+        self.load_profiles([stage.host_pubkey.clone()], cx);
         stage.seen_at = cx.background_executor().now();
         match self
             .live
@@ -593,10 +633,11 @@ pub fn live_panel(model: &StageModel, cx: &App) -> Option<AnyElement> {
 fn cards<'a>(
     model: &'a StageModel,
     prefix: &'static str,
-    cx: &App,
+    cx: &'a App,
 ) -> impl Iterator<Item = AnyElement> + 'a {
     let theme = cx.theme();
     let (border, danger, muted) = (theme.border, theme.danger, theme.muted_foreground);
+    let cache = model.cache.read(cx);
     let now = now_millis();
     model.live.iter().map(move |live| {
         let ticket = live.ticket.clone();
@@ -626,11 +667,24 @@ fn cards<'a>(
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(live.title.clone()),
                     )
-                    .child(div().text_xs().text_color(muted).child(format!(
-                        "{} · {}",
-                        short_id(&live.host_pubkey),
-                        elapsed_label(live.started_at, now)
-                    ))),
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "{prefix}-host-{}",
+                                live.stage_id
+                            )))
+                            .test_support()
+                            .child(
+                                Label::new(format!(
+                                    "{} · {}",
+                                    cache.display_name(&live.host_pubkey),
+                                    elapsed_label(live.started_at, now)
+                                ))
+                                .text_xs()
+                                .text_color(muted)
+                                .truncate(),
+                            ),
+                    ),
             )
             .child(
                 Button::new(SharedString::from(format!(
@@ -787,6 +841,7 @@ impl Render for StageIndicator {
 /// The stage page: creating or joining a stage, or the room of the stage the user is in.
 pub struct StageView {
     model: Entity<StageModel>,
+    cache: Entity<Cache>,
     title: Entity<InputState>,
     ticket: Entity<InputState>,
     chat: Entity<InputState>,
@@ -803,7 +858,12 @@ pub struct StageView {
 }
 
 impl StageView {
-    pub fn new(model: Entity<StageModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<StageModel>,
+        cache: Entity<Cache>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Stage title"));
         let ticket = cx.new(|cx| InputState::new(window, cx).placeholder("Paste invite ticket"));
         let chat = cx.new(|cx| InputState::new(window, cx).placeholder("Chat..."));
@@ -821,6 +881,7 @@ impl StageView {
                     }
                     cx.notify();
                 }),
+                cx.observe(&cache, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&title, window, |this, _, event: &InputEvent, window, cx| {
                     match event {
                         InputEvent::PressEnter { .. } => this.create(window, cx),
@@ -849,6 +910,7 @@ impl StageView {
             ];
         Self {
             model,
+            cache,
             title,
             ticket,
             chat,
@@ -1181,6 +1243,8 @@ impl StageView {
         &self,
         participant: &StageParticipant,
         me: &str,
+        name: String,
+        picture: Avatar,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -1191,7 +1255,6 @@ impl StageView {
             theme.muted_foreground,
             theme.foreground,
         );
-        let name = participant_name(participant);
         let pubkey = participant.pubkey.clone();
         let silent = participant.self_muted || participant.host_muted;
         let pip = match participant.role {
@@ -1217,11 +1280,7 @@ impl StageView {
                 border
             })
             .cursor_pointer()
-            .child(
-                gpui_kit::component::avatar::Avatar::new()
-                    .name(SharedString::from(name.clone()))
-                    .scaled(Size::Large),
-            )
+            .child(picture.scaled(Size::Large))
             .child(
                 h_flex()
                     .gap_1()
@@ -1240,16 +1299,18 @@ impl StageView {
                     }),
             )
             .child(
-                div()
+                Label::new(name)
+                    .max_w_full()
+                    .truncate()
                     .text_sm()
-                    .text_color(if silent { muted } else { foreground })
-                    .child(name),
+                    .text_color(if silent { muted } else { foreground }),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select(&pubkey, cx)))
             .into_any_element()
     }
 
-    fn room(&self, stage: &StageState, cx: &mut Context<Self>) -> AnyElement {
+    fn room(&self, stage: &StageState, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = window.viewport_size().width < ROOM_NARROW_WIDTH.to_pixels(window.rem_size());
         let model = self.model.read(cx);
         let theme = cx.theme();
         let (border, danger, muted, warning_color, accent) = (
@@ -1266,10 +1327,16 @@ impl StageView {
             .iter()
             .map(|r| (r.id, r.emoji.clone(), r.x))
             .collect();
+        let cache = self.cache.read(cx);
+        let names: HashMap<String, String> = stage
+            .participants
+            .iter()
+            .map(|p| (p.pubkey.clone(), name_of(stage, &p.pubkey, cache)))
+            .collect();
         let chat: Vec<(u64, String, String)> = model
             .chat
             .iter()
-            .map(|m| (m.id, m.name.clone(), m.text.clone()))
+            .map(|m| (m.id, name_of(stage, &m.pubkey, cache), m.text.clone()))
             .collect();
         let is_host = stage.my_role == StageRole::Host;
         let is_co_host = matches!(stage.my_role, StageRole::Host | StageRole::CoHost);
@@ -1290,6 +1357,10 @@ impl StageView {
             .copied()
             .filter(|p| p.hand_raised)
             .collect();
+        let picture =
+            |p: &StageParticipant| avatar(cache, &p.pubkey).name(names[&p.pubkey].clone());
+        let speaker_pictures: Vec<Avatar> = speakers.iter().map(|p| picture(p)).collect();
+        let hand_pictures: Vec<Avatar> = hands.iter().map(|p| picture(p)).collect();
         let count = stage.participants.len();
         let section = |label: String| {
             div()
@@ -1342,7 +1413,8 @@ impl StageView {
 
         let speaker_cards: Vec<_> = speakers
             .iter()
-            .map(|p| self.speaker_card(p, &me, cx))
+            .zip(speaker_pictures)
+            .map(|(p, picture)| self.speaker_card(p, &me, names[&p.pubkey].clone(), picture, cx))
             .collect();
         let mut main = v_flex()
             .flex_1()
@@ -1353,36 +1425,53 @@ impl StageView {
         if !hands.is_empty() {
             main =
                 main.child(section(format!("Raised Hands ({})", hands.len())))
-                    .child(v_flex().gap_1().children(hands.iter().map(|p| {
-                        let pubkey = p.pubkey.clone();
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(div().text_sm().child(participant_name(p)))
-                            .when(is_co_host, |row| {
-                                row.child(
-                                    Button::new(SharedString::from(format!(
-                                        "promote-hand-{}",
-                                        p.pubkey
-                                    )))
-                                    .label("Promote")
-                                    .xsmall()
-                                    .primary()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.moderate(
-                                            "Promote failed",
-                                            |state, pubkey| {
-                                                Box::pin(async move {
-                                                    api::stage_promote_speaker(&state, pubkey).await
-                                                })
-                                            },
-                                            pubkey.clone(),
-                                            cx,
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .children(hands.iter().zip(hand_pictures).map(|(p, picture)| {
+                                let pubkey = p.pubkey.clone();
+                                h_flex()
+                                    .id(SharedString::from(format!("raised-{}", p.pubkey)))
+                                    .test_support()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(picture.scaled(Size::Small).flex_shrink_0())
+                                    .child(
+                                        Label::new(names[&p.pubkey].clone())
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_sm(),
+                                    )
+                                    .when(is_co_host, |row| {
+                                        row.child(
+                                            Button::new(SharedString::from(format!(
+                                                "promote-hand-{}",
+                                                p.pubkey
+                                            )))
+                                            .label("Promote")
+                                            .xsmall()
+                                            .primary()
+                                            .flex_shrink_0()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.moderate(
+                                                    "Promote failed",
+                                                    |state, pubkey| {
+                                                        Box::pin(async move {
+                                                            api::stage_promote_speaker(
+                                                                &state, pubkey,
+                                                            )
+                                                            .await
+                                                        })
+                                                    },
+                                                    pubkey.clone(),
+                                                    cx,
+                                                )
+                                            })),
                                         )
-                                    })),
-                                )
-                            })
-                    })));
+                                    })
+                            })),
+                    );
         }
         if !listeners.is_empty() {
             main = main
@@ -1396,19 +1485,27 @@ impl StageView {
                             h_flex()
                                 .id(SharedString::from(format!("listener-{}", p.pubkey)))
                                 .test_support()
+                                .max_w_full()
                                 .gap_1()
                                 .px_2()
                                 .py_1()
+                                .items_center()
                                 .rounded_md()
                                 .border_1()
                                 .border_color(border)
                                 .cursor_pointer()
-                                .child(div().text_sm().child(participant_name(p)))
+                                .child(
+                                    Label::new(names[&p.pubkey].clone())
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm(),
+                                )
                                 .when(p.hand_raised, |row| {
                                     row.child(
                                         div()
                                             .id(SharedString::from(format!("hand-{}", p.pubkey)))
                                             .test_support()
+                                            .flex_none()
                                             .text_xs()
                                             .text_color(accent)
                                             .child("hand"),
@@ -1443,7 +1540,7 @@ impl StageView {
                             h_flex()
                                 .gap_1()
                                 .flex_wrap()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                                .child(Label::new(name).font_weight(FontWeight::SEMIBOLD))
                                 .child(text),
                         )
                         .into_any_element()
@@ -1451,7 +1548,15 @@ impl StageView {
                 .collect()
         };
         let chat_panel = v_flex()
-            .w(rems(16.25))
+            .id("stage-chat-panel")
+            .test_support()
+            .map(|panel| {
+                if narrow {
+                    panel.w_full()
+                } else {
+                    panel.w(rems(16.25))
+                }
+            })
             .flex_none()
             .gap_2()
             .p_2()
@@ -1463,8 +1568,13 @@ impl StageView {
                     .id("stage-chat")
                     .test_support()
                     .flex_1()
-                    .min_h(rems(10.))
-                    .max_h(rems(22.5))
+                    .map(|list| {
+                        if narrow {
+                            list.min_h(rems(3.)).max_h(rems(8.))
+                        } else {
+                            list.min_h(rems(10.)).max_h(rems(22.5))
+                        }
+                    })
                     .gap_1()
                     .overflow_y_scroll()
                     .children(messages),
@@ -1512,33 +1622,45 @@ impl StageView {
                     this.run("Failed to change hand state", task, |_, _, _| {}, cx);
                 }))
         };
-        let controls = h_flex()
-            .gap_2()
-            .pt_2()
-            .items_center()
-            .border_t_1()
-            .border_color(border)
-            .child(voice)
-            .child(h_flex().flex_1().justify_center().gap_1().children(
-                QUICK_REACTIONS.iter().enumerate().map(|(ix, emoji)| {
-                    Button::new(SharedString::from(format!("reaction-{ix}")))
-                        .label(*emoji)
-                        .ghost()
-                        .small()
-                        .on_click(cx.listener(move |this, _, _, cx| this.send_reaction(emoji, cx)))
-                }),
-            ))
-            .child(if is_host {
-                Button::new("stage-end")
-                    .label("End Stage")
-                    .danger()
-                    .on_click(cx.listener(|this, _, _, cx| this.exit(true, cx)))
-            } else {
-                Button::new("stage-leave")
-                    .label("Leave")
-                    .danger()
-                    .on_click(cx.listener(|this, _, _, cx| this.exit(false, cx)))
-            });
+        let reaction_buttons = h_flex().flex_1().justify_center().gap_1().children(
+            QUICK_REACTIONS.iter().enumerate().map(|(ix, emoji)| {
+                Button::new(SharedString::from(format!("reaction-{ix}")))
+                    .label(*emoji)
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(move |this, _, _, cx| this.send_reaction(emoji, cx)))
+            }),
+        );
+        let exit = if is_host {
+            Button::new("stage-end")
+                .label("End Stage")
+                .danger()
+                .on_click(cx.listener(|this, _, _, cx| this.exit(true, cx)))
+        } else {
+            Button::new("stage-leave")
+                .label("Leave")
+                .danger()
+                .on_click(cx.listener(|this, _, _, cx| this.exit(false, cx)))
+        };
+        let controls = if narrow {
+            v_flex()
+                .gap_2()
+                .pt_2()
+                .border_t_1()
+                .border_color(border)
+                .child(reaction_buttons)
+                .child(h_flex().justify_between().child(voice).child(exit))
+        } else {
+            h_flex()
+                .gap_2()
+                .pt_2()
+                .items_center()
+                .border_t_1()
+                .border_color(border)
+                .child(voice)
+                .child(reaction_buttons)
+                .child(exit)
+        };
 
         let actions = self
             .selected
@@ -1550,7 +1672,32 @@ impl StageView {
                     .iter()
                     .find(|p| p.pubkey == *selected && p.pubkey != me)
             })
-            .map(|target| self.actions(target, cx));
+            .map(|target| self.actions(target, names[&target.pubkey].clone(), cx));
+        let participants = div()
+            .id("stage-room")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when(!narrow, |room| room.h_full())
+            .overflow_y_scroll()
+            .child(main);
+        let body = if narrow {
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .gap_3()
+                .child(participants)
+                .child(chat_panel)
+        } else {
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .gap_4()
+                .items_start()
+                .child(participants)
+                .child(chat_panel)
+        };
         let floating = reactions.into_iter().map(|(id, emoji, x)| {
             div()
                 .id(SharedString::from(format!("floating-{id}")))
@@ -1578,24 +1725,7 @@ impl StageView {
                         .child(warning),
                 )
             })
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_4()
-                    .items_start()
-                    .child(
-                        div()
-                            .id("stage-room")
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .child(main),
-                    )
-                    .child(chat_panel),
-            )
+            .child(body)
             .when_some(self.toast.clone(), |room, toast| {
                 room.child(
                     div()
@@ -1613,7 +1743,12 @@ impl StageView {
     }
 
     /// A host's or co-host's actions for `target`, as the Svelte participant popover.
-    fn actions(&self, target: &StageParticipant, cx: &mut Context<Self>) -> AnyElement {
+    fn actions(
+        &self,
+        target: &StageParticipant,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let (background, border) = (theme.background, theme.border);
         let pubkey = target.pubkey.clone();
@@ -1735,15 +1870,16 @@ impl StageView {
                 h_flex()
                     .justify_between()
                     .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(participant_name(target)),
+                        Label::new(name)
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
                         Button::new("action-close")
                             .label("Close")
-                            .xsmall()
                             .ghost()
+                            .label_at_end(Size::XSmall)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.selected = None;
                                 cx.notify();
@@ -1761,9 +1897,9 @@ impl StageView {
 }
 
 impl Render for StageView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.model.read(cx).stage.clone() {
-            Some(stage) => self.room(&stage, cx),
+            Some(stage) => self.room(&stage, window, cx),
             None => div()
                 .id("stage-landing")
                 .test_support()
@@ -1781,11 +1917,37 @@ mod tests {
     use crate::app::tests::{click, open, open_sized, shows};
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, px, size};
+    use gpui_kit::{AnyWindowHandle, Bounds, ElementId, Pixels, TestAppContext, px, size};
     use proscenium_core::host::AppEvent;
+    use proscenium_types::short_id;
 
     fn pubkey() -> String {
         iroh::SecretKey::generate().public().to_string()
+    }
+
+    /// The text painted inside the element `id` in the next frame, in paint order,
+    /// joined by spaces.
+    fn text_in(window: AnyWindowHandle, id: &str, cx: &mut TestAppContext) -> String {
+        let id = ElementId::Name(SharedString::from(id.to_string()));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            gpui_kit::base::test_support::texts(window)
+                .iter()
+                .filter(|text| text.path().contains(&id))
+                .map(|text| text.text().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .expect("app window")
+    }
+
+    fn bounds(window: AnyWindowHandle, id: &str, cx: &mut TestAppContext) -> Bounds<Pixels> {
+        let id = SharedString::from(id.to_string());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds()
+        })
+        .expect("app window")
     }
 
     fn member(pubkey: &str, role: StageRole) -> StageParticipant {
@@ -1875,7 +2037,8 @@ mod tests {
         assert!(!shows(window, "stage-hand", cx));
         assert!(!shows(window, &format!("speaker-{raiser}"), cx));
 
-        // Chat names a known participant by name and anyone else by short id.
+        // Chat names a participant by their stage name and a sender without a profile by
+        // short id.
         node.emit(AppEvent::Stage(StageEvent::Chat {
             pubkey: speaker.clone(),
             text: "hello".into(),
@@ -1887,14 +2050,16 @@ mod tests {
         wait_until(cx, |cx| {
             model.read_with(cx, |model, _| model.chat.len() == 2)
         });
-        model.read_with(cx, |model, _| {
-            assert_eq!(model.chat[0].name, "Sam");
+        let (first, second) = model.read_with(cx, |model, _| {
             assert_eq!(model.chat[0].text, "hello");
-            assert_eq!(model.chat[1].name, short_id(&newcomer));
             assert_eq!(model.chat[1].text.chars().count(), MAX_CHAT_CHARS);
+            (model.chat[0].id, model.chat[1].id)
         });
-        let first = model.read_with(cx, |model, _| model.chat[0].id);
-        assert!(shows(window, &format!("chat-{first}"), cx));
+        assert_eq!(text_in(window, &format!("chat-{first}"), cx), "Sam");
+        assert_eq!(
+            text_in(window, &format!("chat-{second}"), cx),
+            short_id(&newcomer)
+        );
         assert!(!shows(window, "chat-empty", cx));
 
         // Reactions float for a moment.
@@ -2095,6 +2260,127 @@ mod tests {
             model.read_with(cx, |model, _| model.notice.clone()),
             Some("You were removed from the stage.".into())
         );
+    }
+
+    /// Participants, chat senders and announcing hosts are named from their stored
+    /// profiles; without one, by short id.
+    #[gpui_kit::test]
+    fn participants_are_named_from_their_stored_profiles(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        node.befriend(&peer);
+        let (me, bea, stranger) = (node.pubkey(), peer.pubkey(), pubkey());
+        let stored = {
+            let bea = bea.clone();
+            node.run(move |state| async move { api::get_remote_profile(&state, bea).await })
+        };
+        assert_eq!(stored.map(|p| p.display_name).as_deref(), Some("Bea"));
+        let (window, app) = open(cx, node.take_events());
+        wait_until(cx, |cx| shows(window, "nav-stage", cx));
+        cx.run_until_parked();
+        let model = app.read_with(cx, |app, _| app.stage().clone());
+
+        click(window, "nav-stage", cx);
+        let mut hand = member(&bea, StageRole::Listener);
+        hand.hand_raised = true;
+        node.emit(snapshot(
+            "one",
+            &me,
+            StageRole::Host,
+            vec![
+                member(&me, StageRole::Host),
+                hand,
+                member(&stranger, StageRole::Listener),
+            ],
+        ));
+        wait_until(cx, |cx| {
+            text_in(window, &format!("raised-{bea}"), cx).ends_with("Bea")
+        });
+        assert!(text_in(window, &format!("speaker-{me}"), cx).ends_with("Tess"));
+        assert_eq!(text_in(window, &format!("listener-{bea}"), cx), "Bea");
+        assert_eq!(
+            text_in(window, &format!("listener-{stranger}"), cx),
+            short_id(&stranger)
+        );
+
+        node.emit(AppEvent::Stage(StageEvent::Chat {
+            pubkey: bea.clone(),
+            text: "hi".into(),
+        }));
+        wait_until(cx, |cx| {
+            model.read_with(cx, |model, _| model.chat.len() == 1)
+        });
+        let id = model.read_with(cx, |model, _| model.chat[0].id);
+        assert_eq!(text_in(window, &format!("chat-{id}"), cx), "Bea");
+
+        node.emit(AppEvent::StageAnnounced {
+            stage_id: "a".into(),
+            title: "Stage a".into(),
+            ticket: "ticket-a".into(),
+            host_pubkey: bea.clone(),
+            started_at: now_millis(),
+        });
+        click(window, "nav-feed", cx);
+        wait_until(cx, |cx| shows(window, "live-host-a", cx));
+        assert!(text_in(window, "live-host-a", cx).starts_with("Bea"));
+    }
+
+    /// In a phone-width window the chat is under the participants, and no control or
+    /// name reaches past the window's right edge.
+    #[gpui_kit::test]
+    fn a_narrow_room_fits_its_window(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let width = px(400.);
+        let (window, _) = open_sized(cx, node.take_events(), size(width, px(800.)));
+        wait_until(cx, |cx| shows(window, "nav-stage", cx));
+        cx.run_until_parked();
+        click(window, "nav-stage", cx);
+        let (me, raiser) = (node.pubkey(), pubkey());
+        let mut hand = member(&raiser, StageRole::Listener);
+        hand.hand_raised = true;
+        hand.display_name = Some("A listener whose name is longer than the column".into());
+        node.emit(snapshot(
+            "one",
+            &me,
+            StageRole::Host,
+            vec![member(&me, StageRole::Host), hand],
+        ));
+        wait_until(cx, |cx| {
+            shows(window, &format!("promote-hand-{raiser}"), cx)
+        });
+        for id in [
+            format!("promote-hand-{raiser}"),
+            format!("raised-{raiser}"),
+            format!("listener-{raiser}"),
+            format!("hand-{raiser}"),
+            "stage-chat-panel".into(),
+            "chat-send".into(),
+            "stage-mute".into(),
+            format!("reaction-{}", QUICK_REACTIONS.len() - 1),
+            "stage-end".into(),
+        ] {
+            let right = bounds(window, &id, cx).right();
+            assert!(right <= width, "{id} ends at {right:?}");
+        }
+        let (room, chat) = (
+            bounds(window, "stage-room", cx),
+            bounds(window, "stage-chat-panel", cx),
+        );
+        assert!(chat.top() >= room.bottom(), "{room:?} {chat:?}");
+        // The long name is cut at the column's edge, not shrunk to nothing.
+        let chip = bounds(window, &format!("listener-{raiser}"), cx);
+        assert!(chip.size.width > width / 2., "{chip:?}");
+        // The reactions have a row of their own above Mute and End Stage.
+        let (reaction, end) = (
+            bounds(window, "reaction-0", cx),
+            bounds(window, "stage-end", cx),
+        );
+        assert!(reaction.bottom() <= end.top(), "{reaction:?} {end:?}");
     }
 
     #[gpui_kit::test]
