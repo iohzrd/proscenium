@@ -1,4 +1,5 @@
 use crate::Error;
+use crate::color::FrameColor;
 use gst::message::MessageView;
 use gstreamer as gst;
 use gstreamer_app as gst_app;
@@ -90,6 +91,8 @@ pub(crate) struct Internal {
     pub(crate) width: i32,
     pub(crate) height: i32,
     pub(crate) framerate: f64,
+    /// The range and matrix of the frames, from the caps' colorimetry.
+    pub(crate) color: FrameColor,
     pub(crate) duration: Duration,
     pub(crate) speed: Arc<AtomicU64>,
 
@@ -333,6 +336,7 @@ impl Video {
         let framerate = framerate.numer() as f64 / framerate.denom() as f64;
 
         let vinfo = cleanup!(gst_video::VideoInfo::from_caps(&caps).map_err(|_| Error::Caps))?;
+        let color = FrameColor::from_colorimetry(vinfo.colorimetry(), height);
         let expected_y_size = if width > 0 && height > 0 {
             width as usize * height as usize
         } else {
@@ -598,6 +602,7 @@ impl Video {
             width,
             height,
             framerate,
+            color,
             duration,
             speed: speed_state,
 
@@ -629,6 +634,11 @@ impl Video {
     /// Get the size/resolution of the video as `(width, height)`.
     pub fn size(&self) -> (i32, i32) {
         (self.read().width, self.read().height)
+    }
+
+    /// The range and matrix that map the frames' YCbCr values to RGB.
+    pub(crate) fn frame_color(&self) -> FrameColor {
+        self.read().color
     }
 
     /// Get the natural aspect ratio (width / height) of the video as f32.

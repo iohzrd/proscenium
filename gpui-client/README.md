@@ -638,10 +638,10 @@ Problems and gaps:
   playback on a real desktop and real sound output are untried. A video scrolled out of
   view keeps playing, as one in a web page does, until paused, closed or the page
   changes. There is no fullscreen, and nothing streams: each file plays from a complete
-  copy of its blob on disk. The player converts every frame as BT.709 full range: it
-  tries that first, and the conversion fails only on a size error, so its limited-range
-  and BT.601 fallbacks never run. Most video is limited range, so the desktop picture is
-  probably low in contrast; unchecked by eye.
+  copy of its blob on disk. Frames are converted with the range and matrix of the
+  colorimetry GStreamer reports for the stream (the published player converted every
+  frame as BT.709 full range); the vendored crate's tests check that red clips tagged
+  BT.709, and VP8 clips (BT.601), convert to red.
   On Android, upstream gpui-mobile's `video_player` package overlays a native view, which
   would neither scroll nor clip with the page nor sit under GPUI's dialogs. The fork's
   `android::media_player` instead plays with `MediaPlayer` on a thread of its own (it

@@ -172,15 +172,15 @@ pub fn open_document(document: Document, window: &mut Window, cx: &mut App) {
 pub struct Accepted;
 
 /// Shown instead of the app until the current terms are accepted.
-pub struct TermsGate {
+pub struct TermsAcceptance {
     agreed: bool,
     saving: bool,
     error: Option<SharedString>,
 }
 
-impl EventEmitter<Accepted> for TermsGate {}
+impl EventEmitter<Accepted> for TermsAcceptance {}
 
-impl TermsGate {
+impl TermsAcceptance {
     pub fn new() -> Self {
         Self {
             agreed: false,
@@ -216,7 +216,7 @@ impl TermsGate {
     }
 }
 
-impl Render for TermsGate {
+impl Render for TermsAcceptance {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, danger, background) = (theme.muted_foreground, theme.danger, theme.background);
@@ -227,7 +227,7 @@ impl Render for TermsGate {
                 .on_click(move |_, window, cx| open_document(document, window, cx))
         };
         v_flex()
-            .id("terms-gate")
+            .id("terms-acceptance")
             .test_support()
             .size_full()
             .items_center()
@@ -254,9 +254,13 @@ impl Render for TermsGate {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(document("gate-terms", "Terms of Use", Document::Terms))
                             .child(document(
-                                "gate-privacy",
+                                "acceptance-terms",
+                                "Terms of Use",
+                                Document::Terms,
+                            ))
+                            .child(document(
+                                "acceptance-privacy",
                                 "Privacy Policy",
                                 Document::Privacy,
                             )),
@@ -270,8 +274,8 @@ impl Render for TermsGate {
                                 cx.notify();
                             })),
                     )
-                    .when_some(self.error.clone(), |gate, error| {
-                        gate.child(div().text_sm().text_color(danger).child(error))
+                    .when_some(self.error.clone(), |column, error| {
+                        column.child(div().text_sm().text_color(danger).child(error))
                     })
                     .child(
                         Button::new("accept-terms")
@@ -300,10 +304,10 @@ mod tests {
         // Accepted terms of an earlier date are asked for again.
         node.run(|state| async move { api::accept_terms(&state, "2000-01-01".into()).await });
         let (window, _) = open(cx, node.take_events());
-        wait_until(cx, |cx| shows(window, "terms-gate", cx));
+        wait_until(cx, |cx| shows(window, "terms-acceptance", cx));
         assert!(!shows(window, "nav-feed", cx));
 
-        click(window, "gate-terms", cx);
+        click(window, "acceptance-terms", cx);
         wait_until(cx, |cx| shows(window, "legal-document", cx));
         click(window, "legal-close", cx);
         wait_until(cx, |cx| !shows(window, "legal-document", cx));
@@ -320,7 +324,7 @@ mod tests {
         assert!(!disabled(cx));
         click(window, "accept-terms", cx);
         wait_until(cx, |cx| shows(window, "nav-feed", cx));
-        assert!(!shows(window, "terms-gate", cx));
+        assert!(!shows(window, "terms-acceptance", cx));
         let accepted = node.run(|state| async move { api::get_terms_accepted(&state).await });
         assert_eq!(accepted.as_deref(), Some(terms_version()));
     }

@@ -1,4 +1,4 @@
-use crate::{gpui, video::Video};
+use crate::{color::nv12_to_bgra, gpui, video::Video};
 #[cfg(target_os = "macos")]
 use core_foundation::{
     base::TCFType,
@@ -12,7 +12,6 @@ use core_video::pixel_buffer::{CVPixelBuffer, kCVPixelFormatType_420YpCbCr8BiPla
 use core_video::r#return::kCVReturnSuccess;
 use gpui::{Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Window};
 use std::sync::Arc;
-use yuv::{YuvBiPlanarImage, YuvConversionMode, YuvRange, YuvStandardMatrix, yuv_nv12_to_bgra};
 
 /// A video element that implements Element trait similar to GPUI's img element
 pub struct VideoElement {
@@ -272,82 +271,6 @@ impl VideoElement {
         log::trace!("painted native video surface");
         true
     }
-
-    /// Convert NV12 YUV data to RGB using optimized yuvutils-rs
-    fn yuv_to_rgb(&self, yuv_data: &[u8], width: u32, height: u32) -> Vec<u8> {
-        let width_usize = width as usize;
-        let height_usize = height as usize;
-        let y_size = width_usize * height_usize;
-        let uv_size = (width_usize * height_usize) / 2;
-
-        if yuv_data.len() < y_size + uv_size {
-            // Not enough data, return black frame
-            return vec![0; width_usize * height_usize * 4];
-        }
-
-        // Split NV12 data into Y and UV planes
-        let y_plane = &yuv_data[..y_size];
-        let uv_plane = &yuv_data[y_size..y_size + uv_size];
-
-        // Create YuvBiPlanarImage structure for NV12 data
-        let yuv_bi_planar = YuvBiPlanarImage {
-            y_plane,
-            y_stride: width,
-            uv_plane,
-            uv_stride: width, // NV12 UV stride is same as width
-            width,
-            height,
-        };
-
-        // Prepare output RGB buffer (BGRA format)
-        let mut bgra = vec![0u8; width_usize * height_usize * 4];
-        let rgba_stride = width * 4;
-
-        // Use yuvutils-rs optimized NV12 to RGB conversion
-        // Try Bt709 first (HD standard) with full range
-        if yuv_nv12_to_bgra(
-            &yuv_bi_planar,
-            &mut bgra,
-            rgba_stride,
-            YuvRange::Full,              // Try full range first
-            YuvStandardMatrix::Bt709,    // HD standard
-            YuvConversionMode::Balanced, // Use balanced conversion mode (default)
-        )
-        .is_ok()
-        {
-            return bgra;
-        }
-
-        // Try Bt709 with limited range
-        if yuv_nv12_to_bgra(
-            &yuv_bi_planar,
-            &mut bgra,
-            rgba_stride,
-            YuvRange::Limited,           // Limited range
-            YuvStandardMatrix::Bt709,    // HD standard
-            YuvConversionMode::Balanced, // Use balanced conversion mode (default)
-        )
-        .is_ok()
-        {
-            return bgra;
-        }
-
-        // Fallback to Bt601 (SD standard)
-        match yuv_nv12_to_bgra(
-            &yuv_bi_planar,
-            &mut bgra,
-            rgba_stride,
-            YuvRange::Limited,
-            YuvStandardMatrix::Bt601,
-            YuvConversionMode::Balanced, // Use balanced conversion mode (default)
-        ) {
-            Ok(_) => bgra,
-            Err(_) => {
-                // Final fallback to black frame on conversion error
-                vec![0; width_usize * height_usize * 4]
-            }
-        }
-    }
 }
 
 impl Element for VideoElement {
@@ -469,7 +392,12 @@ impl Element for VideoElement {
                 }
             }
 
-            let rgb_data = self.yuv_to_rgb(&yuv_data, frame_width, frame_height);
+            let rgb_data = nv12_to_bgra(
+                &yuv_data,
+                frame_width,
+                frame_height,
+                self.video.frame_color(),
+            );
             self.paint_render_image(window, cx, bounds, rgb_data, frame_width, frame_height);
         }
     }

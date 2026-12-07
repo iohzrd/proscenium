@@ -6,7 +6,7 @@ use crate::devices::DevicesView;
 use crate::discover::DiscoverView;
 use crate::feed::FeedView;
 use crate::follows::{FollowsTab, FollowsView};
-use crate::legal::{self, Accepted, TermsGate};
+use crate::legal::{self, Accepted, TermsAcceptance};
 use crate::lightbox::{Lightbox, LightboxEvent};
 use crate::messages::MessagesView;
 use crate::node::{Node, UiMessage};
@@ -289,7 +289,7 @@ pub struct AppView {
     stage_view: Entity<StageView>,
     stage_indicator: Entity<StageIndicator>,
     /// Shown instead of the app until the current terms are accepted.
-    terms: Option<(Entity<TermsGate>, Subscription)>,
+    terms: Option<(Entity<TermsAcceptance>, Subscription)>,
     /// Shown in place of the feed while the user has no profile.
     welcome: Option<(Entity<WelcomeView>, Subscription)>,
     /// The call shown over the window.
@@ -446,12 +446,12 @@ impl AppView {
                 return;
             }
             let _ = this.update(cx, |this, cx| {
-                let gate = cx.new(|_| TermsGate::new());
-                let subscription = cx.subscribe(&gate, |this, _, _: &Accepted, cx| {
+                let acceptance = cx.new(|_| TermsAcceptance::new());
+                let subscription = cx.subscribe(&acceptance, |this, _, _: &Accepted, cx| {
                     this.terms = None;
                     cx.notify();
                 });
-                this.terms = Some((gate, subscription));
+                this.terms = Some((acceptance, subscription));
                 cx.notify();
             });
         })
@@ -969,8 +969,8 @@ impl Render for AppView {
             .pl(insets.left)
             .bg(theme.background)
             .text_color(theme.foreground);
-        if let Some((gate, _)) = &self.terms {
-            return root.child(gate.clone()).into_any_element();
+        if let Some((acceptance, _)) = &self.terms {
+            return root.child(acceptance.clone()).into_any_element();
         }
 
         // As the Svelte client's mobile header and `BottomNav`: five pages in a bar below

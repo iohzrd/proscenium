@@ -4,6 +4,7 @@
 //! pipeline of its own, with a worker thread pulling frames; [`video`] makes an element
 //! that paints the latest frame and keeps requesting frames while it plays.
 
+mod color;
 mod element;
 mod error;
 mod video;
