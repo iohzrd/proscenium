@@ -42,6 +42,12 @@ pub(crate) enum StageCommand {
         conn_id: u64,
     },
 
+    // A speaker pipeline, or a listener pipeline connected to the host: the host closed
+    // the audio connection with `CLOSE_ENDED`
+    HostEnded {
+        stage_id: String,
+    },
+
     // The listener pipeline stopped using a relay and returned to the host
     UpstreamFailed {
         stage_id: String,

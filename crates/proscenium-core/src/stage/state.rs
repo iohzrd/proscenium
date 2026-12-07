@@ -312,14 +312,14 @@ impl MixedStreamServer {
         }
     }
 
-    /// Close every connection and stop the upstream task.
-    pub(super) fn shutdown(&mut self, reason: &'static [u8]) {
+    /// Close every connection with `code` and stop the upstream task.
+    pub(super) fn shutdown(&mut self, code: u32, reason: &'static [u8]) {
         if let Some(cancel) = self.upstream_cancel.take() {
             cancel.cancel();
         }
         for (_, entry) in self.conns.drain() {
             entry.cancel.cancel();
-            entry.conn.close(crate::stage::CLOSE_NORMAL.into(), reason);
+            entry.conn.close(code.into(), reason);
         }
     }
 

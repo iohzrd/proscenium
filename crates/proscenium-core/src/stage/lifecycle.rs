@@ -479,11 +479,13 @@ impl ActiveStage {
         let mixer = spawn_speaker_mixer(cancel.clone());
         tokio::spawn(pipeline::start_speaker_pipeline(SpeakerConfig {
             endpoint: self.rt.endpoint.clone(),
+            stage_id: self.stage_id.clone(),
             host: self.rt.host.clone(),
             host_node_id: self.host_node_id.clone(),
             signer: self.signer.clone(),
             speaker_mixer: mixer,
             muted: self.self_muted.clone(),
+            cmd_tx: self.rt.cmd_tx.clone(),
             cancel: cancel.clone(),
         }));
         self.speaker = Some(SpeakerSession { cancel });

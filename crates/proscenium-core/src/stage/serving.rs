@@ -348,7 +348,7 @@ impl ActiveStage {
             return;
         }
         if let Some(mut server) = self.serving.take() {
-            server.shutdown(b"relay stopped");
+            server.shutdown(CLOSE_NORMAL, b"relay stopped");
             log::info!("[stage] stopped relaying");
         }
     }

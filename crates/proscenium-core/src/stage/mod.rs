@@ -44,6 +44,9 @@ pub(super) const CLOSE_FULL: u32 = 2;
 pub(super) const CLOSE_REJECTED: u32 = 3;
 /// A newer connection from the same node or identity replaced this one.
 pub(super) const CLOSE_REPLACED: u32 = 4;
+/// The host ended the stage. A speaker or listener connected to the host ends the stage
+/// on it, as on the host's `End` control message, which may not arrive.
+pub(super) const CLOSE_ENDED: u32 = 5;
 
 /// What the actor does with the active stage after a control message or command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +140,15 @@ impl StageActor {
             StageCommand::SpeakerConnClosed { node_id, conn_id } => {
                 if let Some(stage) = self.active.as_mut() {
                     stage.speaker_conn_closed(&node_id, conn_id);
+                }
+            }
+            StageCommand::HostEnded { stage_id } => {
+                let ended = self
+                    .active
+                    .as_ref()
+                    .is_some_and(|stage| stage.stage_id == stage_id && stage.host.is_none());
+                if ended {
+                    self.finish(Outcome::Ended);
                 }
             }
             StageCommand::UpstreamFailed { stage_id, node_id } => {
@@ -328,15 +340,21 @@ impl ActiveStage {
         self.emit(StageEvent::StateSnapshot(self.build_state()));
     }
 
-    /// Stop every task of this session and close its audio connections.
+    /// Stop every task of this session and close its audio connections: with
+    /// `CLOSE_ENDED` on the host, whose session ends only with the stage.
     pub(super) fn shutdown(mut self) {
         self.cancel.cancel();
+        let (code, reason): (u32, &'static [u8]) = if self.host.is_some() {
+            (CLOSE_ENDED, b"stage ended")
+        } else {
+            (CLOSE_NORMAL, b"left the stage")
+        };
         if let Some(server) = self.serving.as_mut() {
-            server.shutdown(b"stage ended");
+            server.shutdown(code, reason);
         }
         if let Some(host) = self.host.as_mut() {
             for (_, speaker) in host.speaker_conns.drain() {
-                speaker.conn.close(CLOSE_NORMAL.into(), b"stage ended");
+                speaker.conn.close(code.into(), reason);
             }
         }
         self.control_plane.shutdown();

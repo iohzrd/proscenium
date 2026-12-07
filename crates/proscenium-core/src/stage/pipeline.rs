@@ -3,7 +3,9 @@ use super::command::ActorSender;
 use super::control::{ControlSigner, verify_hello};
 use super::fanout::Fanout;
 use super::speaker_mixer::SpeakerMixerHandle;
-use super::{CLOSE_BANNED, CLOSE_NORMAL, CONN_TYPE_LISTENER, CONN_TYPE_SPEAKER, StageCommand};
+use super::{
+    CLOSE_BANNED, CLOSE_ENDED, CLOSE_NORMAL, CONN_TYPE_LISTENER, CONN_TYPE_SPEAKER, StageCommand,
+};
 use crate::audio::{
     AudioPlayback, MicConfig, OpusDecoder, OpusEncoder, PCM_CHANNEL_CAPACITY,
     PLAYBACK_CAPACITY_FRAMES, SAMPLES_PER_FRAME, TAG_CHECKPOINT, TAG_NORMAL, WireFrame,
@@ -331,6 +333,9 @@ enum SessionEnd {
     AuthFailed,
     /// The serving node closed the connection because this identity is banned.
     Banned,
+    /// The serving node closed the connection with `CLOSE_ENDED`. Only the host's ends the
+    /// stage.
+    HostEnded,
 }
 
 /// Reason the remote closed `conn`, if it was the application close code `code`.
@@ -348,7 +353,8 @@ fn closed_with_code(conn: &Connection, code: u32) -> bool {
 /// A relay that fails authentication, closes with the ban code, or fails
 /// `RELAY_MAX_FAILURES` sessions in a row, is reported to the actor with `UpstreamFailed`
 /// and is not dialed again: the pipeline continues with the host. A ban from the host
-/// stops the pipeline.
+/// stops the pipeline, and so does the host's end of the stage, which is reported to the
+/// actor with `HostEnded`.
 pub(super) async fn start_listener_pipeline(config: ListenerConfig) {
     let mut upstream = config.upstream_node_id.clone();
     let mut backoff = BACKOFF_INITIAL;
@@ -369,13 +375,24 @@ pub(super) async fn start_listener_pipeline(config: ListenerConfig) {
                 log::info!("[stage-listener] rejected as banned by the host, stopping");
                 break;
             }
+            SessionEnd::HostEnded if !on_relay => {
+                log::info!("[stage-listener] the host ended the stage");
+                config
+                    .cmd_tx
+                    .send(StageCommand::HostEnded {
+                        stage_id: config.stage_id.clone(),
+                    })
+                    .await;
+                break;
+            }
             SessionEnd::EndedAfterAudio => {
                 backoff = BACKOFF_INITIAL;
                 relay_failures = 0;
                 false
             }
             SessionEnd::AuthFailed => on_relay,
-            SessionEnd::Failed => {
+            // A relay cannot end the stage.
+            SessionEnd::Failed | SessionEnd::HostEnded => {
                 relay_failures += 1;
                 on_relay && relay_failures >= RELAY_MAX_FAILURES
             }
@@ -604,11 +621,14 @@ async fn run_listener_once(config: &ListenerConfig, upstream_node_id: &str) -> S
 
     drop(playback);
     let banned = closed_with_code(&conn, CLOSE_BANNED);
+    let ended = closed_with_code(&conn, CLOSE_ENDED);
     conn.close(CLOSE_NORMAL.into(), b"listener left");
     log::info!("[stage-listener] playback stopped ({frames} frames decoded)");
 
     if banned {
         SessionEnd::Banned
+    } else if ended {
+        SessionEnd::HostEnded
     } else if auth_failed {
         SessionEnd::AuthFailed
     } else if verified_audio {
@@ -718,12 +738,15 @@ async fn send_silence(tx: mpsc::Sender<Vec<f32>>, cancel: CancellationToken) {
 /// Parameters of the speaker audio pipeline.
 pub(super) struct SpeakerConfig {
     pub(super) endpoint: Endpoint,
+    pub(super) stage_id: String,
     /// Receives `StageEvent::MicrophoneUnavailable`.
     pub(super) host: Host,
     pub(super) host_node_id: String,
     pub(super) signer: Arc<ControlSigner>,
     pub(super) speaker_mixer: SpeakerMixerHandle,
     pub(super) muted: Arc<AtomicBool>,
+    /// Receives `HostEnded`.
+    pub(super) cmd_tx: ActorSender,
     pub(super) cancel: CancellationToken,
 }
 
@@ -732,7 +755,8 @@ pub(super) struct SpeakerConfig {
 /// Each attempt creates its own microphone thread (capture + AEC), started after the
 /// host accepted the connection. The `SpeakerMixerHandle` (AudioPlayback) persists across
 /// reconnects. The delay returns to `BACKOFF_INITIAL` after a session the host accepted
-/// and in which the microphone opened.
+/// and in which the microphone opened. A ban stops the pipeline, and so does the host's
+/// end of the stage, which is reported to the actor with `HostEnded`.
 pub(super) async fn start_speaker_pipeline(config: SpeakerConfig) {
     let mut backoff = BACKOFF_INITIAL;
 
@@ -752,6 +776,16 @@ pub(super) async fn start_speaker_pipeline(config: SpeakerConfig) {
         match outcome {
             SessionEnd::Banned => {
                 log::info!("[stage-speaker] rejected as banned, stopping");
+                break;
+            }
+            SessionEnd::HostEnded => {
+                log::info!("[stage-speaker] the host ended the stage");
+                config
+                    .cmd_tx
+                    .send(StageCommand::HostEnded {
+                        stage_id: config.stage_id.clone(),
+                    })
+                    .await;
                 break;
             }
             SessionEnd::EndedAfterAudio => backoff = BACKOFF_INITIAL,
@@ -774,8 +808,8 @@ pub(super) async fn start_speaker_pipeline(config: SpeakerConfig) {
 
 /// One speaker connection attempt: connect to the host, wait for its acceptance, start
 /// the microphone thread, run until the connection ends or `config.cancel` is cancelled.
-/// Returns `EndedAfterAudio` if the host accepted the connection and the microphone
-/// opened.
+/// Returns `HostEnded` if the host closed the connection with `CLOSE_ENDED`, else
+/// `EndedAfterAudio` if the host accepted the connection and the microphone opened.
 async fn run_speaker_once(config: &SpeakerConfig, host_id: EndpointId) -> SessionEnd {
     let opened = tokio::select! {
         _ = config.cancel.cancelled() => return SessionEnd::Failed,
@@ -885,9 +919,12 @@ async fn run_speaker_once(config: &SpeakerConfig, host_id: EndpointId) -> Sessio
     }
 
     let banned = closed_with_code(&conn, CLOSE_BANNED);
+    let ended = closed_with_code(&conn, CLOSE_ENDED);
     conn.close(CLOSE_NORMAL.into(), b"speaker left");
     if banned {
         SessionEnd::Banned
+    } else if ended {
+        SessionEnd::HostEnded
     } else if mic_opened {
         SessionEnd::EndedAfterAudio
     } else {
