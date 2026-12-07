@@ -10,18 +10,24 @@ permissions:
 
 jobs:
   workspace:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          # GStreamer builds the client's player and plays the test clips; the single
-          # instance tests start dbus-daemon, and the scheme test runs desktop-file-validate.
+          # The client links GStreamer, ALSA, xcb and xkbcommon, and fontconfig's -sys
+          # crate finds fontconfig with pkg-config. gstreamer-1.0.pc requires libunwind.pc,
+          # which LLVM's libunwind-*-dev packages do not install. The GStreamer plugins
+          # play the test clips; the single instance tests start dbus-daemon, and the
+          # scheme test runs desktop-file-validate.
           sudo apt-get install -y libasound2-dev libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good dbus desktop-file-utils
+            libgstreamer-plugins-base1.0-dev libunwind-dev gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good libfontconfig1-dev libxcb1-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev dbus desktop-file-utils
+          pkg-config --print-errors --exists gstreamer-1.0 gstreamer-app-1.0 \
+            gstreamer-video-1.0 alsa fontconfig xcb xkbcommon xkbcommon-x11
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
@@ -44,7 +50,7 @@ jobs:
         run: cargo test --workspace --locked
 
   audit:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
