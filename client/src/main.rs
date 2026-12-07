@@ -3,7 +3,7 @@
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    proscenium_gpui::run()
+    proscenium::run()
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

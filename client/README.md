@@ -1,4 +1,4 @@
-# proscenium-gpui
+# Proscenium client
 
 The Proscenium client, for the desktop and Android, built on [GPUI](https://www.gpui.rs)
 through [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component):
@@ -7,14 +7,15 @@ users, posts and tags, and registering with them), follows, preferences, linked 
 profiles (with editing one's own), post threads, video and audio attachments, calls and
 stages.
 
-The crate is the default member of the repository's Cargo workspace; its vendored crates
-are excluded from the members. On Android the platform comes from `vendor/gpui-mobile`, a
-fork of gpui-mobile moved to the client's GPUI (its README lists the changes).
+The crate, `proscenium`, is the default member of the repository's Cargo workspace; the
+vendored crates in `vendor/` are members too, as path dependencies inside it. On Android
+the platform comes from `vendor/gpui-mobile`, a fork of gpui-mobile moved to the client's
+GPUI (its README lists the changes).
 
 ## Run
 
 ```sh
-cargo run    # in the repository root or in gpui-client/
+cargo run    # in the repository root or in client/
 ```
 
 Video and audio play through GStreamer, so the GStreamer 1.x libraries (with
@@ -57,11 +58,13 @@ non-Latin text) and send 60 direct messages. It then keeps the peer online to se
 images and answer every direct message with `echo: ...`.
 
 ```sh
-cargo run --example demo_peer -- /tmp/gpui-client /tmp/gpui-peer   # wait for "ready"
-PROSCENIUM_DATA_DIR=/tmp/gpui-client cargo run                    # in another terminal
+cargo run --example demo_peer -- /tmp/proscenium-client /tmp/proscenium-peer   # wait for "ready"
+PROSCENIUM_DATA_DIR=/tmp/proscenium-client cargo run                          # in another terminal
 ```
 
 ### Checks
+
+In `client/`; CI runs them from the repository root with `--all` and `--workspace`.
 
 ```sh
 cargo fmt --check

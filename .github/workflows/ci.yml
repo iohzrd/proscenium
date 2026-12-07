@@ -43,31 +43,6 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-  server:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
-        with:
-          toolchain: stable
-          components: clippy, rustfmt
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          workspaces: 'server -> target'
-
-      - name: Check formatting
-        run: cargo fmt --manifest-path server/Cargo.toml -- --check
-
-      - name: Clippy
-        run: cargo clippy --manifest-path server/Cargo.toml --all-targets --locked -- -D warnings
-
-      - name: Test
-        run: cargo test --manifest-path server/Cargo.toml --locked
-
   audit:
     runs-on: ubuntu-22.04
     steps:
@@ -81,8 +56,5 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
 
-      - name: Audit workspace dependencies
-        run: cargo audit --file Cargo.lock
-
-      - name: Audit server dependencies
-        run: cargo audit --file server/Cargo.lock
+      - name: Audit dependencies
+        run: cargo audit

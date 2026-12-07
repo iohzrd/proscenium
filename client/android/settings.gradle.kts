@@ -1,4 +1,4 @@
-// The Android app of the GPUI client: packages the Rust library and the Java half of the
+// The Android app of the client: packages the Rust library and the Java half of the
 // vendored gpui-mobile into an APK. `build.sh` builds the library first.
 
 pluginManagement {
@@ -17,5 +17,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ProsceniumGpui"
+rootProject.name = "Proscenium"
 include(":app")

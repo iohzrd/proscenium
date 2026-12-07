@@ -50,12 +50,12 @@ quote() {
 }
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-BINARY="server/target/x86_64-unknown-linux-musl/release/proscenium-server"
+BINARY="target/x86_64-unknown-linux-musl/release/proscenium-server"
 
 VERSION="$(scripts/server-version.sh)"
 echo "Building server $VERSION (musl)..."
 PROSCENIUM_SERVER_VERSION="$VERSION" cargo build --release --target x86_64-unknown-linux-musl \
-    --manifest-path server/Cargo.toml
+    -p proscenium-server
 CHECKSUM="$(sha256sum "$BINARY" | cut -d' ' -f1)"
 
 echo "Uploading binary..."

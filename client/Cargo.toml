@@ -1,11 +1,8 @@
 [package]
-name = "proscenium-gpui"
+name = "proscenium"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 publish = false
-
-[lib]
-name = "proscenium_gpui"
 
 [dependencies]
 futures-lite = "2"
@@ -27,7 +24,7 @@ proscenium-types = { path = "../crates/proscenium-types" }
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rand = "0.10"
 rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "qrcode"] }
-serde_json = "1"
+serde_json = { workspace = true }
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["fs", "rt-multi-thread", "sync"] }
 url = "2.5.9"

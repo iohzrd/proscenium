@@ -13,8 +13,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
-        // The library GpuiActivity loads: libproscenium_gpui.so, built by build.sh.
-        manifestPlaceholders["nativeLibraryName"] = "proscenium_gpui"
+        // The library GpuiActivity loads: libproscenium.so, built by build.sh.
+        manifestPlaceholders["nativeLibraryName"] = "proscenium"
     }
 
     buildTypes {

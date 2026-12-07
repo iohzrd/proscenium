@@ -51,15 +51,16 @@ quote() {
 }
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-BINARY="server/target/x86_64-unknown-linux-musl/release/proscenium-server"
+BINARY="target/x86_64-unknown-linux-musl/release/proscenium-server"
 
 VERSION="$(scripts/server-version.sh)"
 if [[ "$VERSION" == *.modified ]]; then
-    echo "warning: server/ or crates/proscenium-types/ differs from HEAD; deploying $VERSION" >&2
+    echo "warning: server/, crates/proscenium-types/, Cargo.toml or Cargo.lock differs from HEAD;" \
+        "deploying $VERSION" >&2
 fi
 echo "Building server $VERSION (musl)..."
 PROSCENIUM_SERVER_VERSION="$VERSION" cargo build --release --target x86_64-unknown-linux-musl \
-    --manifest-path server/Cargo.toml
+    -p proscenium-server
 CHECKSUM="$(sha256sum "$BINARY" | cut -d' ' -f1)"
 
 echo "Uploading binary..."

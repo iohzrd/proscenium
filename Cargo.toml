@@ -1,8 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/proscenium-core", "crates/proscenium-types", "gpui-client"]
-default-members = ["gpui-client"]
-exclude = ["server"]
+members = ["client", "crates/proscenium-core", "crates/proscenium-types", "server"]
+default-members = ["client"]
 
 [workspace.package]
 edition = "2024"

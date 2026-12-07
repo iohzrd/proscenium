@@ -72,7 +72,7 @@ type Error = Box<dyn std::error::Error>;
 const APP_ID: &str = "com.proscenium.gpui";
 
 /// The app's name, as the window title and notifications show it.
-const APP_NAME: &str = "Proscenium (GPUI)";
+const APP_NAME: &str = "Proscenium";
 
 /// The log filter (`env_logger` syntax) on desktop, where `RUST_LOG` replaces it, and on
 /// Android. Without a tracing subscriber, `tracing` logs the creation of a span, and each

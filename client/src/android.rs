@@ -17,7 +17,7 @@ fn android_main(app: AndroidApp) {
                     .parse(LOG_FILTER)
                     .build(),
             )
-            .with_tag("proscenium-gpui"),
+            .with_tag("proscenium"),
     );
     jni::install_panic_hook();
 

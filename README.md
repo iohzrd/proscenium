@@ -99,7 +99,7 @@ All data is persisted in a local SQLite database. The app works offline and sync
 cargo run
 ```
 
-`gpui-client`, the client, is the workspace's default member. [gpui-client/README.md](gpui-client/README.md) describes how it is built, its data directory, a demo peer that fills an empty identity, and its checks.
+The client (`client/`, crate `proscenium`) is the workspace's default member. [client/README.md](client/README.md) describes how it is built, its data directory, a demo peer that fills an empty identity, and its checks.
 
 ## Building
 
@@ -107,13 +107,13 @@ cargo run
 cargo build --release
 ```
 
-Writes the client to `target/release/proscenium-gpui`.
+Writes the client to `target/release/proscenium`.
 
 ## Versions
 
-- The client's version is `version` in `gpui-client/Cargo.toml`; the Android build sets `versionName` and `versionCode` in `gpui-client/android/app/build.gradle.kts`. There is no release workflow.
-- The discovery server reports the date (UTC) and short hash of the commit it was built from, for example `2026.12.06+abc1234` (`.modified` when `server/` or `crates/proscenium-types/` differed from that commit), at `/api/v1/info`. `scripts/server-version.sh` prints it, and `deploy-server.sh` and `provision-server.sh` build with it. A build without it reports `dev`.
-- The library crates' versions (`Cargo.toml`) and the server's (`server/Cargo.toml`) stay `0.0.0`: nothing reads them, and a version that never changes leaves the lockfiles and build caches unchanged between commits.
+- The client's version is `version` in `client/Cargo.toml`; the Android build sets `versionName` and `versionCode` in `client/android/app/build.gradle.kts`. There is no release workflow.
+- The discovery server reports the date (UTC) and short hash of the commit it was built from, for example `2026.12.06+abc1234` (`.modified` when `server/`, `crates/proscenium-types/`, `Cargo.toml` or `Cargo.lock` differed from that commit), at `/api/v1/info`. `scripts/server-version.sh` prints it, and `deploy-server.sh` and `provision-server.sh` build with it. A build without it reports `dev`.
+- The library crates and the server take their version from `[workspace.package]` in `Cargo.toml`, which stays `0.0.0`: nothing reads it, and a version that never changes leaves the lockfile and build caches unchanged between commits.
 
 ## Android
 
@@ -136,9 +136,9 @@ Writes the client to `target/release/proscenium-gpui`.
 ### Building
 
 ```bash
-gpui-client/android/build.sh                     # debug APK for arm64-v8a and x86_64
-gpui-client/android/build.sh release arm64-v8a   # release APK for arm64-v8a
-adb install gpui-client/android/app/build/outputs/apk/debug/app-debug.apk
+client/android/build.sh                     # debug APK for arm64-v8a and x86_64
+client/android/build.sh release arm64-v8a   # release APK for arm64-v8a
+adb install client/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 The Gradle project has no signing configuration, so the release APK is unsigned.
@@ -146,7 +146,7 @@ The Gradle project has no signing configuration, so the release APK is unsigned.
 To view logs:
 
 ```bash
-adb logcat -s proscenium-gpui
+adb logcat -s proscenium
 ```
 
 ### Notes
@@ -170,8 +170,8 @@ The server is an overlay. Users who never connect to a server lose nothing. Clie
 ### Running
 
 ```bash
-cargo build --release --manifest-path server/Cargo.toml
-./server/target/release/proscenium-server --config config.toml
+cargo build --release -p proscenium-server
+./target/release/proscenium-server --config config.toml
 ```
 
 A `config.toml` is required; unknown keys are errors. `[server] public_url` is mandatory and must equal the URL users add in the client (compared without a trailing slash). Flags: `--config`, `--data-dir`, `--port`.

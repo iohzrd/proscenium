@@ -1,4 +1,4 @@
-//! A demo peer for trying the GPUI client.
+//! A demo peer for trying the client.
 //!
 //! Usage: `cargo run --example demo_peer -- <client-data-dir> <peer-data-dir>`
 //!

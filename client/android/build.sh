@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Android APK of the GPUI client: the Rust library for each ABI, then the APK.
+# Builds the Android APK of the client: the Rust library for each ABI, then the APK.
 #
 #   android/build.sh [debug|release] [ABI...]
 #
@@ -11,7 +11,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 client=$(dirname "$here")
-# gpui-client is a member of the repository's workspace, which builds into its target/.
+# The client is a member of the repository's workspace, which builds into its target/.
 target_dir=$(dirname "$client")/target
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
 ndk=${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)}
@@ -49,8 +49,8 @@ for abi in "${abis[@]}"; do
         --config 'profile.dev.package.wgpu-types.debug-assertions=false'
     mkdir -p "$here/app/src/main/jniLibs/$abi"
     "$bin/llvm-strip" --strip-debug \
-        -o "$here/app/src/main/jniLibs/$abi/libproscenium_gpui.so" \
-        "$target_dir/$target/$profile/libproscenium_gpui.so"
+        -o "$here/app/src/main/jniLibs/$abi/libproscenium.so" \
+        "$target_dir/$target/$profile/libproscenium.so"
 done
 
 # Android's own emoji font is COLRv1, which the text system cannot draw; gpui-mobile loads
