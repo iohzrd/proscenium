@@ -4,6 +4,7 @@ mod device_sync;
 mod follow_requests;
 mod interactions;
 mod linked_devices;
+mod media;
 mod messaging;
 mod moderation;
 mod notifications;
@@ -107,6 +108,10 @@ impl Storage {
             "002_notification_ids",
             include_str!("../../migrations/002_notification_ids.sql"),
         ),
+        (
+            "003_media_downloads",
+            include_str!("../../migrations/003_media_downloads.sql"),
+        ),
     ];
 
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
@@ -131,6 +136,12 @@ impl Storage {
             return Err(e);
         }
         Ok(Self { pool })
+    }
+
+    /// The connection pool, for tests that write rows directly.
+    #[cfg(test)]
+    pub(crate) fn pool(&self) -> &SqlitePool {
+        &self.pool
     }
 
     /// Create an in-memory storage instance for testing.

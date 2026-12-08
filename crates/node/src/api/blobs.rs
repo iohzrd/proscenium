@@ -268,6 +268,11 @@ pub async fn fetch_blob_bytes(
     if let Some(bytes) = read_local_blob(&state.blob_store(), hash).await? {
         return Ok(bytes);
     }
+    // Recorded before the download starts, so that a media cleanup meanwhile keeps it.
+    state
+        .storage
+        .record_media_download(&BlobHash::from(*hash.as_bytes()), protocol::now_millis())
+        .await?;
     let (conn, size) = connect_and_check_size(&state.endpoint(), &ticket, limit).await?;
     download_to_store(state.blobs().remote(), conn, hash, size, time_limit).await?;
     let bytes = read_local_blob(&state.blob_store(), hash)

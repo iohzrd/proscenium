@@ -76,6 +76,8 @@ pub struct NetworkStack {
     pub(crate) sync_tx: mpsc::Sender<SyncCommand>,
     pub(crate) shutdown: CancellationToken,
     pub(crate) router: Router,
+    /// Asks the blob store's garbage collection for a media cleanup.
+    pub(crate) media_cleanup: crate::media_cleanup::MediaCleanup,
 }
 
 /// The state of a running node, returned by `crate::start`.
@@ -138,6 +140,10 @@ impl AppState {
 
     pub fn blob_store(&self) -> FsStore {
         self.net().blob_store.clone()
+    }
+
+    pub(crate) fn media_cleanup(&self) -> crate::media_cleanup::MediaCleanup {
+        self.net().media_cleanup.clone()
     }
 
     pub fn sync_tx(&self) -> mpsc::Sender<SyncCommand> {

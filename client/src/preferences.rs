@@ -1,6 +1,6 @@
 //! The Preferences page: the identity, the discovery servers, the audio devices, the
-//! accent color, the interface size, the privacy settings, the recovery phrase, quitting
-//! and deleting all data.
+//! accent color, the interface size, the privacy settings, how long downloaded media is
+//! kept, the recovery phrase, quitting and deleting all data.
 
 use crate::accent::{self, ACCENTS};
 use crate::align::AlignLabel;
@@ -10,6 +10,7 @@ use crate::bridge::Node;
 use crate::legal::{Document, open_document};
 use crate::recovery::{Verification, VerificationEvent, word_grid};
 use crate::scale::{self, SCALES};
+use crate::util::format_size;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem};
@@ -88,6 +89,37 @@ impl Privacy {
     fn initial(self) -> bool {
         matches!(self, Privacy::ShareFollows | Privacy::ShareFollowers)
     }
+}
+
+/// The choices of how long downloaded media is kept, in days (`None`: forever), the node
+/// accepting a week or more.
+const RETENTIONS: [(Option<u32>, &str); 5] = [
+    (Some(7), "1 week"),
+    (Some(30), "1 month"),
+    (Some(90), "3 months"),
+    (Some(365), "1 year"),
+    (None, "Forever"),
+];
+
+/// The element id of the retention choice `days`.
+fn retention_id(days: Option<u32>) -> SharedString {
+    match days {
+        Some(days) => format!("retention-{days}").into(),
+        None => "retention-forever".into(),
+    }
+}
+
+/// How long downloaded media is kept, the media stored, and the cleanup.
+#[derive(Default)]
+struct MediaStorage {
+    /// The stored retention, once read.
+    retention: Option<Option<u32>>,
+    saving: bool,
+    usage: Option<api::MediaUsage>,
+    cleaning: bool,
+    /// What the last cleanup removed, or why it failed.
+    status: Option<SharedString>,
+    error: Option<SharedString>,
 }
 
 /// An audio device: its name and whether it is the system default.
@@ -248,6 +280,7 @@ pub struct PreferencesView {
     verification: Option<(Entity<Verification>, Subscription)>,
     wipe_status: Option<SharedString>,
     wiping: bool,
+    media: MediaStorage,
     /// The value last copied, shown as "Copied" for a moment.
     copied: Option<&'static str>,
     _copied_reset: Option<Task<()>>,
@@ -280,6 +313,7 @@ impl PreferencesView {
             verification: None,
             wipe_status: None,
             wiping: false,
+            media: MediaStorage::default(),
             copied: None,
             _copied_reset: None,
         }
@@ -335,6 +369,7 @@ impl PreferencesView {
             });
         })
         .detach();
+        self.load_media(cx);
         let fetch = Node::global(cx).call(|state| async move {
             let mut values = Vec::new();
             for privacy in Privacy::ALL {
@@ -604,6 +639,89 @@ impl PreferencesView {
                     let _ = view.update(cx, |this, _| this.verification = None);
                 })
         });
+    }
+
+    /// Read the retention of downloaded media and the media stored.
+    fn load_media(&mut self, cx: &mut Context<Self>) {
+        let fetch = Node::global(cx).call(|state| async move {
+            let retention = api::get_media_retention_days(&state).await?;
+            let usage = api::get_media_usage(&state).await?;
+            Ok((retention, usage))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((retention, usage)) => {
+                        this.media.retention = Some(retention);
+                        this.media.usage = Some(usage);
+                    }
+                    Err(e) => {
+                        this.media.error = Some(format!("Failed to load storage: {e}").into())
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Keep downloaded media for `days` (`None`: forever).
+    fn choose_retention(&mut self, days: Option<u32>, cx: &mut Context<Self>) {
+        if self.media.saving || self.media.retention.is_none_or(|stored| stored == days) {
+            return;
+        }
+        self.media.saving = true;
+        self.media.error = None;
+        let set = Node::global(cx)
+            .call(move |state| async move { api::set_media_retention_days(&state, days).await });
+        cx.spawn(async move |this, cx| {
+            let result = set.await;
+            let _ = this.update(cx, |this, cx| {
+                this.media.saving = false;
+                match result {
+                    Ok(()) => this.media.retention = Some(days),
+                    Err(e) => this.media.error = Some(format!("Error: {e}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Remove the downloaded media older than the retention now.
+    fn clean_up_media(&mut self, cx: &mut Context<Self>) {
+        if self.media.cleaning {
+            return;
+        }
+        self.media.cleaning = true;
+        self.media.status = None;
+        let clean = Node::global(cx).call(|state| async move {
+            let report = api::clean_up_media(&state).await?;
+            Ok(report)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = clean.await;
+            let _ = this.update(cx, |this, cx| {
+                this.media.cleaning = false;
+                this.media.status = Some(match result {
+                    Ok(report) if report.removed == 0 => "Nothing to remove.".into(),
+                    Ok(report) => format!(
+                        "Removed {} {} ({}).",
+                        report.removed,
+                        if report.removed == 1 { "file" } else { "files" },
+                        format_size(report.bytes)
+                    )
+                    .into(),
+                    Err(e) => format!("Error: {e}").into(),
+                });
+                this.load_media(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Delete all data on this device once the user confirms the node's question; the
@@ -915,6 +1033,79 @@ impl PreferencesView {
             .into_any_element()
     }
 
+    fn storage(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let media = &self.media;
+        let choices = RETENTIONS.into_iter().map(|(days, label)| {
+            let button = Button::new(retention_id(days))
+                .label(label)
+                .small()
+                .disabled(media.retention.is_none() || media.saving);
+            let button = if media.retention == Some(days) {
+                button.primary()
+            } else {
+                button.ghost()
+            };
+            button.on_click(cx.listener(move |this, _, _, cx| this.choose_retention(days, cx)))
+        });
+        let usage = match media.usage {
+            Some(usage) => format!(
+                "Media on this device: {} {}, {}.",
+                usage.files,
+                if usage.files == 1 { "file" } else { "files" },
+                format_size(usage.bytes)
+            ),
+            None => "Media on this device: ...".to_string(),
+        };
+        Self::section("Storage", cx)
+            .child(div().text_sm().text_color(muted).child(
+                "Pictures and videos of other people are downloaded when shown and kept \
+                 forever, or removed once they are older than the time chosen here; shown \
+                 again, they are downloaded again. Your own media and the media of \
+                 bookmarked posts are always kept.",
+            ))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Keep downloaded media for"),
+            )
+            .child(h_flex().gap_1().flex_wrap().children(choices))
+            .child(
+                div()
+                    .id("media-usage")
+                    .test_support()
+                    .text_sm()
+                    .child(usage),
+            )
+            .when_some(media.status.clone(), |section, status| {
+                section.child(
+                    div()
+                        .id("media-cleanup-status")
+                        .test_support()
+                        .text_sm()
+                        .child(status),
+                )
+            })
+            .when_some(media.error.clone(), |section, error| {
+                section.child(div().text_sm().text_color(danger).child(error))
+            })
+            .child(
+                Button::new("clean-up-media")
+                    .label(if media.cleaning {
+                        "Cleaning up..."
+                    } else {
+                        "Clean up now"
+                    })
+                    .small()
+                    .outline()
+                    .disabled(media.cleaning)
+                    .on_click(cx.listener(|this, _, _, cx| this.clean_up_media(cx))),
+            )
+            .into_any_element()
+    }
+
     fn security(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, warning, danger) = (theme.muted_foreground, theme.warning, theme.danger);
@@ -1029,6 +1220,7 @@ impl Render for PreferencesView {
                 self.accents(cx),
                 self.interface_size(cx),
                 self.privacy(cx),
+                self.storage(cx),
                 self.security(cx),
                 Self::section("Application", cx)
                     .child(div().text_sm().text_color(muted).child(
@@ -1403,5 +1595,49 @@ mod tests {
         wait_until(cx, |cx| shows(window, "own-profile", cx));
         assert_eq!(cx.update(|cx| scale::current(cx)), scale::DEFAULT_SCALE);
         assert!((bounds("copy-pubkey", cx).size.height - button).abs() < px(0.5));
+    }
+
+    /// The retention of downloaded media is chosen from a week to forever and stored by
+    /// the node; a cleanup asked for shows what it removed.
+    #[gpui_kit::test]
+    fn downloaded_media_is_kept_for_the_chosen_time_and_cleaned_up_on_request(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let (window, app) = open(cx, node.take_events());
+        let view = app.read_with(cx, |app, _| app.preferences().clone());
+        click(window, "nav-preferences", cx);
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| {
+                view.media.retention.is_some() && view.media.usage.is_some()
+            })
+        });
+        assert_eq!(
+            view.read_with(cx, |view, _| view.media.retention),
+            Some(None),
+            "kept forever by default"
+        );
+
+        for (days, id) in [(Some(7), "retention-7"), (None, "retention-forever")] {
+            reveal(window, "preferences-page", id, cx);
+            click(window, id, cx);
+            wait_until(cx, |cx| {
+                view.read_with(cx, |view, _| view.media.retention == Some(days))
+            });
+            let stored =
+                node.run(|state| async move { api::get_media_retention_days(&state).await });
+            assert_eq!(stored, days);
+        }
+
+        reveal(window, "preferences-page", "clean-up-media", cx);
+        click(window, "clean-up-media", cx);
+        wait_until(cx, |cx| shows(window, "media-cleanup-status", cx));
+        assert_eq!(
+            view.read_with(cx, |view, _| view.media.status.clone()),
+            Some("Nothing to remove.".into())
+        );
+        assert!(shows(window, "media-usage", cx));
     }
 }

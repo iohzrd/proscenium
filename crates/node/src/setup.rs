@@ -3,6 +3,7 @@ use crate::dm::DmHandler;
 use crate::error::AppError;
 use crate::gossip::GossipService;
 use crate::host::{Frontend, Host};
+use crate::media_cleanup::MediaCleanup;
 use crate::peer::PeerHandler;
 use crate::stage::StageHandler;
 use crate::state::{AppState, Identity, NetworkStack, SharedIdentity, SyncCommand};
@@ -236,10 +237,21 @@ async fn build_network_stack(
     ),
     AppError,
 > {
-    let blob_store = FsStore::load(blobs_dir)
+    // The store's garbage collection asks the media cleanup before each sweep.
+    let (media_cleanup, media_worker, gc) = MediaCleanup::new();
+    let mut options = iroh_blobs::store::fs::options::Options::new(blobs_dir);
+    options.gc = Some(gc);
+    let blob_store = FsStore::load_with_opts(blobs_dir.join("blobs.db"), options)
         .await
         .map_err(|e| AppError::Other(format!("failed to open blob store: {e}")))?;
     log::info!("[setup] blob store opened at {}", blobs_dir.display());
+    let shutdown = CancellationToken::new();
+    media_worker.spawn(
+        blob_store.clone(),
+        storage.clone(),
+        identity.clone(),
+        shutdown.clone(),
+    );
 
     let mdns_enabled = crate::preferences::get_mdns_discovery(&storage).await;
     let dht_enabled = crate::preferences::get_dht_discovery(&storage).await;
@@ -333,7 +345,6 @@ async fn build_network_stack(
         .spawn();
     log::info!("[setup] router spawned");
 
-    let shutdown = CancellationToken::new();
     let (sync_tx, sync_rx) = mpsc::channel::<SyncCommand>(64);
 
     let net = NetworkStack {
@@ -348,6 +359,7 @@ async fn build_network_stack(
         sync_tx,
         shutdown,
         router,
+        media_cleanup,
     };
 
     Ok((net, sync_rx, call_signal_rx))

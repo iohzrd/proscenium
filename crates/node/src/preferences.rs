@@ -11,6 +11,10 @@ pub const ACCENT_COLOR: &str = "accent_color";
 pub const UI_SCALE: &str = "ui_scale";
 /// The "Last updated" date of the terms of use the user accepted on this device.
 pub const TERMS_ACCEPTED: &str = "terms_accepted";
+/// Days a downloaded blob is kept; "0" keeps it forever (`media_cleanup`).
+pub const MEDIA_RETENTION_DAYS: &str = "media_retention_days";
+/// When the media cleanup last ran, in Unix ms.
+pub const MEDIA_CLEANUP_AT: &str = "media_cleanup_at";
 
 pub async fn get_mdns_discovery(storage: &Storage) -> bool {
     storage

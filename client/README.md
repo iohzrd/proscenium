@@ -217,8 +217,9 @@ plays through a fakesink.
   Copy buttons, a summary of the discovery servers with a button to the Servers page, a
   button to the devices page, the privacy switches (mDNS discovery, DHT discovery, sharing
   whom one follows and who follows one), the accent color, the interface size, the audio
-  input and output device, the recovery phrase, Quit, the terms of use and privacy policy,
-  and "Delete all data". The audio devices are listed only once "Choose devices" is
+  input and output device, how long downloaded media is kept (a week, a month, three
+  months, a year or forever) with the media stored and "Clean up now", the recovery
+  phrase, Quit, the terms of use and privacy policy, and "Delete all data". The audio devices are listed only once "Choose devices" is
   pressed, since listing them opens each one (cpal's `supported_input_configs` opens the
   PCM). On Android the page also has the output choice (`audio_route.rs`), listed once
   "Choose output" is pressed. Deleting all data asks through the node's own confirmation

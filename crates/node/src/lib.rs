@@ -18,6 +18,7 @@ mod framing;
 mod gossip;
 pub mod host;
 mod ingest;
+mod media_cleanup;
 mod peer;
 mod preferences;
 mod push;
