@@ -558,21 +558,20 @@ mod tests {
         node.set_profile("Tess");
         let pubkey = node.pubkey();
         let cache = cx.new(Cache::new);
-        let (any, view) = cx
-            .update(|cx| {
-                let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(600.), px(900.)),
-                    })),
-                    ..Default::default()
-                };
-                let (pubkey, cache) = (pubkey.clone(), cache.clone());
-                gpui_kit::open_window(options, cx, |_, cx| {
-                    cx.new(|cx| ProfileView::new(pubkey, cache, cx))
-                })
+        let opening = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(600.), px(900.)),
+                })),
+                ..Default::default()
+            };
+            let (pubkey, cache) = (pubkey.clone(), cache.clone());
+            gpui_kit::open_window(options, cx, |_, cx| {
+                cx.new(|cx| ProfileView::new(pubkey, cache, cx))
             })
-            .expect("open test window");
+        });
+        let (any, view) = crate::opened(opening, cx);
         let known =
             |cx: &mut TestAppContext| cache.read_with(cx, |c, _| c.profile(&pubkey).is_some());
         wait_until(cx, known);

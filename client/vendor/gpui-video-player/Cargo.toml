@@ -9,7 +9,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false }
 gstreamer = "0.25.4"
 gstreamer-app = "0.25.2"
 gstreamer-video = "0.25.4"

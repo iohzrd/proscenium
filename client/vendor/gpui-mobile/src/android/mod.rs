@@ -14,7 +14,8 @@
 //!   ├── AndroidWindow         (window.rs)
 //!   │     └── gpui_wgpu::WgpuRenderer
 //!   ├── AndroidDisplay        (display.rs)
-//!   ├── gpui_wgpu::CosmicTextSystem
+//!   ├── AndroidTextSystem     (text_system.rs)
+//!   │     └── gpui_wgpu::CosmicTextSystem
 //!   └── jni                   (jni.rs) — event loop + lifecycle
 //! ```
 //!
@@ -165,6 +166,7 @@ pub mod permissions;
 pub mod platform;
 pub mod platform_view;
 mod text_input;
+pub mod text_system;
 pub mod window;
 
 // ── public re-exports ─────────────────────────────────────────────────────────

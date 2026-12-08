@@ -1082,7 +1082,7 @@ mod tests {
         window_size: gpui_kit::Size<gpui_kit::Pixels>,
         cx: &mut TestAppContext,
     ) -> (AnyWindowHandle, Entity<ProfileView>) {
-        cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let cache = cx.new(Cache::new);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -1094,8 +1094,8 @@ mod tests {
             gpui_kit::open_window(options, cx, |_, cx| {
                 cx.new(|cx| ProfileView::new(pubkey, cache, cx))
             })
-            .expect("open test window")
-        })
+        });
+        crate::opened(opening, cx)
     }
 
     fn settled(view: &ProfileView) -> bool {

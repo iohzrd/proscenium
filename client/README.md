@@ -1,7 +1,7 @@
 # Proscenium client
 
 The Proscenium client, for the desktop and Android, built on [GPUI](https://www.gpui.rs)
-through [gpui-kit](https://gpui-kit.com) 0.12 (GPUI `gpui-pre` 0.3.15 and gpui-component):
+through [gpui-kit](https://gpui-kit.com) 0.13 (GPUI `gpui-pre` 0.3.16 and gpui-component):
 the home feed, the post composer, notifications, direct messages, discovery servers (their
 users, posts and tags, and registering with them), follows, preferences, linked devices,
 profiles (with editing one's own), post threads, video and audio attachments, calls and
@@ -474,7 +474,7 @@ What works well:
   about 200 logical pixels wide, and they fit once three rows were made to wrap; the
   other pages were not looked at at large sizes. A headless test checks the sizes, the
   layout switch and the keys.
-- **Notifications.** GPUI 0.3.15 has system notifications of its own:
+- **Notifications.** GPUI has system notifications of its own:
   `show_system_notification` posts through notify-rust on Linux (the D-Bus connection
   stays open while the notification is shown, so GNOME does not close it at once), and
   through the macOS and Windows notification centers. Its test platform records them, so
@@ -502,8 +502,7 @@ Problems and gaps:
   for Android and iOS: wgpu (Vulkan or GL), cosmic-text, IME through an
   `InputConnection`, and a file picker. Upstream pins `gpui-pre` 0.3.12, the GPUI of
   gpui-kit 0.10, so the client carries an Android-only fork in `vendor/gpui-mobile`, moved
-  to 0.3.15. The move itself needed no code changes: the platform methods GPUI added since
-  have default implementations. The fork leaves out iOS, gpui-mobile's UI components and
+  to 0.3.16 (its README lists what the move took). The fork leaves out iOS, gpui-mobile's UI components and
   its optional packages (camera and the rest), brings back the Android halves of runtime
   permissions and notifications, adds the keyboard inset, opening URLs, the system
   clipboard, camera frames, saving documents and video playback, and keeps the Java half
@@ -528,6 +527,13 @@ Problems and gaps:
     that does not scroll can still end up under the bottom bar when the keyboard is tall.
   - Emoji: Android 16's own emoji font is COLRv1, which the text system cannot draw;
     gpui-mobile falls back to a color-bitmap Noto Color Emoji in the APK's assets.
+  - The monospace font. Android 16 has none of the families GPUI falls back to for a
+    missing one (Roboto is its only Latin UI family), and GPUI panics when it finds none.
+    gpui-component 0.13 checks whether the theme's default monospace family (DejaVu Sans
+    Mono) is installed by resolving it, which therefore crashed the app at startup. The
+    fork's text system resolves `.ZedSans`, one of GPUI's fallbacks, to the system UI font,
+    so the check finds DejaVu Sans Mono and its alternates missing and the theme draws
+    monospace text in `.SystemUIFont` (Roboto).
   - The microphone permission. The fork asks for `RECORD_AUDIO` directly
     (`android::permissions`, from upstream's `permission_handler`): `NativeActivity` does
     not receive `onRequestPermissionsResult`, so a translucent `GpuiPermissionActivity`
@@ -618,7 +624,7 @@ Problems and gaps:
   - The node's own JNI code (`audio/android.rs`) reaches the JVM through `ndk_context`,
     which android-activity 0.6.1, the base of gpui-mobile, initializes (`src/init.rs`).
 - **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
-  0.3.9, so it is vendored in `vendor/gpui-video-player`, moved to 0.3.15 (its README
+  0.3.9, so it is vendored in `vendor/gpui-video-player`, moved to 0.3.16 (its README
   lists the changes). GStreamer decodes into NV12 in an appsink on a worker thread; on
   Linux and Windows each frame is converted to BGRA on the CPU (`yuv`) and painted as a
   new `RenderImage`, the previous one evicted from the sprite atlas. Only macOS hands

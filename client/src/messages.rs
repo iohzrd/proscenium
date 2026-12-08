@@ -994,7 +994,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_meta_line_follows_a_bubble_with_a_narrowed_image(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let window = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let cache = cx.new(|cx| {
                 let mut cache = Cache::new(cx);
                 cache.insert_media("t".into(), Media::Ready(size(900, 600)));
@@ -1008,9 +1008,8 @@ mod tests {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Row { cache }))
-                .expect("open test window")
-                .0
         });
+        let window = crate::opened(opening, cx).0;
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);

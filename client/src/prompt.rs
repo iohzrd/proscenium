@@ -153,18 +153,17 @@ mod tests {
             gpui_kit::init(cx);
             init(cx);
         });
-        let (window, _) = cx
-            .update(|cx| {
-                let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        Default::default(),
-                        size(px(360.), px(640.)),
-                    ))),
-                    ..Default::default()
-                };
-                gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Empty))
-            })
-            .expect("window");
+        let opening = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(360.), px(640.)),
+                ))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Empty))
+        });
+        let (window, _) = crate::opened(opening, cx);
         let ask = |cx: &mut TestAppContext| {
             cx.update_window(window, |_, window, cx| {
                 window.prompt(

@@ -124,7 +124,7 @@ mod tests {
     #[gpui_kit::test]
     fn labels_are_placed_on_the_column_edges(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let window = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -133,9 +133,8 @@ mod tests {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Buttons))
-                .expect("open test window")
-                .0
         });
+        let window = crate::opened(opening, cx).0;
         let rem = cx
             .update_window(window, |_, window, _| window.rem_size())
             .expect("test window");

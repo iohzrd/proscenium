@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 futures-lite = { workspace = true }
-gpui-kit = "0.12"
+gpui-kit = "0.13"
 image = { version = "0.25", default-features = false, features = [
     "bmp",
     "gif",
@@ -52,7 +52,7 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 [dev-dependencies]
 protocol = { path = "../crates/protocol", features = ["test-util"] }
 env_logger = "0.11"
-gpui-kit = { version = "0.12", features = ["test-support"] }
+gpui-kit = { version = "0.13", features = ["test-support"] }
 png = "0.18"
 yuv = "0.8"
 iroh = { workspace = true }

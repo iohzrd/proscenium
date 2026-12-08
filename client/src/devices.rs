@@ -1295,7 +1295,7 @@ mod tests {
         use gpui_kit::{AppContext, Bounds, Point, WindowBounds, WindowOptions, px, size};
         cx.update(gpui_kit::init);
         let (own, other) = (pk("a"), pk("b"));
-        let window = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -1310,7 +1310,7 @@ mod tests {
                     added_at: now_millis() - 59 * 60_000 - 30_000,
                 })
                 .to_vec();
-            gpui_kit::open_window(options, cx, |_, cx| {
+            gpui_kit::open_window(options, cx, move |_, cx| {
                 cx.new(|_| {
                     let mut view = DevicesView::new();
                     view.devices = devices;
@@ -1319,9 +1319,8 @@ mod tests {
                     view
                 })
             })
-            .expect("open test window")
-            .0
         });
+        let window = crate::opened(opening, cx).0;
         cx.run_until_parked();
         let [row, added, remove] = cx
             .update_window(window, |_, window, cx| {

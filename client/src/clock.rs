@@ -104,7 +104,7 @@ mod tests {
             init(cx);
         });
         let renders = Rc::new(Cell::new(0));
-        let view = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -117,9 +117,8 @@ mod tests {
                 renders: renders.clone(),
             };
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| ages))
-                .expect("open test window")
-                .1
         });
+        let view = crate::opened(opening, cx).1;
         cx.run_until_parked();
         let drawn = renders.get();
         assert!(drawn > 0);
@@ -176,7 +175,7 @@ mod tests {
             init(cx);
         });
         let timestamp = now_millis() - 3 * 86_400_000;
-        let window = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -184,10 +183,9 @@ mod tests {
                 })),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Dated(timestamp)))
-                .expect("open test window")
-                .0
+            gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| Dated(timestamp)))
         });
+        let window = crate::opened(opening, cx).0;
         let shown = date_time(timestamp, &TimeZone::system());
         assert!(!painted_texts(window, cx).contains(&shown));
 

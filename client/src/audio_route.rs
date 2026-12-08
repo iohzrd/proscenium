@@ -168,12 +168,12 @@ mod tests {
                 label: "Speaker".into(),
             },
         ];
-        let (window, route) = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             gpui_kit::open_window(Default::default(), cx, |_, cx| {
                 cx.new(|_| AudioRoute::with_outputs(outputs))
             })
-            .expect("open test window")
         });
+        let (window, route) = crate::opened(opening, cx);
         cx.run_until_parked();
         assert_eq!(route.read_with(cx, |route, _| route.chosen), None);
 

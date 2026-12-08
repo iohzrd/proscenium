@@ -10,15 +10,23 @@ notice saying so, as section 4(b) of the license requires.
 ## Why a fork
 
 Upstream pins `gpui-pre` 0.3.12, the GPUI of gpui-kit 0.10. The client is on gpui-kit
-0.12, which uses `gpui-pre` 0.3.15, and Cargo cannot link two copies of GPUI into one
-app. This copy is moved to 0.3.15.
+0.13, which uses `gpui-pre` 0.3.16, and Cargo cannot link two copies of GPUI into one
+app. This copy is moved to 0.3.16.
 
 ## Changes from upstream
 
-- **GPUI 0.3.15.** `gpui-pre` and `gpui-pre-wgpu` are 0.3.15. Nothing else needed to
-  change for that: the `Platform` and `PlatformWindow` methods added in 0.3.13-0.3.15
-  have default implementations, and the `gpui-pre-wgpu` API that the Android window uses
-  is unchanged.
+- **GPUI 0.3.16.** `gpui-pre` and `gpui-pre-wgpu` are 0.3.16. The `Platform` and
+  `PlatformWindow` methods added in 0.3.13-0.3.16 have default implementations, and the
+  `gpui-pre-wgpu` API that the Android window uses is unchanged. The fallback sprite
+  atlas, used until the renderer exists, implements `PlatformAtlas::remove_where` and
+  `texture_bytes`, which 0.3.16 added; it holds no textures, so `texture_bytes` is 0,
+  which GPUI reads as unknown.
+- **Text system.** `android::text_system` wraps `gpui_wgpu::CosmicTextSystem` and
+  resolves `.ZedSans` (IBM Plex Sans, which GPUI does not bundle) to the system UI font
+  when it is not installed. GPUI resolves a missing family to the first installed one of
+  its fallback stack and panics when there is none, and Android 16 has none of them:
+  Roboto is its only Latin UI family. gpui-component 0.13 resolves the theme's default
+  monospace family at startup to see whether it is installed, which panicked there.
 - **Android only.** Removed: the iOS platform (`src/ios`), the UI components
   (`src/components`, `src/momentum.rs`), the feature-gated packages (`src/packages`:
   camera, notifications, permissions, sensors and the rest; parts of notifications and

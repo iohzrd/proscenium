@@ -225,7 +225,7 @@ mod tests {
     fn count_badges_follow_the_scale(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let open = |count: usize, cx: &mut TestAppContext| {
-            cx.update(|cx| {
+            let opening = cx.update(|cx| {
                 let options = WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Point::default(),
@@ -233,10 +233,9 @@ mod tests {
                     })),
                     ..Default::default()
                 };
-                gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Badged(count)))
-                    .expect("open test window")
-                    .0
-            })
+                gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| Badged(count)))
+            });
+            crate::opened(opening, cx).0
         };
         let count_bounds = |window: gpui_kit::AnyWindowHandle, cx: &mut TestAppContext| {
             cx.update_window(window, |_, window, cx| {
@@ -298,7 +297,7 @@ mod tests {
     #[gpui_kit::test]
     fn counts_at_the_end_sit_inside_their_button(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (window, view) = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -307,8 +306,8 @@ mod tests {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| AtEnd { clicks: 0 }))
-                .expect("open test window")
         });
+        let (window, view) = crate::opened(opening, cx);
         let (button, count) = cx
             .update_window(window, |_, window, cx| {
                 window.render_frame(cx);

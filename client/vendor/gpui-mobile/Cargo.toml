@@ -1,5 +1,5 @@
 # Modified by Proscenium: an Android-only fork of gpui-mobile 0.1.0 (commit 5f6afdb) on
-# gpui-pre 0.3.15. See README.md for the changes.
+# gpui-pre 0.3.16. See README.md for the changes.
 [package]
 name = "gpui-mobile"
 version = "0.1.0"
@@ -11,7 +11,7 @@ repository = "https://github.com/itsbalamurali/gpui-mobile"
 publish = false
 
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false }
 log = "0.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -20,7 +20,7 @@ android_logger = "0.15"
 anyhow = "1"
 futures = "0.3"
 # Android uses cosmic-text and the system fonts; font-kit would pull in Fontconfig.
-gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15" }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.16" }
 jni = "0.22"
 libc = "0.2"
 # Keep `ndk` on the baseline `nativewindow` feature set. Enabling `api-level-31` links
@@ -35,4 +35,4 @@ rustc-hash = "2"
 uuid = { version = "1", features = ["v5"] }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false, features = ["test-support"] }

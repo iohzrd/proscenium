@@ -489,7 +489,7 @@ mod tests {
         users: &[(Pubkey, &str)],
     ) -> (AnyWindowHandle, Entity<Composer>, ElementId) {
         cx.update(gpui_kit::init);
-        let (window, composer) = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let cache = cx.new(Cache::new);
             cache.update(cx, |cache, cx| {
                 for (pubkey, name) in users {
@@ -508,8 +508,8 @@ mod tests {
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| Composer::new(cache, None, window, cx))
             })
-            .expect("open test window")
         });
+        let (window, composer) = crate::opened(opening, cx);
         let input_id = ("input", composer.read_with(cx, |c, _| c.input.entity_id())).into();
         (window, composer, input_id)
     }

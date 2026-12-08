@@ -740,7 +740,7 @@ mod tests {
     #[gpui_kit::test]
     fn dragging_over_a_body_selects_text_that_copies(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let window = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let cache = cx.new(Cache::new);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -750,9 +750,8 @@ mod tests {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Body { cache }))
-                .expect("open test window")
-                .0
         });
+        let window = crate::opened(opening, cx).0;
         cx.run_until_parked();
         let bounds = cx
             .update_window(window, |_, window, cx| {
@@ -814,7 +813,7 @@ mod tests {
         width: Pixels,
         cx: &mut TestAppContext,
     ) -> Size<Pixels> {
-        let window = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let cache = cx.new(|cx| {
                 let mut cache = Cache::new(cx);
                 cache.insert_media("t".into(), Media::Ready(size(900, 600)));
@@ -827,16 +826,15 @@ mod tests {
                 })),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |_, cx| {
+            gpui_kit::open_window(options, cx, move |_, cx| {
                 cx.new(|_| Attachment {
                     cache,
                     attachment,
                     width,
                 })
             })
-            .expect("open test window")
-            .0
         });
+        let window = crate::opened(opening, cx).0;
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -883,7 +881,7 @@ mod tests {
             cache.insert_media(ticket.clone(), Media::Failed("timed out".into()));
             cache
         });
-        let window = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let cache = cache.clone();
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| Attachment {
@@ -892,9 +890,8 @@ mod tests {
                     width: px(600.),
                 })
             })
-            .expect("open test window")
-            .0
         });
+        let window = crate::opened(opening, cx).0;
         cx.run_until_parked();
         // The view draws the attachment in a row and in a bubble; this looks in the row.
         let shows = |id: &str, cx: &mut TestAppContext| {
@@ -1059,7 +1056,7 @@ mod tests {
     fn a_narrow_header_truncates_the_key_before_the_name(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let author = pk("author");
-        let (window, view) = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let cache = cx.new(|cx| {
                 let mut cache = Cache::new(cx);
                 let profile = protocol::Profile {
@@ -1100,8 +1097,8 @@ mod tests {
                     width: px(800.),
                 })
             })
-            .expect("open test window")
         });
+        let (window, view) = crate::opened(opening, cx);
         let measure = |cx: &mut TestAppContext| {
             cx.run_until_parked();
             cx.update_window(window, |_, window, cx| {

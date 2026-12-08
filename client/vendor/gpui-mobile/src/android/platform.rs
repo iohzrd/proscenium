@@ -34,6 +34,7 @@
 //! compiles in isolation.  Replace the stub section with `use gpui::*` when
 //! building inside the full workspace.
 
+use crate::android::text_system::AndroidTextSystem;
 use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{
@@ -44,7 +45,6 @@ use gpui::{
     PlatformWindow, ScrollPhysics, SystemNotification, Task, ThermalState, WindowAppearance,
     WindowParams,
 };
-use gpui_wgpu::CosmicTextSystem;
 use parking_lot::Mutex;
 use std::{
     cell::RefCell,
@@ -135,7 +135,7 @@ struct AndroidPlatformState {
     displays: DisplayList,
 
     // ── text ──────────────────────────────────────────────────────────────────
-    text_system: Arc<CosmicTextSystem>,
+    text_system: Arc<AndroidTextSystem>,
 
     // ── I/O ───────────────────────────────────────────────────────────────────
     clipboard: AndroidClipboard,
@@ -274,7 +274,7 @@ impl AndroidPlatform {
             AndroidDispatcher::new()
         };
 
-        let text_system = Arc::new(CosmicTextSystem::new("Roboto"));
+        let text_system = Arc::new(AndroidTextSystem::new("Roboto"));
 
         // Load Android system fonts so GPUI's fallback chain can resolve.
         // GPUI tries ".SystemUIFont" → ".ZedMono" → … → "Noto Sans" → "DejaVu Sans" → "Arial".
@@ -436,7 +436,7 @@ impl AndroidPlatform {
     // ── text system ───────────────────────────────────────────────────────────
 
     /// Returns the text system.
-    pub fn text_system(&self) -> Arc<CosmicTextSystem> {
+    pub fn text_system(&self) -> Arc<AndroidTextSystem> {
         self.state.lock().text_system.clone()
     }
 

@@ -149,14 +149,28 @@ fn launch(
     })
     .detach();
 
-    if let Err(e) = gpui_kit::open_window(options, cx, |window, cx| {
+    let window = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| app::AppView::new(messages, window, cx))
-    }) {
-        log::error!("failed to open the window: {e}");
-        cx.quit();
-        return;
-    }
-    links::listen(incoming, cx);
+    });
+    cx.spawn(async move |cx| match window.await {
+        Ok(_) => cx.update(|cx| links::listen(incoming, cx)),
+        Err(e) => {
+            log::error!("failed to open the window: {e}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
+/// Wait in a test for the window a `gpui_kit::open_window` task opens.
+#[cfg(test)]
+pub(crate) fn opened<V: 'static>(
+    window: gpui_kit::Task<gpui_kit::Result<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<V>)>>,
+    cx: &gpui_kit::TestAppContext,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<V>) {
+    cx.foreground_executor()
+        .block_test(window)
+        .expect("open test window")
 }
 
 /// The families GPUI draws `.SystemUIFont` with on Linux, in its order: the family it maps

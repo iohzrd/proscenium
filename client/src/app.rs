@@ -1344,7 +1344,7 @@ pub mod tests {
         node_messages: UnboundedReceiver<UiMessage>,
         window_size: Size<Pixels>,
     ) -> (AnyWindowHandle, Entity<AppView>) {
-        cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -1355,8 +1355,8 @@ pub mod tests {
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| AppView::new(node_messages, window, cx))
             })
-            .expect("open test window")
-        })
+        });
+        crate::opened(opening, cx)
     }
 
     /// Whether the next frame of `window` shows the element `id`.

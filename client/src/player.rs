@@ -683,14 +683,13 @@ mod tests {
             peer.run(move |state| async move { api::add_blob_from_file(&state, &path).await });
         let (hash, ticket) = (attachment.hash.clone(), attachment.ticket.clone());
         let cache = cx.new(crate::cache::Cache::new);
-        let window: AnyWindowHandle = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             let cache = cache.clone();
             gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
                 cx.new(|_| Attached { attachment, cache })
             })
-            .expect("open test window")
-            .0
         });
+        let window: AnyWindowHandle = crate::opened(opening, cx).0;
         cx.run_until_parked();
         let open_player = |cx: &mut TestAppContext| {
             cache.read_with(cx, |cache, _| cache.player(&ticket).cloned())
