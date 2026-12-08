@@ -18,17 +18,21 @@ GPUI (its README lists the changes).
 cargo run    # in the repository root or in client/
 ```
 
-Video and audio play through GStreamer, so the GStreamer 1.x libraries (with
+On Linux, video and audio play through GStreamer, so the GStreamer 1.x libraries (with
 gst-plugins-base, -good for VP8/WebM and -bad or -libav for other formats) must be
-installed to build and run on desktop. On Android they play through Android's
-`MediaPlayer`.
+installed to build and run. On Android they play through Android's `MediaPlayer`. On macOS
+and Windows, which have no system GStreamer, the client does not play them itself: Open
+downloads one and hands it to the system's player. The file's extension comes from a
+fixed list of video and audio media types, never from the post, since the system chooses
+the program that opens a file by its extension.
 
 The node's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.app` under
 the platform data directory.
 
-On Linux, with the platform data directory, the client runs once per user: a second launch
-hands its arguments to the running client over the session bus and exits. It also makes
-itself the handler of `proscenium://` links each time it starts: it writes
+On Linux and Windows, with the platform data directory, the client runs once per user: a
+second launch hands its arguments to the running client (over the session bus on Linux, a
+named pipe on Windows) and exits. On Linux it also makes itself the handler of
+`proscenium://` links each time it starts (on Windows the installer registers it): it writes
 `com.proscenium.app.handler.desktop` to `~/.local/share/applications` and runs `xdg-mime
 default`. A client run with `$PROSCENIUM_DATA_DIR` does neither, so it can run beside
 another one.
@@ -42,10 +46,10 @@ adb install android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 `android/build.sh` builds the library (`cargo rustc --lib --crate-type cdylib`) for each
-ABI with the NDK's clang, strips it into `android/app/src/main/jniLibs`, and runs Gradle on
-`android/`, which packages it with the Java half of `vendor/gpui-mobile`. It needs the
+ABI with the NDK's clang, strips it into `android/app/src/main/jniLibs`, and runs the Gradle
+wrapper (`android/gradlew`, Gradle 9.6.1) on `android/`, which packages it with the Java half of `vendor/gpui-mobile`. It needs the
 Android SDK with an NDK (`$ANDROID_HOME`, else `~/Android/Sdk`), the Rust targets and
-Gradle. The first build downloads Noto Color Emoji 2.051 (checked by SHA-256) into the
+a JDK. The first build downloads Noto Color Emoji 2.051 (checked by SHA-256) into the
 APK's assets. The app id is `com.proscenium.app` and the node's data lives in the app's
 internal storage.
 
@@ -276,6 +280,13 @@ plays through a fakesink.
   `com.proscenium.app.SingleInstance` on the session bus (zbus, with name replacement
   off) and serves an object there; a later launch calls it with its arguments and exits,
   and the running client comes to the front and opens the link among them.
+- `windows_instance.rs` (Windows): the same over a named pipe, one per user, whose
+  default security lets only that user (and administrators) write to it. The first
+  launch creates it as the first instance and serves it from a thread; a later launch
+  writes its arguments as JSON, after allowing the running client to take the
+  foreground, which Windows otherwise refuses a background process. The next instance
+  of the pipe is created before a connected one is handed on, so the pipe never stops
+  existing.
 - `scheme.rs` (Linux): the desktop entry that runs the client for a link, with its `Exec`
   value quoted and escaped as the Desktop Entry Specification 1.5 requires (§7 and §4),
   made the default for `x-scheme-handler/proscenium` with `xdg-mime`.
@@ -395,7 +406,7 @@ plays through a fakesink.
 - `player.rs`: video and audio attachments played in place. Play on a video or audio
   attachment fetches its blob into a file in a temporary directory (named by a counter,
   never by data from the post) and opens it on a background thread, since opening blocks
-  until the file is ready to play. `player/gstreamer.rs` plays on desktop: video with the
+  until the file is ready to play. `player/gstreamer.rs` plays on Linux: video with the
   vendored `gpui-video-player`, sound with a `playbin` of its own (the vendored player
   requires a video stream). Both are a `playbin` underneath, which answers for the state,
   position, duration, mute and volume. `player/android.rs` plays on Android through the

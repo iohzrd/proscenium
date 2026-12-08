@@ -1,12 +1,14 @@
 use crate::bridge::Node;
 use crate::pictures::{self, Fit, Pictures};
-#[cfg(not(target_os = "ios"))]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::player::{Player, PlayerEvent};
 use crate::util::probe_image;
 use crate::util::{AUTO_FETCH_MAX_BYTES, is_image};
-use gpui_kit::{AppContext, Context, Entity, ImageSource, SharedString, Size, Task};
 #[cfg(not(target_os = "ios"))]
-use gpui_kit::{Subscription, Window};
+use gpui_kit::Subscription;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use gpui_kit::Window;
+use gpui_kit::{AppContext, Context, Entity, ImageSource, SharedString, Size, Task};
 use node::api;
 use node::types::PostCounts;
 use protocol::{Id, MediaAttachment, Post, Profile, Pubkey, short_id};
@@ -23,6 +25,27 @@ const ENGAGEMENT_RELOAD_DELAY: Duration = Duration::from_millis(500);
 /// The start of the name of the directory played files are written to.
 #[cfg(not(target_os = "ios"))]
 const MEDIA_DIR_PREFIX: &str = "proscenium-media-";
+
+/// The extension of a file of the video or audio type `mime_type`, if it is one the
+/// system's player is given.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
+fn media_extension(mime_type: &str) -> Option<&'static str> {
+    Some(match mime_type {
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "video/x-matroska" => "mkv",
+        "video/ogg" => "ogv",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" | "audio/x-m4a" => "m4a",
+        "audio/aac" => "aac",
+        "audio/ogg" | "audio/opus" => "ogg",
+        "audio/webm" => "weba",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        _ => return None,
+    })
+}
 
 /// The state of an image blob.
 pub enum Media {
@@ -67,7 +90,7 @@ pub struct Cache {
     /// Quoted, reposted and replied-to posts by id.
     posts: HashMap<Id, Stored>,
     /// Video and audio players by blob ticket.
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     players: HashMap<String, (Entity<Player>, Subscription)>,
     /// The directory played files are written to, removed when the app quits.
     #[cfg(not(target_os = "ios"))]
@@ -75,6 +98,17 @@ pub struct Cache {
     /// Files written so far, which numbers them.
     #[cfg(not(target_os = "ios"))]
     media_files: u64,
+    /// Video and audio attachments being downloaded to be opened with the system's
+    /// player, or that could not be, by blob ticket.
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
+    opening: HashMap<String, Opening>,
+}
+
+/// A video or audio attachment opened with the system's player.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
+pub enum Opening {
+    Downloading,
+    Failed(SharedString),
 }
 
 /// A post looked up in storage.
@@ -96,12 +130,14 @@ impl Cache {
             engagement_reload: None,
             mention_users: Vec::new(),
             posts: HashMap::new(),
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             players: HashMap::new(),
             #[cfg(not(target_os = "ios"))]
             media_dir: None,
             #[cfg(not(target_os = "ios"))]
             media_files: 0,
+            #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
+            opening: HashMap::new(),
         }
     }
 
@@ -143,13 +179,13 @@ impl Cache {
     }
 
     /// The player of the video or audio `ticket`, once the user started it.
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn player(&self, ticket: &str) -> Option<&Entity<Player>> {
         self.players.get(ticket).map(|(player, _)| player)
     }
 
     /// Fetch and play the video or audio `attachment`. Only one plays at a time.
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn play_media(
         &mut self,
         attachment: MediaAttachment,
@@ -161,7 +197,7 @@ impl Cache {
 
     /// Download the video or audio `attachment` again from its provider, without the local
     /// copy, and play it in place of its player.
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn redownload_media(
         &mut self,
         attachment: MediaAttachment,
@@ -177,7 +213,7 @@ impl Cache {
         self.start_player(attachment, true, window, cx);
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn start_player(
         &mut self,
         attachment: MediaAttachment,
@@ -211,11 +247,69 @@ impl Cache {
     }
 
     /// Pause every player, as when the page they are on is left.
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn pause_players(&mut self, cx: &mut Context<Self>) {
         for (player, _) in self.players.values() {
             player.update(cx, |player, cx| player.pause(cx));
         }
+    }
+
+    /// How the video or audio `ticket` is being opened with the system's player.
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
+    pub fn opening(&self, ticket: &str) -> Option<&Opening> {
+        self.opening.get(ticket)
+    }
+
+    /// Download the video or audio `attachment` and open it with the system's player.
+    /// The file's extension is chosen from its media type, never from its name, which
+    /// comes from other users: the system opens a file by its extension.
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
+    pub fn open_media(&mut self, attachment: MediaAttachment, cx: &mut Context<Self>) {
+        if matches!(self.opening(&attachment.ticket), Some(Opening::Downloading)) {
+            return;
+        }
+        let ticket = attachment.ticket.clone();
+        let path = match (self.media_path(cx), media_extension(&attachment.mime_type)) {
+            (Ok(path), Some(extension)) => path.with_extension(extension),
+            (Err(e), _) => {
+                self.opening.insert(ticket, Opening::Failed(e.into()));
+                cx.notify();
+                return;
+            }
+            (_, None) => {
+                let error = format!("Cannot open {} files", attachment.mime_type);
+                self.opening.insert(ticket, Opening::Failed(error.into()));
+                cx.notify();
+                return;
+            }
+        };
+        self.opening.insert(ticket.clone(), Opening::Downloading);
+        cx.notify();
+        let target = path.clone();
+        let fetch = Node::global(cx).call(move |state| async move {
+            let bytes = api::fetch_blob_bytes(&state, attachment.ticket, None).await?;
+            tokio::fs::write(&target, bytes).await.map_err(|e| {
+                node::error::AppError::Other(format!("writing {}: {e}", target.display()))
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            let _ = this.update(cx, |cache, cx| {
+                match result {
+                    Ok(()) => {
+                        cache.opening.remove(&ticket);
+                        cx.open_with_system(&path);
+                    }
+                    Err(e) => {
+                        cache
+                            .opening
+                            .insert(ticket, Opening::Failed(e.to_string().into()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A new file for a played attachment, in a temporary directory created on first use.
@@ -230,6 +324,7 @@ impl Cache {
                 .tempdir()
                 .map_err(|e| format!("Cannot create a directory to play from: {e}"))?;
             let on_quit = cx.on_app_quit(|cache, _| {
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 cache.players.clear();
                 cache.media_dir = None;
                 async {}

@@ -1,6 +1,6 @@
 [package]
 name = "proscenium"
-version = "0.1.0"
+version = "0.3.0"
 edition.workspace = true
 publish = false
 
@@ -32,10 +32,16 @@ url = { workspace = true }
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 dirs = "7"
 env_logger = "0.11"
-gpui-video-player = { path = "vendor/gpui-video-player" }
 
+# Plays video and audio attachments with GStreamer, a system library on Linux only; on
+# macOS and Windows the system's player opens them.
 [target.'cfg(target_os = "linux")'.dependencies]
+gpui-video-player = { path = "vendor/gpui-video-player" }
 zbus = { version = "6.6", default-features = false, features = ["default-rt", "service"] }
+
+[target.'cfg(windows)'.dependencies]
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"
@@ -48,6 +54,9 @@ yuv = "0.8"
 # gpui-kit's default icons are embedded with rust-embed, which reads them from the cargo
 # registry at runtime in debug builds unless `debug-embed` is on; a phone has no registry.
 rust-embed = { version = "8", features = ["debug-embed"] }
+
+[build-dependencies]
+embed-resource = "3"
 
 [dev-dependencies]
 protocol = { path = "../crates/protocol", features = ["test-util"] }

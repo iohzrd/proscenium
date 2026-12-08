@@ -1,4 +1,4 @@
-//! Video and audio attachments played in place: with GStreamer on the desktop
+//! Video and audio attachments played in place: with GStreamer on Linux
 //! (`gstreamer.rs`) and with Android's `MediaPlayer` on Android (`android.rs`), whose
 //! video frames are drawn as pictures (`frame.rs`).
 

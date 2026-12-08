@@ -6,7 +6,8 @@
 # The ABIs default to arm64-v8a and x86_64 (the emulator). Needs the Android SDK with an
 # NDK ($ANDROID_HOME, or ~/Android/Sdk; the newest NDK unless $ANDROID_NDK_HOME is set),
 # the matching Rust targets (`rustup target add aarch64-linux-android x86_64-linux-android`)
-# and Gradle. The APK is written to android/app/build/outputs/apk/<profile>/.
+# and a JDK 17 to 25 for the Gradle wrapper, which downloads Gradle 9.6.1 (checked by
+# SHA-256) on first use. The APK is written to android/app/build/outputs/apk/<profile>/.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,12 +24,16 @@ shift || true
 abis=("$@")
 [ ${#abis[@]} -eq 0 ] && abis=(arm64-v8a x86_64)
 
+# A debug library keeps its symbols for backtraces; a release library keeps none.
 cargo_profile=()
 case $profile in
-    debug) ;;
-    release) cargo_profile=(--release) ;;
+    debug) strip=--strip-debug ;;
+    release) cargo_profile=(--release) strip=--strip-all ;;
     *) echo "unknown profile: $profile" >&2; exit 1 ;;
 esac
+
+# Only the ABIs built now go into the APK.
+rm -rf "$here/app/src/main/jniLibs"
 
 for abi in "${abis[@]}"; do
     case $abi in
@@ -48,7 +53,7 @@ for abi in "${abis[@]}"; do
         `# The emulator's Vulkan driver crashes on the object names wgpu sets in debug builds.` \
         --config 'profile.dev.package.wgpu-types.debug-assertions=false'
     mkdir -p "$here/app/src/main/jniLibs/$abi"
-    "$bin/llvm-strip" --strip-debug \
+    "$bin/llvm-strip" "$strip" \
         -o "$here/app/src/main/jniLibs/$abi/libproscenium.so" \
         "$target_dir/$target/$profile/libproscenium.so"
 done
@@ -66,4 +71,4 @@ if [ ! -f "$fonts/NotoColorEmoji.ttf" ]; then
     mv "$fonts/NotoColorEmoji.ttf.part" "$fonts/NotoColorEmoji.ttf"
 fi
 
-gradle -p "$here" "assemble${profile^}"
+"$here/gradlew" -p "$here" "assemble${profile^}"

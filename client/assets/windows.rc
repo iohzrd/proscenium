@@ -1,0 +1,3 @@
+// The icon GPUI gives the app's windows (resource 1), which Explorer shows for the
+// executable too.
+1 ICON "icon.ico"

@@ -92,7 +92,7 @@ All data is persisted in a local SQLite database. The app works offline and sync
 ## Prerequisites
 
 - [Rust](https://www.rust-lang.org/tools/install) (latest stable)
-- On the desktop, the GStreamer 1.x libraries, which play video and audio attachments: gst-plugins-base, -good for VP8/WebM, and -bad or -libav for other formats
+- On Linux, the GStreamer 1.x libraries, which play video and audio attachments: gst-plugins-base, -good for VP8/WebM, and -bad or -libav for other formats. On macOS and Windows the client opens them in the system's player.
 
 ## Running
 
@@ -110,9 +110,27 @@ cargo build --release
 
 Writes the client to `target/release/proscenium`.
 
+Packages, which the release workflow builds (`.github/workflows/release.yml`):
+
+```bash
+client/packaging/linux/appimage.sh   # target/packaging/Proscenium-<version>-x86_64.AppImage
+client/packaging/macos/bundle.sh     # on macOS: target/packaging/Proscenium-<version>-macos.dmg
+iscc /DVersion=<version> client\packaging\windows\proscenium.iss
+                                     # on Windows, after cargo build --release:
+                                     # target\packaging\Proscenium-<version>-windows-x86_64-setup.exe
+```
+
+The AppImage bundles the client, its desktop entry and icon, and xkbcommon; it uses the system's GStreamer, GLib, ALSA and graphics libraries. The macOS app is a universal binary (Apple silicon and Intel), signed ad hoc. The Windows installer (Inno Setup 6) installs for the current user without administrator rights, adds a Start menu entry and makes the client the handler of `proscenium://` links. The icon is `client/assets/icon.svg`, from which `icon.png`, `icon.ico` and the Android launcher icons are rendered.
+
+## Releases
+
+Pushing a tag `v<version>`, where `<version>` is the client's, runs CI, then builds the AppImage, the macOS disk image, a Windows installer and zip, and a signed Android APK (arm64-v8a and x86_64), and attaches them to a draft release of the tag. A tag that is not the client's version fails the run. Run by hand from the Actions tab, the workflow builds the same files as the run's artifacts, without a release.
+
+The APK is signed with a keystore from the repository's secrets: `ANDROID_KEYSTORE_BASE64` (the keystore file, base64-encoded), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Keep the keystore: Android installs an update only if it is signed with the same key. The Tauri app's release builds were signed with an upload key, `proscenium-upload.jks` (alias `upload`); the secrets name that keystore, so that the client updates them. The macOS and Windows builds are not signed or notarized.
+
 ## Versions
 
-- The client's version is `version` in `client/Cargo.toml`; the Android build sets `versionName` and `versionCode` in `client/android/app/build.gradle.kts`. There is no release workflow.
+- The client's version is `version` in `client/Cargo.toml`. The Android build reads it: `versionName` is the version and `versionCode` is `major * 1000000 + minor * 1000 + patch`, as for the Tauri app's builds, so a new version installs over them. The Tauri app's releases went up to 0.2.52; the client continues from 0.3.0.
 - The discovery server reports the date (UTC) and short hash of the commit it was built from, for example `2026.12.06+abc1234` (`.modified` when `server/`, `crates/protocol/`, `Cargo.toml` or `Cargo.lock` differed from that commit), at `/api/v1/info`. `scripts/server-version.sh` prints it, and `deploy-server.sh` and `provision-server.sh` build with it. A build without it reports `dev`.
 - The library crates and the server take their version from `[workspace.package]` in `Cargo.toml`, which stays `0.0.0`: nothing reads it, and a version that never changes leaves the lockfile and build caches unchanged between commits.
 
@@ -126,10 +144,11 @@ Writes the client to `target/release/proscenium`.
    ```bash
    rustup target add aarch64-linux-android x86_64-linux-android
    ```
-4. Install [Gradle](https://gradle.org/install/) and set environment variables (add to your shell profile):
+4. Set environment variables (add to your shell profile):
    ```bash
    export ANDROID_HOME="$HOME/Android/Sdk"
-   # Gradle 9.6 runs on JDK 17 to 25; Android Studio bundles one.
+   # The Gradle wrapper (client/android/gradlew, Gradle 9.6.1) runs on JDK 17 to 25;
+   # Android Studio bundles one.
    export JAVA_HOME=/opt/android-studio/jbr
    ```
    The build uses the newest NDK under `$ANDROID_HOME/ndk` unless `ANDROID_NDK_HOME` names one.
@@ -142,7 +161,7 @@ client/android/build.sh release arm64-v8a   # release APK for arm64-v8a
 adb install client/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The Gradle project has no signing configuration, so the release APK is unsigned.
+A release APK is signed when `PROSCENIUM_KEYSTORE` names a keystore, with `PROSCENIUM_KEYSTORE_PASSWORD`, `PROSCENIUM_KEY_ALIAS` and `PROSCENIUM_KEY_PASSWORD`; without them it is unsigned (`app-release-unsigned.apk`).
 
 To view logs:
 

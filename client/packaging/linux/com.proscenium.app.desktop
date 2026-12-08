@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Proscenium
+Comment=Peer-to-peer social network
+Exec=proscenium %U
+Icon=com.proscenium.app
+Terminal=false
+Categories=Network;Chat;
+StartupWMClass=com.proscenium.app

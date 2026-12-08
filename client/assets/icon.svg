@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Proscenium: a stage arch with drawn curtains and a spotlit floor. -->
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="#1d1733"/>
+  <!-- The arch. -->
+  <path d="M96 432 V200 A160 128 0 0 1 416 200 V432" fill="none" stroke="#f2b544" stroke-width="36" stroke-linejoin="round"/>
+  <!-- The spotlight on the stage floor. -->
+  <ellipse cx="256" cy="392" rx="92" ry="26" fill="#f6e7c1" opacity="0.9"/>
+  <!-- The curtains, drawn to the sides. -->
+  <path d="M114 196 C150 150 206 122 238 116 C214 196 188 300 194 414 L114 414 Z" fill="#d6455d"/>
+  <path d="M398 196 C362 150 306 122 274 116 C298 196 324 300 318 414 L398 414 Z" fill="#d6455d"/>
+  <path d="M142 230 C150 300 156 360 152 414" fill="none" stroke="#a8304a" stroke-width="10" stroke-linecap="round"/>
+  <path d="M370 230 C362 300 356 360 360 414" fill="none" stroke="#a8304a" stroke-width="10" stroke-linecap="round"/>
+</svg>

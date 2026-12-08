@@ -2,6 +2,20 @@ plugins {
     id("com.android.application")
 }
 
+// The version is the client crate's: versionName is it, versionCode encodes it as
+// major * 1000000 + minor * 1000 + patch, the encoding of the Tauri app's builds (0.2.x),
+// which a new version must exceed for Android to install it over them.
+val crateVersion: String = Regex("""(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"""")
+    .find(file("../../Cargo.toml").readText())
+    ?.groupValues?.get(1)
+    ?: error("no version in client/Cargo.toml")
+val crateVersionCode: Int = crateVersion.split(".").map(String::toInt)
+    .let { (major, minor, patch) -> major * 1000000 + minor * 1000 + patch }
+
+// A release build is signed with the keystore named by these variables, when they are
+// set (the release workflow sets them from its secrets); otherwise it is left unsigned.
+val keystore: String? = System.getenv("PROSCENIUM_KEYSTORE")
+
 android {
     namespace = "com.proscenium.app"
     compileSdk = 36
@@ -11,15 +25,38 @@ android {
         // Vulkan 1.0 is available from API 26.
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = crateVersionCode
+        versionName = crateVersion
         // The library GpuiActivity loads: libproscenium.so, built by build.sh.
         manifestPlaceholders["nativeLibraryName"] = "proscenium"
+    }
+
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("PROSCENIUM_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PROSCENIUM_KEY_ALIAS")
+                keyPassword = System.getenv("PROSCENIUM_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (keystore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // A release APK compresses the library, which is downloaded rather than
+            // installed from the build machine; it is extracted on installation. A debug
+            // APK stores it as is, which packages and installs faster.
+            useLegacyPackaging = gradle.startParameter.taskNames.any { it.contains("Release") }
         }
     }
 

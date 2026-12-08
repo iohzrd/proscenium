@@ -8162,11 +8162,12 @@ dependencies = [
 
 [[package]]
 name = "proscenium"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "android-activity",
  "android_logger",
  "dirs 7.0.0",
+ "embed-resource",
  "env_logger",
  "futures-lite",
  "gpui-kit",
@@ -8188,6 +8189,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "windows-sys 0.61.2",
  "yuv",
  "zbus 6.6.0",
 ]

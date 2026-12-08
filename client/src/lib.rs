@@ -31,7 +31,7 @@ mod microphone;
 mod notifications;
 mod outdated;
 mod pictures;
-#[cfg(not(target_os = "ios"))]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod player;
 mod post;
 mod post_list;
@@ -56,6 +56,8 @@ mod test_server;
 mod thread;
 mod util;
 mod welcome;
+#[cfg(windows)]
+mod windows_instance;
 
 use bridge::{GpuiFrontend, Node, UiMessage};
 use gpui_kit::component::theme::{Theme, ThemeMode};
@@ -300,9 +302,10 @@ fn return_large_frees_to_the_system() {
 
 /// Runs the desktop app. The data directory is `$PROSCENIUM_DATA_DIR`, or
 /// `com.proscenium.app` in the platform data directory. With the platform's data
-/// directory, on Linux, a launch while the app runs hands its arguments to the running
-/// app and exits (`single_instance`), and the app registers itself as the handler of
-/// `proscenium://` links (`scheme`); an app on a data directory of its own does neither.
+/// directory, a launch while the app runs hands its arguments to the running app and
+/// exits (`single_instance` on Linux, `windows_instance` on Windows), and on Linux the
+/// app registers itself as the handler of `proscenium://` links (`scheme`; on Windows
+/// the installer does); an app on a data directory of its own does neither.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn run() -> Result<(), Error> {
     use gpui_kit::{Bounds, TitlebarOptions, WindowBounds, px, size};
@@ -342,6 +345,17 @@ pub fn run() -> Result<(), Error> {
             }
         }
     };
+    #[cfg(windows)]
+    if own_dir.is_none() {
+        match windows_instance::claim(&args, incoming.clone()) {
+            Ok(windows_instance::Claim::Owner) => {}
+            Ok(windows_instance::Claim::HandedOff) => {
+                log::info!("the app is running already; it was handed this launch");
+                return Ok(());
+            }
+            Err(e) => log::warn!("no single instance (the pipe failed): {e}"),
+        }
+    }
     if let Some(link) = links::from_args(&args) {
         let _ = incoming.send(Incoming::Link(link));
     }

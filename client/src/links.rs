@@ -4,7 +4,7 @@
 //!
 //! Links reach the app as `Incoming` messages: from the platform (Android intents,
 //! macOS), from the command line, and from a second launch of the app on Linux
-//! (`single_instance`).
+//! (`single_instance`) and Windows (`windows_instance`).
 
 use crate::app::open_profile_link;
 use gpui_kit::App;
@@ -22,7 +22,7 @@ pub enum Incoming {
     Link(String),
     /// Another launch of the app, with the link it was started with: the window comes
     /// to the front.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     Relaunch(Option<String>),
 }
 
@@ -88,7 +88,7 @@ pub fn listen(mut incoming: UnboundedReceiver<Incoming>, cx: &mut App) {
 fn receive(message: Incoming, cx: &mut App) {
     match message {
         Incoming::Link(link) => open(&link, cx),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         Incoming::Relaunch(link) => {
             cx.activate(true);
             if let Some(window) = cx.windows().into_iter().next() {
