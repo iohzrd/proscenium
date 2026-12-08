@@ -81,6 +81,10 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
+      # The AV1 decoder (rav1d) assembles its x86-64 code with nasm.
+      - name: Install nasm
+        run: brew install nasm
+
       - name: Build the disk image
         env:
           # Opus is built from source for each target; an installed one has only the
@@ -105,6 +109,13 @@ jobs:
         uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
         with:
           toolchain: stable
+
+      # The AV1 decoder (rav1d) assembles its x86-64 code with nasm.
+      - name: Install nasm
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          Add-Content $env:GITHUB_PATH "$env:ProgramFiles\NASM"
 
       - name: Build
         env:
@@ -207,4 +218,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --draft \
             --title "Proscenium $GITHUB_REF_NAME" \
-            --notes "Linux: the AppImage needs GStreamer with its base and good plugins. macOS: the app is not notarized; open it with Control-click, Open. Windows: the installer and executable are not signed, so SmartScreen warns before the first start; the installer registers proscenium:// links, the zip does not. On macOS and Windows, video and audio attachments open in the system's player."
+            --notes "Linux: the AppImage needs GStreamer with its base and good plugins. macOS: the app is not notarized; open it with Control-click, Open. Windows: the installer and executable are not signed, so SmartScreen warns before the first start; the installer registers proscenium:// links, the zip does not."

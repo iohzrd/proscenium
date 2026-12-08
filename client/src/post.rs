@@ -648,7 +648,7 @@ fn redownload_button(hash: &BlobHash, ticket: &str, cache: Entity<Cache>) -> But
 
 /// The player of a video or audio attachment and its Re-download link once started, the
 /// Play link before that, and a status line.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(not(target_os = "ios"))]
 fn media_parts(
     attachment: &MediaAttachment,
     cache: &Entity<Cache>,
@@ -693,36 +693,6 @@ fn media_parts(
             cache.update(cx, |cache, cx| cache.play_media(attachment, window, cx));
         });
     (None, Some(link.into_any_element()), None)
-}
-
-/// The Open link of a video or audio attachment, which opens it with the system's
-/// player, and a status line while it downloads or after it failed.
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
-fn media_parts(
-    attachment: &MediaAttachment,
-    cache: &Entity<Cache>,
-    cx: &App,
-) -> (Option<AnyElement>, Option<AnyElement>, Option<SharedString>) {
-    use crate::cache::Opening;
-    let status = match cache.read(cx).opening(&attachment.ticket) {
-        Some(Opening::Downloading) => return (None, None, Some("Downloading...".into())),
-        Some(Opening::Failed(error)) => Some(error.clone()),
-        None => None,
-    };
-    let (attachment, cache) = (attachment.clone(), cache.clone());
-    let link = div()
-        .id(SharedString::from(format!("play-{}", attachment.hash)))
-        .test_support()
-        .flex_shrink_0()
-        .text_xs()
-        .text_color(cx.theme().link)
-        .cursor_pointer()
-        .child("Open")
-        .on_click(move |_, _, cx| {
-            let attachment = attachment.clone();
-            cache.update(cx, |cache, cx| cache.open_media(attachment, cx));
-        });
-    (None, Some(link.into_any_element()), status)
 }
 
 #[cfg(target_os = "ios")]

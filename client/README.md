@@ -21,10 +21,9 @@ cargo run    # in the repository root or in client/
 On Linux, video and audio play through GStreamer, so the GStreamer 1.x libraries (with
 gst-plugins-base, -good for VP8/WebM and -bad or -libav for other formats) must be
 installed to build and run. On Android they play through Android's `MediaPlayer`. On macOS
-and Windows, which have no system GStreamer, the client does not play them itself: Open
-downloads one and hands it to the system's player. The file's extension comes from a
-fixed list of video and audio media types, never from the post, since the system chooses
-the program that opens a file by its extension.
+and Windows they play through alhazen-core, with the system's decoders (VideoToolbox, Media
+Foundation) and pure-Rust ones (AV1, VP9, VP8, Opus, Vorbis, FLAC, AAC, MP3): nothing has
+to be installed to run, and building needs `nasm` on x86-64 for the AV1 decoder.
 
 The node's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.app` under
 the platform data directory.
@@ -411,11 +410,21 @@ plays through a fakesink.
   requires a video stream). Both are a `playbin` underneath, which answers for the state,
   position, duration, mute and volume. `player/android.rs` plays on Android through the
   fork's `android::media_player`, and `player/frame.rs` turns the video's frames into
-  pictures (see Video below). A video plays in place, fitted to 480 by 360 like pictures;
-  below it, or alone for sound, are Pause/Play (a click on the picture works too), a seek
-  bar (gpui-component's `Slider`, shown once GStreamer knows the length; playback stops
-  moving it while it is dragged, and the release seeks), the position, Mute, a volume
-  slider and Close. After the end, Play starts again. Starting one pauses the one playing,
+  pictures (see Video below). `player/alhazen.rs` plays on macOS and Windows through
+  alhazen-core (0.7, local files only: no HTTP, HLS or ffmpeg fallback), which keeps the
+  video in step with its sound and decodes at most 1920 by 1080; every 16 ms the player
+  takes the frame due, if it is a new one, and copies its BGRA into a picture off the
+  main thread. Tests play into alhazen's `NullOutput`, pulled in real time by a thread.
+  A video plays in place, fitted to 480 by 360 like pictures; below it, or alone for
+  sound, are Pause/Play (a click on the picture works too), a seek bar (gpui-component's
+  `Slider`, shown once the length is known; playback stops moving it while it is
+  dragged, and the release seeks), the position, Mute, a volume slider, Full screen for a
+  video, and Close. Full screen (or a double click on the picture) puts the window in
+  full screen, unless it already is, and draws the video over it, fitted to the window
+  above the controls, as a deferred element anchored to the window's corner, so no
+  scroll area clips it; the box in place stays, empty, so the page keeps its layout.
+  Escape, Exit full screen, another double click or Close put both back, and so does
+  dropping the player. After the end, Play starts again. Starting one pauses the one playing,
   and changing page pauses all of them. A timer follows the playback four times a second
   (the end of a sound arrives on its bus), and the player redraws when the play state, the
   tenths of the position or the mute change; the video element itself requests animation

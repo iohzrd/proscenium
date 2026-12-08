@@ -1,18 +1,24 @@
 //! Video and audio attachments played in place: with GStreamer on Linux
-//! (`gstreamer.rs`) and with Android's `MediaPlayer` on Android (`android.rs`), whose
-//! video frames are drawn as pictures (`frame.rs`).
+//! (`gstreamer.rs`), with Android's `MediaPlayer` on Android (`android.rs`), whose video
+//! frames are turned into pictures (`frame.rs`), and with alhazen-core on macOS and
+//! Windows (`alhazen.rs`), whose frames come as pictures. GStreamer draws its frames
+//! itself; elsewhere the player draws the latest picture.
 
 use protocol::{BlobHash, MediaAttachment};
+#[cfg(any(target_os = "macos", windows))]
+mod alhazen;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(any(target_os = "android", test))]
 mod frame;
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "linux")]
 mod gstreamer;
 
+#[cfg(any(target_os = "macos", windows))]
+use alhazen::Clip;
 #[cfg(target_os = "android")]
 use android::Clip;
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "linux")]
 use gstreamer::Clip;
 
 use crate::bridge::Node;
@@ -21,21 +27,25 @@ use crate::util::fit;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, px, rems,
-    size,
+    AnchoredPositionMode, AnyElement, AnyWindowHandle, AppContext, ClickEvent, Context, Entity,
+    EventEmitter, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
+    Styled, Subscription, Task, TestSupportExt, Window, anchored, deferred, div, point, prelude::*,
+    px, rems, size,
 };
-#[cfg(target_os = "android")]
+#[cfg(not(target_os = "linux"))]
 use gpui_kit::{ObjectFit, RenderImage, StyledImage, img};
 use node::api;
 use node::error::AppError;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "android")]
+#[cfg(not(target_os = "linux"))]
 use std::sync::Arc;
 use std::time::Duration;
 
 /// How often the shown position and play state follow the playback.
 const CLOCK_INTERVAL: Duration = Duration::from_millis(250);
+/// How often a video's next frame is looked for, where frames are fetched.
+#[cfg(any(target_os = "macos", windows))]
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 pub enum PlayerEvent {
     /// Playback started or resumed.
@@ -68,19 +78,29 @@ struct Shown {
     muted: bool,
 }
 
+/// A video shown over the whole window.
+struct Fullscreen {
+    /// The window, when the player put it in full screen and is to take it out again.
+    restore: Option<AnyWindowHandle>,
+}
+
 /// One video or audio attachment: fetched into a file, opened and played, with
-/// Play/Pause, a seek bar, the position, Mute, a volume slider and Close.
+/// Play/Pause, a seek bar, the position, Mute, a volume slider, Fullscreen for a video
+/// and Close.
 pub struct Player {
     attachment: MediaAttachment,
     /// The file the attachment is written to.
     path: Option<PathBuf>,
     state: State,
     shown: Shown,
+    fullscreen: Option<Fullscreen>,
+    /// Takes Escape while the video is shown over the whole window.
+    focus: FocusHandle,
     /// The latest frame of a video, drawn by GPUI.
-    #[cfg(target_os = "android")]
+    #[cfg(not(target_os = "linux"))]
     picture: Option<Arc<RenderImage>>,
     /// Turns the video's frames into `picture`.
-    #[cfg(target_os = "android")]
+    #[cfg(not(target_os = "linux"))]
     _frames: Task<()>,
     _task: Task<()>,
 }
@@ -106,9 +126,11 @@ impl Player {
                     path: None,
                     state: State::Failed(error.into()),
                     shown: Shown::default(),
-                    #[cfg(target_os = "android")]
+                    fullscreen: None,
+                    focus: cx.focus_handle(),
+                    #[cfg(not(target_os = "linux"))]
                     picture: None,
-                    #[cfg(target_os = "android")]
+                    #[cfg(not(target_os = "linux"))]
                     _frames: Task::ready(()),
                     _task: Task::ready(()),
                 };
@@ -151,10 +173,20 @@ impl Player {
                 }
             }
         });
-        #[cfg(target_os = "android")]
         cx.on_release(|this, cx| {
+            #[cfg(not(target_os = "linux"))]
             if let Some(picture) = this.picture.take() {
                 cx.drop_image(picture, None);
+            }
+            // Dropped while over the whole window: the window leaves full screen.
+            if let Some(handle) = this.fullscreen.take().and_then(|shown| shown.restore) {
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, _| {
+                        if window.is_fullscreen() {
+                            window.toggle_fullscreen();
+                        }
+                    });
+                });
             }
         })
         .detach();
@@ -163,9 +195,11 @@ impl Player {
             path: Some(path),
             state: State::Loading,
             shown: Shown::default(),
-            #[cfg(target_os = "android")]
+            fullscreen: None,
+            focus: cx.focus_handle(),
+            #[cfg(not(target_os = "linux"))]
             picture: None,
-            #[cfg(target_os = "android")]
+            #[cfg(not(target_os = "linux"))]
             _frames: Task::ready(()),
             _task: task,
         }
@@ -205,6 +239,10 @@ impl Player {
             self._frames = cx.spawn(async move |this, cx| {
                 show_frames(frames, colors, rotation, this, cx).await;
             });
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        if clip.size().is_some() {
+            self._frames = cx.spawn(async move |this, cx| show_due_frames(this, cx).await);
         }
         self.state = State::Ready(Box::new(Ready {
             clip,
@@ -313,6 +351,38 @@ impl Player {
         self.refresh(cx);
     }
 
+    /// Show the video over the whole window, with the window in full screen, or back in
+    /// place. A window already in full screen is left in it.
+    fn set_fullscreen(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if on == self.fullscreen.is_some() {
+            return;
+        }
+        if on {
+            let restore = (!window.is_fullscreen()).then(|| {
+                window.toggle_fullscreen();
+                window.window_handle()
+            });
+            self.fullscreen = Some(Fullscreen { restore });
+            window.focus(&self.focus, cx);
+        } else if let Some(Fullscreen {
+            restore: Some(_), ..
+        }) = self.fullscreen.take()
+            && window.is_fullscreen()
+        {
+            window.toggle_fullscreen();
+        }
+        cx.notify();
+    }
+
+    /// A click on the video plays or pauses it; a double click shows it over the whole
+    /// window or back in place, and undoes the first click.
+    fn click_video(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle(cx);
+        if event.click_count() == 2 {
+            self.set_fullscreen(self.fullscreen.is_none(), window, cx);
+        }
+    }
+
     pub fn pause(&mut self, cx: &mut Context<Self>) {
         if let State::Ready(ready) = &self.state
             && ready.clip.playing()
@@ -353,7 +423,7 @@ impl Player {
 
 impl Player {
     /// The element that draws the video's frames.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "linux")]
     fn frame(&self, clip: &Clip, hash: &BlobHash) -> Option<AnyElement> {
         let video = clip.video()?.clone();
         Some(
@@ -365,7 +435,7 @@ impl Player {
     }
 
     /// The latest frame of the video, once one was drawn.
-    #[cfg(target_os = "android")]
+    #[cfg(not(target_os = "linux"))]
     fn frame(&self, _clip: &Clip, hash: &BlobHash) -> Option<AnyElement> {
         let picture = self.picture.clone()?;
         Some(
@@ -414,6 +484,38 @@ async fn show_frames(
     }
 }
 
+/// Draw each frame of a video as it comes due, turning it into the player's picture on a
+/// background thread.
+#[cfg(any(target_os = "macos", windows))]
+async fn show_due_frames(this: gpui_kit::WeakEntity<Player>, cx: &mut gpui_kit::AsyncApp) {
+    loop {
+        cx.background_executor().timer(FRAME_INTERVAL).await;
+        let Ok(frame) = this.update(cx, |this, _| match &mut this.state {
+            State::Ready(ready) => ready.clip.frame(),
+            State::Loading | State::Failed(_) => None,
+        }) else {
+            return;
+        };
+        let Some(frame) = frame else {
+            continue;
+        };
+        let Some(picture) = cx.background_spawn(async move { frame.picture() }).await else {
+            log::warn!("drawing a video frame: its size does not match its pixels");
+            continue;
+        };
+        let picture = Arc::new(RenderImage::new([image::Frame::new(picture)]));
+        let shown = this.update(cx, |this, cx| {
+            if let Some(old) = this.picture.replace(picture) {
+                cx.drop_image(old, None);
+            }
+            cx.notify();
+        });
+        if shown.is_err() {
+            return;
+        }
+    }
+}
+
 /// `m:ss`, or `h:mm:ss` from an hour on.
 fn clock(time: Duration) -> String {
     let seconds = time.as_secs();
@@ -425,8 +527,11 @@ fn clock(time: Duration) -> String {
     }
 }
 
+/// The height of the controls under a video shown over the whole window.
+const FULLSCREEN_CONTROLS: f32 = 3.;
+
 impl Render for Player {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let hash = self.attachment.hash.clone();
         let control = |id: String, label: &'static str| {
@@ -438,8 +543,12 @@ impl Render for Player {
                 .cursor_pointer()
                 .child(label)
         };
-        let close = control(format!("player-close-{hash}"), "Close")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(PlayerEvent::Closed)));
+        let close = control(format!("player-close-{hash}"), "Close").on_click(cx.listener(
+            |this, _, window, cx| {
+                this.set_fullscreen(false, window, cx);
+                cx.emit(PlayerEvent::Closed);
+            },
+        ));
         let ready = match &self.state {
             State::Loading => {
                 return div()
@@ -465,86 +574,190 @@ impl Render for Player {
             }
             State::Ready(ready) => ready,
         };
-        let picture = ready.clip.size().map(|(width, height)| {
-            let factor = scale::factor(cx);
-            let shown =
-                fit(size(width, height), size(px(480.), px(360.))).map(|length| length * factor);
-            // In this wrapper a shrink-to-fit parent takes the box's height at its final
-            // width rather than at `shown.width`, as with an image attachment.
-            h_flex().min_w_0().max_w_full().child(
-                div()
-                    .id(SharedString::from(format!("video-{hash}")))
-                    .test_support()
-                    .w(shown.width)
-                    .max_w_full()
-                    .aspect_ratio(width as f32 / height as f32)
-                    .bg(gpui_kit::black())
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
-                    .children(self.frame(&ready.clip, &hash)),
-            )
-        });
+        let video_size = ready.clip.size();
+        let fullscreen = self.fullscreen.is_some();
         let duration = ready.clip.duration();
         let position = ready.clip.position();
         let time = match duration {
             Some(duration) => format!("{} / {}", clock(position), clock(duration)),
             None => clock(position),
         };
+        let controls =
+            h_flex()
+                .gap_2()
+                .items_center()
+                .text_xs()
+                .child(
+                    control(
+                        format!("player-toggle-{hash}"),
+                        if self.shown.playing { "Pause" } else { "Play" },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("seek-{hash}")))
+                        .test_support()
+                        .flex_1()
+                        .min_w(rems(3.))
+                        .children(ready.seek.as_ref().map(|(slider, _)| {
+                            Slider::new(slider).accessibility_label("Position")
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(theme.muted_foreground)
+                        .child(time),
+                )
+                .child(
+                    control(
+                        format!("player-mute-{hash}"),
+                        if self.shown.muted { "Unmute" } else { "Mute" },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("volume-{hash}")))
+                        .test_support()
+                        .flex_shrink_0()
+                        .w(rems(3.5))
+                        .child(Slider::new(&ready.volume.0).accessibility_label("Volume")),
+                )
+                .children(video_size.map(|_| {
+                    control(
+                        format!("player-fullscreen-{hash}"),
+                        if fullscreen {
+                            "Exit full screen"
+                        } else {
+                            "Full screen"
+                        },
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_fullscreen(!fullscreen, window, cx);
+                    }))
+                }));
+        let Some((width, height)) = video_size else {
+            return v_flex()
+                .min_w_0()
+                .max_w_full()
+                .gap_1()
+                .child(controls.child(close))
+                .into_any_element();
+        };
+        // Drawn once: in place, or over the whole window.
+        let frame = self.frame(&ready.clip, &hash);
+        let (frame_in_place, frame_over) = if fullscreen {
+            (None, frame)
+        } else {
+            (frame, None)
+        };
+        let factor = scale::factor(cx);
+        let inline =
+            fit(size(width, height), size(px(480.), px(360.))).map(|length| length * factor);
+        // In this wrapper a shrink-to-fit parent takes the box's height at its final width
+        // rather than at `inline.width`, as with an image attachment.
+        let in_place = h_flex().min_w_0().max_w_full().child(
+            div()
+                .id(SharedString::from(format!("video-{hash}")))
+                .test_support()
+                .w(inline.width)
+                .max_w_full()
+                .aspect_ratio(width as f32 / height as f32)
+                .bg(gpui_kit::black())
+                .when(!fullscreen, |video| {
+                    video
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, event, window, cx| {
+                            this.click_video(event, window, cx);
+                        }))
+                        .children(frame_in_place)
+                }),
+        );
+        if !fullscreen {
+            return v_flex()
+                .min_w_0()
+                .max_w_full()
+                .gap_1()
+                .child(in_place)
+                .child(controls.child(close))
+                .into_any_element();
+        }
+        // Over the whole window, clear of the system bars and display cutouts on mobile;
+        // the box in place stays, empty, so the page keeps its layout.
+        let viewport = window.viewport_size();
+        let insets = window.insets().effective();
+        let bar = rems(FULLSCREEN_CONTROLS).to_pixels(window.rem_size());
+        let room = size(
+            (viewport.width - insets.left - insets.right).max(px(0.)),
+            (viewport.height - insets.top - insets.bottom - bar).max(px(0.)),
+        );
+        let scale = (room.width / px(width as f32)).min(room.height / px(height as f32));
+        let shown = size(px(width as f32) * scale, px(height as f32) * scale);
+        let overlay = v_flex()
+            .id(SharedString::from(format!("player-fullscreen-view-{hash}")))
+            .test_support()
+            .track_focus(&self.focus)
+            .occlude()
+            .w(viewport.width)
+            .h(viewport.height)
+            .pt(insets.top)
+            .pr(insets.right)
+            .pb(insets.bottom)
+            .pl(insets.left)
+            .bg(gpui_kit::black())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.set_fullscreen(false, window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("video-fullscreen-{hash}")))
+                            .test_support()
+                            .w(shown.width)
+                            .h(shown.height)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, event, window, cx| {
+                                this.click_video(event, window, cx);
+                            }))
+                            .children(frame_over),
+                    ),
+            )
+            .child(
+                div()
+                    .h(bar)
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .bg(theme.background)
+                    .child(controls.flex_1().child(close)),
+            );
         v_flex()
             .min_w_0()
             .max_w_full()
-            .gap_1()
-            .children(picture)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .text_xs()
-                    .child(
-                        control(
-                            format!("player-toggle-{hash}"),
-                            if self.shown.playing { "Pause" } else { "Play" },
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("seek-{hash}")))
-                            .test_support()
-                            .flex_1()
-                            .min_w(rems(3.))
-                            .children(ready.seek.as_ref().map(|(slider, _)| {
-                                Slider::new(slider).accessibility_label("Position")
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(theme.muted_foreground)
-                            .child(time),
-                    )
-                    .child(
-                        control(
-                            format!("player-mute-{hash}"),
-                            if self.shown.muted { "Unmute" } else { "Mute" },
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("volume-{hash}")))
-                            .test_support()
-                            .flex_shrink_0()
-                            .w(rems(3.5))
-                            .child(Slider::new(&ready.volume.0).accessibility_label("Volume")),
-                    )
-                    .child(close),
-            )
+            .child(in_place)
+            .child(deferred(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Window)
+                    .position(point(px(0.), px(0.)))
+                    .child(overlay),
+            ))
             .into_any_element()
     }
 }
 
-#[cfg(all(test, not(target_os = "android")))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::CLOCK_INTERVAL;
     use crate::app::AppView;
@@ -712,6 +925,82 @@ mod tests {
             open_player(cx).is_some_and(|p| p != first && playing(&p, cx))
         });
         assert!(!first_file.exists());
+    }
+
+    /// Full screen shows the playing video over the whole window, with the window in full
+    /// screen; Escape puts both back, and so does closing the player.
+    #[gpui_kit::test]
+    fn a_video_goes_full_screen_and_back(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let node = TestNode::start(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = webm_file(dir.path(), "clip.webm", 30);
+        let attachment =
+            node.run(move |state| async move { api::add_blob_from_file(&state, &path).await });
+        let (hash, ticket) = (attachment.hash.clone(), attachment.ticket.clone());
+        let cache = cx.new(crate::cache::Cache::new);
+        let opening = cx.update(|cx| {
+            let cache = cache.clone();
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Attached { attachment, cache })
+            })
+        });
+        let window: AnyWindowHandle = crate::opened(opening, cx).0;
+        cx.run_until_parked();
+        let open_player = |cx: &mut TestAppContext| {
+            cache.read_with(cx, |cache, _| cache.player(&ticket).cloned())
+        };
+        let full_screen = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, _| window.is_fullscreen())
+                .expect("app window")
+        };
+        let width = |id: &str, cx: &mut TestAppContext| {
+            let id = SharedString::from(id.to_string());
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(id).bounds().size.width
+            })
+            .expect("app window")
+        };
+        let press = |key: &str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| window.press(key, cx))
+                .expect("app window");
+            cx.run_until_parked();
+        };
+        let view = format!("player-fullscreen-view-{hash}");
+
+        click(window, &format!("play-{hash}"), cx);
+        wait_until(cx, |cx| {
+            open_player(cx).is_some_and(|player| {
+                player.read_with(cx, |player, _| player.is_playing() == Some(true))
+            })
+        });
+        assert!(!shows(window, &view, cx));
+        let in_place = width(&format!("video-{hash}"), cx);
+
+        click(window, &format!("player-fullscreen-{hash}"), cx);
+        assert!(shows(window, &view, cx));
+        assert!(full_screen(cx));
+        assert!(width(&format!("video-fullscreen-{hash}"), cx) > in_place);
+        // The box in place keeps the page's layout.
+        assert_eq!(width(&format!("video-{hash}"), cx), in_place);
+        let player = open_player(cx).expect("a player");
+        assert_eq!(
+            player.read_with(cx, |player, _| player.is_playing()),
+            Some(true)
+        );
+        drop(player);
+
+        press("escape", cx);
+        assert!(!shows(window, &view, cx));
+        assert!(!full_screen(cx));
+
+        click(window, &format!("player-fullscreen-{hash}"), cx);
+        assert!(full_screen(cx));
+        click(window, &format!("player-close-{hash}"), cx);
+        assert!(open_player(cx).is_none());
+        assert!(!shows(window, &view, cx));
+        assert!(!full_screen(cx));
     }
 
     #[test]

@@ -92,7 +92,7 @@ All data is persisted in a local SQLite database. The app works offline and sync
 ## Prerequisites
 
 - [Rust](https://www.rust-lang.org/tools/install) (latest stable)
-- On Linux, the GStreamer 1.x libraries, which play video and audio attachments: gst-plugins-base, -good for VP8/WebM, and -bad or -libav for other formats. On macOS and Windows the client opens them in the system's player.
+- On Linux, the GStreamer 1.x libraries, which play video and audio attachments: gst-plugins-base, -good for VP8/WebM, and -bad or -libav for other formats. On macOS and Windows, [alhazen-core](https://github.com/alhazen-rs/alhazen-core) plays them with the system's decoders and pure-Rust ones, with nothing to install; building it needs `nasm` on x86-64 (`brew install nasm`, `choco install nasm`).
 
 ## Running
 

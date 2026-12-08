@@ -33,11 +33,23 @@ url = { workspace = true }
 dirs = "7"
 env_logger = "0.11"
 
-# Plays video and audio attachments with GStreamer, a system library on Linux only; on
-# macOS and Windows the system's player opens them.
+# Plays video and audio attachments with GStreamer, a system library on Linux only.
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-video-player = { path = "vendor/gpui-video-player" }
 zbus = { version = "6.6", default-features = false, features = ["default-rt", "service"] }
+
+# Plays video and audio attachments on macOS and Windows with the system's decoders and
+# pure-Rust ones, without anything to install. Local files only: no HTTP or HLS, and no
+# fallback to an installed ffmpeg program.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+alhazen-core = { version = "0.7.3", default-features = false, features = [
+    "native",
+    "native-aac",
+    "native-mp3",
+    "audio-output",
+    "media-foundation",
+    "videotoolbox",
+] }
 
 [target.'cfg(windows)'.dependencies]
 tokio = { workspace = true, features = ["io-util", "net", "time"] }

@@ -31,7 +31,7 @@ mod microphone;
 mod notifications;
 mod outdated;
 mod pictures;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(not(target_os = "ios"))]
 mod player;
 mod post;
 mod post_list;
