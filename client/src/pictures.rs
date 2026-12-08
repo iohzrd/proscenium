@@ -1,8 +1,9 @@
 //! Pictures decoded at the size they are drawn at. A view draws a picture with `source`;
 //! the first draw decodes it from its blob in the background, at most `DECODING` at a
 //! time. Once the decoded pixels pass the budget, the pictures not on screen that were
-//! drawn longest ago are released; one drawn again is decoded again. A picture downloaded
-//! again (`replace`) is decoded from the downloaded bytes, which are kept.
+//! drawn longest ago are released; one drawn again is decoded again. GPUI removes the atlas
+//! texture of a released picture once nothing holds its image. A picture downloaded again
+//! (`replace`) is decoded from the downloaded bytes, which are kept.
 
 use crate::bridge::Node;
 use crate::scale;
@@ -135,19 +136,11 @@ pub struct Pictures {
 }
 
 impl Pictures {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self::with_budget(BUDGET, cx)
+    pub fn new(_: &mut Context<Self>) -> Self {
+        Self::with_budget(BUDGET)
     }
 
-    fn with_budget(budget: usize, cx: &mut Context<Self>) -> Self {
-        cx.on_release(|pictures, cx| {
-            for entry in pictures.entries.drain().map(|(_, entry)| entry) {
-                if let State::Ready(image) = entry.state {
-                    cx.drop_image(image, None);
-                }
-            }
-        })
-        .detach();
+    fn with_budget(budget: usize) -> Self {
         Self {
             entries: HashMap::new(),
             replaced: HashMap::new(),
@@ -171,7 +164,7 @@ impl Pictures {
                 let _ = this.update(cx, |this, cx| {
                     this.ending = None;
                     this.start(cx);
-                    this.trim(cx);
+                    this.trim();
                 });
             }));
         }
@@ -243,13 +236,13 @@ impl Pictures {
             App::notify(cx, view);
         }
         self.start(cx);
-        self.trim(cx);
+        self.trim();
     }
 
     /// Release the decoded pictures the last draw left out, drawn longest ago first,
     /// while the pixels pass the budget. Runs between draws, so that no picture is
-    /// released from the atlas of a window that is drawing.
-    fn trim(&mut self, cx: &mut App) {
+    /// released while a window draws it.
+    fn trim(&mut self) {
         if self.bytes <= self.budget {
             return;
         }
@@ -270,14 +263,13 @@ impl Pictures {
             }) = self.entries.remove(&key)
             {
                 self.bytes -= pixel_bytes(&image);
-                cx.drop_image(image, None);
             }
         }
     }
 
     /// Decode the picture in `ticket` from `encoded` from now on, as after it was downloaded
     /// again, and forget its decoded sizes, so that each is decoded again when drawn.
-    pub fn replace(&mut self, ticket: &str, encoded: Vec<u8>, cx: &mut Context<Self>) {
+    pub fn replace(&mut self, ticket: &str, encoded: Vec<u8>) {
         let ticket = SharedString::from(ticket.to_string());
         let stale: Vec<Key> = self
             .entries
@@ -292,7 +284,6 @@ impl Pictures {
             }) = self.entries.remove(&key)
             {
                 self.bytes -= pixel_bytes(&image);
-                cx.drop_image(image, None);
             }
         }
         self.replaced.insert(ticket, Arc::new(encoded));
@@ -489,7 +480,7 @@ mod tests {
             })
             .collect();
         let window = cx.add_window(|_, cx| Shown {
-            pictures: cx.new(|cx| Pictures::with_budget(0, cx)),
+            pictures: cx.new(|_| Pictures::with_budget(0)),
             tickets: tickets.clone(),
             shown: 0,
         });
@@ -558,7 +549,7 @@ mod tests {
         image::RgbImage::from_pixel(NATURAL.width, NATURAL.height, image::Rgb([0, 200, 0]))
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        pictures.update(cx, |pictures, cx| pictures.replace(&ticket, png, cx));
+        pictures.update(cx, |pictures, _| pictures.replace(&ticket, png));
         assert!(!failed(cx));
         wait_until(cx, |cx| {
             draw(window, cx);

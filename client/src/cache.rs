@@ -576,7 +576,7 @@ impl Cache {
                     Ok(bytes) => match probe_image(&bytes) {
                         Some((_, size)) => {
                             this.pictures
-                                .update(cx, |pictures, cx| pictures.replace(&ticket, bytes, cx));
+                                .update(cx, |pictures, _| pictures.replace(&ticket, bytes));
                             Media::Ready(size)
                         }
                         None => Media::Failed("unsupported image format".into()),
