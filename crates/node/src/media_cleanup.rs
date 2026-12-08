@@ -435,6 +435,25 @@ mod tests {
             .unwrap();
         }
 
+        /// A post of `author` with the video `video` attached, whose poster is `poster`.
+        async fn video_post(&self, post: &Id, author: &Pubkey, video: Hash, poster: Hash) {
+            let media = format!(
+                r#"[{{"hash":"{}","ticket":"","mime_type":"video/webm","filename":"a.webm","size":1,"poster":{{"hash":"{}","ticket":"","size":1,"width":1,"height":1}}}}]"#,
+                blob_hash(video),
+                blob_hash(poster)
+            );
+            sqlx::query(
+                "INSERT INTO posts (id, author, content, timestamp, media_json)
+                 VALUES (?1, ?2, '', 1, ?3)",
+            )
+            .bind(post)
+            .bind(author)
+            .bind(media)
+            .execute(self.storage.pool())
+            .await
+            .unwrap();
+        }
+
         async fn bookmark(&self, post: &Id, state: &str) {
             sqlx::query("INSERT INTO bookmarks (post_id, created_at, state) VALUES (?1, 1, ?2)")
                 .bind(post)
@@ -489,6 +508,10 @@ mod tests {
         let unbookmarked = node.downloaded("unbookmarked", Some(40 * DAY)).await;
         node.post(&id("unmarked"), &pk("other"), unbookmarked).await;
         node.bookmark(&id("unmarked"), "removed").await;
+        let video = node.downloaded("video", Some(40 * DAY)).await;
+        let poster = node.downloaded("poster", Some(40 * DAY)).await;
+        node.video_post(&id("video"), &node.me.clone(), video, poster)
+            .await;
 
         let report = node.cleanup.clean().await.unwrap();
         assert_eq!(
@@ -499,7 +522,15 @@ mod tests {
             }
         );
         node.wait_removed(&[expired, unbookmarked]).await;
-        for kept in [own, recent, unrecorded, in_own_post, bookmarked] {
+        for kept in [
+            own,
+            recent,
+            unrecorded,
+            in_own_post,
+            bookmarked,
+            video,
+            poster,
+        ] {
             assert!(node.has(kept).await);
         }
         // The blob found without a record is dated by the cleanup, and the expired records
@@ -509,8 +540,8 @@ mod tests {
         assert!(!recorded.contains(&blob_hash(expired)));
         assert_eq!(
             usage(&node.store).await.unwrap().files,
-            5,
-            "the five kept blobs"
+            7,
+            "the seven kept blobs"
         );
     }
 

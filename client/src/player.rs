@@ -15,11 +15,11 @@ mod frame;
 mod gstreamer;
 
 #[cfg(any(target_os = "macos", windows))]
-use alhazen::Clip;
+use alhazen::{Clip, poster_frame};
 #[cfg(target_os = "android")]
 use android::Clip;
 #[cfg(target_os = "linux")]
-use gstreamer::Clip;
+use gstreamer::{Clip, poster_frame};
 
 use crate::bridge::Node;
 use crate::scale;
@@ -46,6 +46,57 @@ const CLOCK_INTERVAL: Duration = Duration::from_millis(250);
 /// How often a video's next frame is looked for, where frames are fetched.
 #[cfg(any(target_os = "macos", windows))]
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+/// The box a video's poster is fitted to, in pixels: twice the box a post shows a video
+/// in, for high-density displays.
+#[cfg(not(target_os = "android"))]
+const POSTER_BOX: (u32, u32) = (960, 720);
+/// Where in a video its poster is taken: a second in, past a fade from black, or halfway
+/// through a shorter video.
+#[cfg(not(target_os = "android"))]
+const POSTER_AT: Duration = Duration::from_secs(1);
+/// JPEG qualities tried in turn until the poster fits `protocol::MAX_POSTER_SIZE`.
+#[cfg(not(target_os = "android"))]
+const POSTER_QUALITIES: [u8; 3] = [80, 60, 40];
+
+/// A video's poster: a JPEG picture and its size.
+#[cfg(not(target_os = "android"))]
+pub struct PosterPicture {
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Make the poster of the video at `path`, to send with it: a frame from `POSTER_AT`,
+/// fitted to `POSTER_BOX` and encoded as a JPEG of at most `protocol::MAX_POSTER_SIZE`
+/// bytes. This blocks while the frame is decoded.
+#[cfg(not(target_os = "android"))]
+pub fn poster(path: &Path) -> Result<PosterPicture, String> {
+    let frame = poster_frame(path, POSTER_AT)?;
+    let (width, height) = frame.dimensions();
+    let scale = (POSTER_BOX.0 as f32 / width as f32)
+        .min(POSTER_BOX.1 as f32 / height as f32)
+        .min(1.);
+    let side = |length: u32| ((length as f32 * scale).round() as u32).max(1);
+    let (width, height) = (side(width), side(height));
+    let picture =
+        image::imageops::resize(&frame, width, height, image::imageops::FilterType::Triangle);
+    let rgb = image::DynamicImage::ImageRgba8(picture).to_rgb8();
+    for quality in POSTER_QUALITIES {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
+            .encode_image(&rgb)
+            .map_err(|e| e.to_string())?;
+        if jpeg.len() as u64 <= protocol::MAX_POSTER_SIZE {
+            return Ok(PosterPicture {
+                jpeg,
+                width,
+                height,
+            });
+        }
+    }
+    Err("the poster does not fit its size limit".into())
+}
 
 pub enum PlayerEvent {
     /// Playback started or resumed.
@@ -390,6 +441,11 @@ impl Player {
             ready.clip.set_paused(true);
             self.refresh(cx);
         }
+    }
+
+    /// Whether the file is still being fetched and opened.
+    pub fn loading(&self) -> bool {
+        matches!(self.state, State::Loading)
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -925,6 +981,64 @@ mod tests {
             open_player(cx).is_some_and(|p| p != first && playing(&p, cx))
         });
         assert!(!first_file.exists());
+    }
+
+    /// A video's poster is a JPEG of one of its frames, no larger than the video. A post
+    /// shows it until the video plays, and a click on it plays the video.
+    #[gpui_kit::test]
+    fn a_video_shows_its_poster_until_it_plays(cx: &mut TestAppContext) {
+        use image::GenericImageView;
+        cx.update(gpui_kit::init);
+        let node = TestNode::start(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = webm_file(dir.path(), "clip.webm", 30);
+        let picture = super::poster(&path).expect("a poster");
+        assert_eq!((picture.width, picture.height), (64, 48));
+        assert!(picture.jpeg.len() as u64 <= protocol::MAX_POSTER_SIZE);
+        let decoded = image::load_from_memory_with_format(&picture.jpeg, image::ImageFormat::Jpeg)
+            .expect("a JPEG");
+        assert_eq!(decoded.dimensions(), (64, 48));
+
+        let mut attachment =
+            node.run(move |state| async move { api::add_blob_from_file(&state, &path).await });
+        attachment.poster = Some(node.run(move |state| async move {
+            api::add_poster(&state, picture.jpeg, picture.width, picture.height).await
+        }));
+        let hash = attachment.hash.clone();
+        let (ticket, poster) = (
+            attachment.ticket.clone(),
+            attachment.poster.clone().unwrap().ticket,
+        );
+        let cache = cx.new(crate::cache::Cache::new);
+        cache.update(cx, |cache, cx| {
+            for (ticket, max_size) in crate::util::auto_loaded_pictures(&[attachment.clone()]) {
+                cache.load_image(ticket, Some(max_size), cx);
+            }
+        });
+        let opening = cx.update(|cx| {
+            let cache = cache.clone();
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Attached { attachment, cache })
+            })
+        });
+        let window: AnyWindowHandle = crate::opened(opening, cx).0;
+        wait_until(cx, |cx| {
+            cache.read_with(cx, |cache, _| {
+                matches!(cache.media(&poster), Some(crate::cache::Media::Ready(_)))
+            })
+        });
+        let shown = format!("poster-{hash}");
+        assert!(shows(window, &shown, cx));
+
+        click(window, &shown, cx);
+        wait_until(cx, |cx| {
+            cache.read_with(cx, |cache, cx| {
+                cache
+                    .player(&ticket)
+                    .is_some_and(|player| player.read(cx).is_playing() == Some(true))
+            })
+        });
+        assert!(!shows(window, &shown, cx));
     }
 
     /// Full screen shows the playing video over the whole window, with the window in full

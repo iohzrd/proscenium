@@ -538,7 +538,8 @@ async fn gossip_messages_are_verified_and_applied() {
     .await;
     assert_eq!(harness.storage.total_post_count().await.unwrap(), 2);
 
-    // A post near the maximum size is larger than the default gossip frame limit.
+    // A post near the maximum size, ten videos with posters, is larger than the default
+    // gossip frame limit.
     let mut large = Post {
         id: Id::default(),
         author: pk.clone(),
@@ -548,9 +549,16 @@ async fn gossip_messages_are_verified_and_applied() {
             .map(|i| MediaAttachment {
                 hash: BlobHash::from([i; 32]),
                 ticket: "t".repeat(2_048),
-                mime_type: "image/png".to_string(),
-                filename: format!("file-{i}.png"),
+                mime_type: "video/webm".to_string(),
+                filename: format!("file-{i}.webm"),
                 size: 1,
+                poster: Some(protocol::Poster {
+                    hash: BlobHash::from([i + 100; 32]),
+                    ticket: "p".repeat(2_048),
+                    size: protocol::MAX_POSTER_SIZE,
+                    width: protocol::MAX_POSTER_SIDE,
+                    height: protocol::MAX_POSTER_SIDE,
+                }),
             })
             .collect(),
         reply_to: None,

@@ -162,6 +162,65 @@ impl Clip {
     }
 }
 
+/// How long a poster's frame may take to decode.
+const POSTER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A frame of the video at `path`, at `at` or halfway through a shorter video. This
+/// blocks while it is decoded.
+pub fn poster_frame(path: &Path, at: Duration) -> Result<RgbaImage, String> {
+    let config = PlayerConfig {
+        autoplay: false,
+        audio_output: alhazen_core::audio::AudioOutputConfig::Disabled,
+        max_output_size: Some(MAX_PICTURE),
+        ..PlayerConfig::default()
+    };
+    let player = alhazen_core::Player::open(Source::File(path.to_path_buf()), config)
+        .map_err(|e| e.to_string())?;
+    if !player.has_video() {
+        return Err("the video has no picture".into());
+    }
+    // Without seeking, the first frame.
+    let at = match player.duration() {
+        Some(duration) if player.is_seekable() => at.min(duration / 2),
+        _ => Duration::ZERO,
+    };
+    if !at.is_zero() {
+        player.seek(at);
+    }
+    first_frame(&player, at)
+}
+
+/// The first frame from `at` on that `player` decodes.
+fn first_frame(player: &alhazen_core::Player, at: Duration) -> Result<RgbaImage, String> {
+    // A frame's time may fall short of the position sought by a little rounding.
+    let earliest = at.saturating_sub(Duration::from_millis(50));
+    let deadline = std::time::Instant::now() + POSTER_TIMEOUT;
+    while std::time::Instant::now() < deadline {
+        for event in player.events().try_iter() {
+            if let PlayerEvent::Error(e) = event {
+                return Err(e.to_string());
+            }
+        }
+        if let Some(VideoFrame::Bgra {
+            width,
+            height,
+            bgra,
+            pts,
+        }) = player.current_frame()
+            && pts >= earliest
+        {
+            let mut rgba = bgra.to_vec();
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            return RgbaImage::from_raw(width, height, rgba)
+                .ok_or_else(|| "the frame is smaller than its size".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err("decoding the frame took too long".into())
+}
+
 /// A decoded frame: tightly packed BGRA rows.
 pub struct Bgra {
     width: u32,

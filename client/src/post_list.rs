@@ -1,7 +1,7 @@
 use crate::cache::Cache;
 use crate::composer::{ComposeTarget, Composer, ComposerEvent};
 use crate::post::{CardActions, ClickHandler, is_repost, post_card};
-use crate::util::{AUTO_FETCH_MAX_BYTES, is_image, mentions};
+use crate::util::{auto_loaded_pictures, mentions};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::{
@@ -495,19 +495,14 @@ pub fn load_related(posts: &[Post], cache: &Entity<Cache>, cx: &mut App) {
         pubkeys.extend(post.reply_to_author.clone());
         pubkeys.extend(post.quote_of_author.clone());
         pubkeys.extend(mentions(&post.content).into_iter().map(|m| m.pubkey));
-        images.extend(
-            post.media
-                .iter()
-                .filter(|m| is_image(&m.mime_type) && m.size <= AUTO_FETCH_MAX_BYTES)
-                .map(|m| m.ticket.clone()),
-        );
+        images.extend(auto_loaded_pictures(&post.media));
     }
     cache.update(cx, |cache, cx| {
         cache.load_profiles(pubkeys, cx);
         cache.load_engagement(ids, cx);
         cache.load_posts(related, cx);
-        for ticket in images {
-            cache.load_image(ticket, Some(AUTO_FETCH_MAX_BYTES), cx);
+        for (ticket, max_size) in images {
+            cache.load_image(ticket, Some(max_size), cx);
         }
     });
 }

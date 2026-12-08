@@ -28,7 +28,7 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time allowed for one sync from connect to the last frame.
 const SYNC_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_SUMMARY_BYTES: usize = 64 * 1024;
-/// Data frames accepted in one sync. A responder sends at most 200 posts per frame.
+/// Data frames accepted in one sync.
 const MAX_SYNC_FRAMES: usize = 2_000;
 /// Frames without an item accepted in one sync. Without this limit a responder holds the
 /// sync permit for `SYNC_TOTAL_TIMEOUT` by sending one empty frame per `FRAME_TIMEOUT`.

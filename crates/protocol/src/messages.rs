@@ -97,13 +97,13 @@ pub struct IdentityResponse {
 
 pub fn user_feed_topic(pubkey: &Pubkey) -> TopicId {
     let mut hasher = Sha256::new();
-    hasher.update(b"proscenium-feed-v3:");
+    hasher.update(b"proscenium-feed-v4:");
     hasher.update(pubkey.as_bytes());
     TopicId::from_bytes(hasher.finalize().into())
 }
 
 /// Single ALPN for all peer-to-peer protocol messages (sync, push, follow requests).
-pub const PEER_ALPN: &[u8] = b"proscenium/peer/3";
+pub const PEER_ALPN: &[u8] = b"proscenium/peer/4";
 
 pub const MAX_PUSH_POSTS: usize = 50;
 pub const MAX_PUSH_INTERACTIONS: usize = 200;

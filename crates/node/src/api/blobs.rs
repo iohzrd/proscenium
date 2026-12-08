@@ -7,7 +7,10 @@ use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::api::remote::{GetProgressItem, Remote};
 use iroh_blobs::get::request::{get_blob, get_verified_size};
 use iroh_blobs::{BlobFormat, Hash, HashAndFormat, store::fs::FsStore, ticket::BlobTicket};
-use protocol::{BlobHash, MAX_BLOB_SIZE, MAX_BLOB_TICKET_LEN, MediaAttachment};
+use protocol::{
+    BlobHash, MAX_BLOB_SIZE, MAX_BLOB_TICKET_LEN, MAX_POSTER_SIDE, MAX_POSTER_SIZE,
+    MediaAttachment, Poster,
+};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -92,6 +95,7 @@ async fn add_named_blob(
         mime_type: mime_type.to_string(),
         filename: filename.to_string(),
         size,
+        poster: None,
     })
 }
 
@@ -233,6 +237,35 @@ pub async fn add_blob_from_file(
         .first_or_octet_stream()
         .to_string();
     add_named_blob(state, data, &filename, &mime_type).await
+}
+
+/// Add the poster of a video the user attached: `jpeg`, a picture of `width` by `height`
+/// pixels, at most `MAX_POSTER_SIZE` bytes and `MAX_POSTER_SIDE` pixels a side.
+pub async fn add_poster(
+    state: &Arc<AppState>,
+    jpeg: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> CmdResult<Poster> {
+    let size = jpeg.len() as u64;
+    if size == 0 {
+        return Err("an empty poster".into());
+    }
+    check_size_limit(size, MAX_POSTER_SIZE)?;
+    let sides = 1..=MAX_POSTER_SIDE;
+    if !sides.contains(&width) || !sides.contains(&height) {
+        return Err(format!("a poster of {width}x{height} pixels is too large").into());
+    }
+    let tag = state.blob_store().add_bytes(jpeg).await?;
+    let ticket = BlobTicket::new(ticket_addr(&state.endpoint()), tag.hash, tag.format);
+    log::info!("[blob] added poster {} ({size} bytes)", tag.hash);
+    Ok(Poster {
+        hash: BlobHash::from(*tag.hash.as_bytes()),
+        ticket: ticket.to_string(),
+        size,
+        width,
+        height,
+    })
 }
 
 /// Return the bytes of the blob named by `ticket`.

@@ -5,7 +5,7 @@ use crate::cache::Cache;
 use crate::clock::{date_time_tooltip, time_ago};
 use crate::post::{attachment_view, author, avatar, body};
 use crate::scale::ScaledAvatar;
-use crate::util::{AUTO_FETCH_MAX_BYTES, clock_time, day_label, is_image, local_date};
+use crate::util::{auto_loaded_pictures, clock_time, day_label, local_date};
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -548,13 +548,11 @@ impl MessagesView {
     fn load_images(&self, messages: &[StoredMessage], cx: &mut Context<Self>) {
         let images: Vec<_> = messages
             .iter()
-            .flat_map(|m| &m.media)
-            .filter(|m| is_image(&m.mime_type) && m.size <= AUTO_FETCH_MAX_BYTES)
-            .map(|m| m.ticket.clone())
+            .flat_map(|m| auto_loaded_pictures(&m.media))
             .collect();
         self.cache.update(cx, |cache, cx| {
-            for ticket in images {
-                cache.load_image(ticket, Some(AUTO_FETCH_MAX_BYTES), cx);
+            for (ticket, max_size) in images {
+                cache.load_image(ticket, Some(max_size), cx);
             }
         });
     }
@@ -973,6 +971,7 @@ mod tests {
                 mime_type: "image/png".into(),
                 filename: "landscape.png".into(),
                 size: 1,
+                poster: None,
             };
             let row = |own: bool| {
                 let bubble = Bubble::new()

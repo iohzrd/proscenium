@@ -4,7 +4,7 @@ use image::{ImageDecoder, ImageReader};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
-use protocol::Pubkey;
+use protocol::{MAX_POSTER_SIZE, MediaAttachment, Pubkey};
 use std::io::Cursor;
 use std::ops::Range;
 
@@ -16,6 +16,18 @@ const PUBKEY_HEX_LEN: usize = 2 * Pubkey::LEN;
 
 pub fn is_image(mime_type: &str) -> bool {
     mime_type.starts_with("image/")
+}
+
+/// The pictures of `media` downloaded without the user asking, by ticket, each with the
+/// most bytes it may have: images up to `AUTO_FETCH_MAX_BYTES` and videos' posters.
+pub fn auto_loaded_pictures(media: &[MediaAttachment]) -> impl Iterator<Item = (String, u64)> {
+    media
+        .iter()
+        .filter_map(|attachment| match &attachment.poster {
+            Some(poster) => Some((poster.ticket.clone(), MAX_POSTER_SIZE)),
+            None => (is_image(&attachment.mime_type) && attachment.size <= AUTO_FETCH_MAX_BYTES)
+                .then(|| (attachment.ticket.clone(), AUTO_FETCH_MAX_BYTES)),
+        })
 }
 
 /// The format of an encoded image and its size in pixels as GPUI draws it, read from its

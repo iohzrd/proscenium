@@ -45,10 +45,15 @@ impl Storage {
     }
 
     /// The blobs kept whatever their age: the media of the posts of `me` and of
-    /// bookmarked posts, and the avatar of `me`.
+    /// bookmarked posts with their videos' posters, and the avatar of `me`.
     pub async fn referenced_media(&self, me: &Pubkey) -> Result<Vec<BlobHash>, AppError> {
         let hashes: Vec<Option<String>> = sqlx::query_scalar(
             "SELECT json_extract(media.value, '$.hash')
+             FROM posts, json_each(posts.media_json) AS media
+             WHERE posts.author = ?1
+                OR posts.id IN (SELECT post_id FROM bookmarks WHERE state = 'active')
+             UNION
+             SELECT json_extract(media.value, '$.poster.hash')
              FROM posts, json_each(posts.media_json) AS media
              WHERE posts.author = ?1
                 OR posts.id IN (SELECT post_id FROM bookmarks WHERE state = 'active')

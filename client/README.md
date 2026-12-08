@@ -396,7 +396,9 @@ plays through a fakesink.
   paste hook takes an image without text, or copied files), added to the blob store and
   shown with Remove buttons, at most 10; the composer and the message input share it. A
   pasted image has no file, so it is written to a temporary `pasted.png` (or its format's
-  extension) for `api::add_blob_from_file`. On Android a picked path is the fork's copy
+  extension) for `api::add_blob_from_file`. A video file also gets a poster on the
+  desktop (`player::poster`, off the main thread, then `api::add_poster`) before it
+  counts as added; without one it is attached all the same. On Android a picked path is the fork's copy
   of the document in the app's cache directory, removed once the file is added or left
   out over the limit (so is a picked avatar's); elsewhere it is the user's own file and
   stays, which the tests check. The headless tests answer the prompt with
@@ -415,6 +417,13 @@ plays through a fakesink.
   video in step with its sound and decodes at most 1920 by 1080; every 16 ms the player
   takes the frame due, if it is a new one, and copies its BGRA into a picture off the
   main thread. Tests play into alhazen's `NullOutput`, pulled in real time by a thread.
+  `player::poster` makes the poster sent with a video: the backend's `poster_frame`
+  decodes one frame (GStreamer through `videoflip video-direction=auto`, so a turned
+  phone video comes out upright; alhazen paused, after a seek), which is fitted to 960 by
+  720 and encoded as JPEG at quality 80, 60 or 40, whichever first fits 256 KiB. Until
+  the video plays, and while its player loads, the post shows the poster in a box of its
+  shape under a Play mark (a box of that shape while the poster loads); a click on it
+  plays the video.
   A video plays in place, fitted to 480 by 360 like pictures; below it, or alone for
   sound, are Pause/Play (a click on the picture works too), a seek bar (gpui-component's
   `Slider`, shown once the length is known; playback stops moving it while it is

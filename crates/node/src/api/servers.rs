@@ -597,6 +597,7 @@ mod tests {
                 mime_type: "image/png".to_string(),
                 filename: "a.png".to_string(),
                 size: 1,
+                poster: None,
             }],
             reply_to: None,
             reply_to_author: None,

@@ -1,6 +1,6 @@
 use crate::ids::Pubkey;
 use crate::signing::compute_post_id;
-use crate::types::{Interaction, MediaAttachment, Post, Profile};
+use crate::types::{Interaction, MediaAttachment, Post, Poster, Profile};
 use std::collections::HashSet;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,6 +14,10 @@ pub const MAX_BIO_LEN: usize = 2_000;
 pub const MAX_BLOB_TICKET_LEN: usize = 2_048;
 pub const MAX_MIME_TYPE_LEN: usize = 127;
 pub const MAX_FILENAME_LEN: usize = 255;
+/// The largest poster blob of a video, in bytes.
+pub const MAX_POSTER_SIZE: u64 = 256 * 1024;
+/// The longest side of a poster, in pixels.
+pub const MAX_POSTER_SIDE: u32 = 1_024;
 
 /// Return the longest prefix of `s` holding at most `max_chars` characters.
 pub fn truncate_chars(s: &str, max_chars: usize) -> &str {
@@ -64,6 +68,35 @@ pub fn validate_media_attachment(media: &MediaAttachment) -> Result<(), String> 
         return Err(format!(
             "media size {} exceeds {MAX_BLOB_SIZE} bytes",
             media.size
+        ));
+    }
+    if let Some(poster) = &media.poster {
+        if !media.mime_type.starts_with("video/") {
+            return Err(format!("a poster on media of type {}", media.mime_type));
+        }
+        validate_poster(poster)?;
+    }
+    Ok(())
+}
+
+fn validate_poster(poster: &Poster) -> Result<(), String> {
+    if poster.ticket.is_empty() || poster.ticket.len() > MAX_BLOB_TICKET_LEN {
+        return Err(format!(
+            "poster ticket length {} out of range (1..={MAX_BLOB_TICKET_LEN})",
+            poster.ticket.len()
+        ));
+    }
+    if poster.size == 0 || poster.size > MAX_POSTER_SIZE {
+        return Err(format!(
+            "poster size {} out of range (1..={MAX_POSTER_SIZE})",
+            poster.size
+        ));
+    }
+    let sides = 1..=MAX_POSTER_SIDE;
+    if !sides.contains(&poster.width) || !sides.contains(&poster.height) {
+        return Err(format!(
+            "poster size {}x{} out of range (1..={MAX_POSTER_SIDE} a side)",
+            poster.width, poster.height
         ));
     }
     Ok(())
@@ -217,5 +250,59 @@ mod tests {
             &a.to_string()[..60]
         );
         assert_eq!(parse_mentions(&content), vec![a, b]);
+    }
+
+    #[test]
+    fn only_a_video_has_a_poster_within_the_limits() {
+        let poster = Poster {
+            hash: crate::BlobHash::from([2; 32]),
+            ticket: "p".into(),
+            size: MAX_POSTER_SIZE,
+            width: MAX_POSTER_SIDE,
+            height: 1,
+        };
+        let video = |poster: Poster| MediaAttachment {
+            hash: crate::BlobHash::from([1; 32]),
+            ticket: "t".into(),
+            mime_type: "video/webm".into(),
+            filename: "a.webm".into(),
+            size: 1,
+            poster: Some(poster),
+        };
+        assert!(validate_media_attachment(&video(poster.clone())).is_ok());
+
+        let mut picture = video(poster.clone());
+        picture.mime_type = "image/png".into();
+        assert!(validate_media_attachment(&picture).is_err());
+
+        let refused = [
+            Poster {
+                ticket: String::new(),
+                ..poster.clone()
+            },
+            Poster {
+                ticket: "p".repeat(MAX_BLOB_TICKET_LEN + 1),
+                ..poster.clone()
+            },
+            Poster {
+                size: 0,
+                ..poster.clone()
+            },
+            Poster {
+                size: MAX_POSTER_SIZE + 1,
+                ..poster.clone()
+            },
+            Poster {
+                width: 0,
+                ..poster.clone()
+            },
+            Poster {
+                height: MAX_POSTER_SIDE + 1,
+                ..poster.clone()
+            },
+        ];
+        for poster in refused {
+            assert!(validate_media_attachment(&video(poster)).is_err());
+        }
     }
 }

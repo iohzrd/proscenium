@@ -52,6 +52,18 @@ pub struct MediaAttachment {
     pub mime_type: String,
     pub filename: String,
     pub size: u64,
+    /// A picture that stands for a video until it plays; only a video has one.
+    pub poster: Option<Poster>,
+}
+
+/// A frame of a video, as a JPEG blob of its own, made by the sender.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Poster {
+    pub hash: BlobHash,
+    pub ticket: String,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -443,6 +443,7 @@ async fn post_media_filter() {
         mime_type: "image/png".into(),
         filename: "photo.png".into(),
         size: 1024,
+        poster: None,
     }];
     s.insert_post(&img_post).await.unwrap();
 
@@ -686,6 +687,7 @@ async fn post_repost_is_distinct_from_quote() {
         mime_type: "image/png".into(),
         filename: "a.png".into(),
         size: 1,
+        poster: None,
     }];
     s.insert_post(&media_quote).await.unwrap();
     assert!(!s.has_repost(&pk("me"), &id("target")).await.unwrap());

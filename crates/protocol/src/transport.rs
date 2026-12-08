@@ -10,12 +10,13 @@ use iroh::endpoint::{ReadExactError, RecvStream, SendStream, WriteError};
 pub const GOSSIP_MAX_PEER_STREAMS: u32 = 1024;
 
 /// Maximum size of one gossip frame (iroh-gossip `Builder::max_message_size`, set on the
-/// client and the server). A serialized post (10,000 content bytes plus ten attachments
-/// with tickets of up to 2,048 bytes each) must fit.
+/// client and the server). A serialized post (10,000 content bytes plus ten video
+/// attachments whose tickets and posters' tickets are up to 2,048 bytes each, about
+/// 56 KB) must fit.
 pub const GOSSIP_MAX_MESSAGE_SIZE: usize = 64 * 1024;
 
-/// Largest frame `write_frame` sends and `read_frame` accepts. A sync frame of 200 posts
-/// of maximum size is about 8 MB.
+/// Largest frame `write_frame` sends and `read_frame` accepts. A sync responder splits
+/// its post frames at 512 KiB; one post of maximum size is about 56 KB.
 pub const MAX_FRAME_SIZE: usize = 10_000_000;
 
 /// Bytes requested from the stream per read call. A receive buffer grows by at most

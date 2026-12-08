@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 
 // Domain tags. Each signed byte string is a tuple whose first element is one of these, so
 // a signature made for one message type never verifies as another.
-const POST_ID_TAG: &str = "proscenium/post-id/3";
-const POST_TAG: &str = "proscenium/post/3";
+const POST_ID_TAG: &str = "proscenium/post-id/4";
+const POST_TAG: &str = "proscenium/post/4";
 const INTERACTION_TAG: &str = "proscenium/interaction/3";
 const PROFILE_TAG: &str = "proscenium/profile/3";
 const DELETE_POST_TAG: &str = "proscenium/delete-post/3";

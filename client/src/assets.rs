@@ -1,6 +1,6 @@
 //! The icons the app draws: gpui-component's default bundle, which its checkboxes,
-//! dialogs, selects and inputs use, and the Lucide icons of the bottom navigation bar and
-//! of the feed's pull-to-refresh indicator.
+//! dialogs, selects and inputs use, and the Lucide icons of the bottom navigation bar, of
+//! the feed's pull-to-refresh indicator and of a video's poster.
 
 use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::{AssetSource, Result, SharedString};
@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 icon_assets!(
     NavigationIcons,
-    [House, MessageCircle, Compass, Radio, Users, RotateCw]
+    [House, MessageCircle, Compass, Radio, Users, RotateCw, Play]
 );
 
 pub struct AppAssets;
@@ -48,6 +48,7 @@ mod tests {
             IconName::Users,
             IconName::Settings,
             IconName::RotateCw,
+            IconName::Play,
             // gpui-component's own.
             IconName::Check,
             IconName::Close,

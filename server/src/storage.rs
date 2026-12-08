@@ -369,6 +369,10 @@ impl Storage {
             "007_protocol_v3",
             include_str!("../migrations/007_protocol_v3.sql"),
         ),
+        (
+            "008_protocol_v4_posts",
+            include_str!("../migrations/008_protocol_v4_posts.sql"),
+        ),
     ];
 
     pub async fn open(path: &Path) -> anyhow::Result<Self> {

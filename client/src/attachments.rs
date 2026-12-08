@@ -40,6 +40,15 @@ impl Source {
             Self::Path(_) | Self::Pasted(_) => None,
         }
     }
+
+    /// The path of a file.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Path(path) | Self::Picked(path) => Some(path),
+            Self::Pasted(_) => None,
+        }
+    }
 }
 
 /// Remove, on a background thread, the copy of a file the user picked, once it is added or
@@ -144,6 +153,8 @@ impl Attachments {
         cx.spawn(async move |this, cx| {
             for source in sources {
                 let picked = source.picked().map(Path::to_path_buf);
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                let path = source.path().map(Path::to_path_buf);
                 let added = node
                     .call(move |state| async move {
                         match source {
@@ -154,6 +165,13 @@ impl Attachments {
                         }
                     })
                     .await;
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                let added = match (added, path) {
+                    (Ok(attachment), Some(path)) if attachment.mime_type.starts_with("video/") => {
+                        Ok(with_poster(attachment, path, &node, cx).await)
+                    }
+                    (added, _) => added,
+                };
                 if let Some(path) = picked {
                     remove_picked_copy(path, cx.background_executor());
                 }
@@ -176,6 +194,37 @@ impl Attachments {
         })
         .detach();
     }
+}
+
+/// `attachment` with the poster of its video at `path`, or without one when none can be
+/// made: the video is sent all the same.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn with_poster(
+    mut attachment: MediaAttachment,
+    path: PathBuf,
+    node: &Node,
+    cx: &gpui_kit::AsyncApp,
+) -> MediaAttachment {
+    let made = cx
+        .background_spawn(async move { crate::player::poster(&path) })
+        .await;
+    let picture = match made {
+        Ok(picture) => picture,
+        Err(e) => {
+            log::warn!("making the poster of {}: {e}", attachment.filename);
+            return attachment;
+        }
+    };
+    let added = node
+        .call(move |state| async move {
+            api::add_poster(&state, picture.jpeg, picture.width, picture.height).await
+        })
+        .await;
+    match added {
+        Ok(poster) => attachment.poster = Some(poster),
+        Err(e) => log::warn!("adding the poster of {}: {e}", attachment.filename),
+    }
+    attachment
 }
 
 /// Take a paste into a composer as attachments when it holds an image and no text, or

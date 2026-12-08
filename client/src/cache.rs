@@ -2,8 +2,8 @@ use crate::bridge::Node;
 use crate::pictures::{self, Fit, Pictures};
 #[cfg(not(target_os = "ios"))]
 use crate::player::{Player, PlayerEvent};
+use crate::util::auto_loaded_pictures;
 use crate::util::probe_image;
-use crate::util::{AUTO_FETCH_MAX_BYTES, is_image};
 use gpui_kit::{AppContext, Context, Entity, ImageSource, SharedString, Size, Task};
 #[cfg(not(target_os = "ios"))]
 use gpui_kit::{Subscription, Window};
@@ -301,10 +301,9 @@ impl Cache {
             let _ = this.update(cx, |this, cx| {
                 this.load_profiles(found.iter().map(|p| p.author.clone()), cx);
                 this.load_engagement(found.iter().map(|p| p.id.clone()), cx);
-                for attachment in found.iter().flat_map(|p| &p.media) {
-                    if is_image(&attachment.mime_type) && attachment.size <= AUTO_FETCH_MAX_BYTES {
-                        this.load_image(attachment.ticket.clone(), Some(AUTO_FETCH_MAX_BYTES), cx);
-                    }
+                for (ticket, max_size) in found.iter().flat_map(|p| auto_loaded_pictures(&p.media))
+                {
+                    this.load_image(ticket, Some(max_size), cx);
                 }
                 for post in found {
                     this.posts

@@ -8,17 +8,18 @@ use crate::scale::ScaledAvatar;
 use crate::util::{
     AUTO_FETCH_MAX_BYTES, body_markdown, format_size, is_image, mention_link_pubkey, preview,
 };
+use gpui_kit::assets;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme, Sizable, Size, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, PromptLevel, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt, Window, div, img, prelude::*,
+    TestSupportExt, Window, div, hsla, img, prelude::*, rems, size,
 };
 use node::api;
-use protocol::{BlobHash, Id, MediaAttachment, Post, Pubkey, short_id};
+use protocol::{BlobHash, Id, MediaAttachment, Post, Poster, Pubkey, short_id};
 
 /// Characters of a replied-to post shown above the reply.
 const REPLY_PREVIEW_CHARS: usize = 100;
@@ -485,6 +486,10 @@ pub fn attachment_view(
     } else {
         (None, None, None)
     };
+    let poster = attachment
+        .poster
+        .as_ref()
+        .and_then(|poster| poster_view(attachment, poster, cache, cx));
     let status = if image {
         match cache.read(cx).media(&attachment.ticket) {
             Some(Media::Ready(natural)) => {
@@ -591,6 +596,7 @@ pub fn attachment_view(
         .border_1()
         .border_color(theme.border)
         .bg(theme.muted)
+        .children(poster)
         .children(player)
         .child(
             h_flex()
@@ -632,6 +638,74 @@ pub fn attachment_view(
                 .child(status)
         }))
         .into_any_element()
+}
+
+/// The poster of a video until its player shows the video: the picture, or a box of its
+/// shape while it loads, under a play mark. A click plays the video. `None` once the video
+/// shows, or when the poster cannot be loaded.
+fn poster_view(
+    attachment: &MediaAttachment,
+    poster: &Poster,
+    cache: &Entity<Cache>,
+    cx: &App,
+) -> Option<AnyElement> {
+    #[cfg(not(target_os = "ios"))]
+    let player = cache.read(cx).player(&attachment.ticket);
+    #[cfg(not(target_os = "ios"))]
+    if player.is_some_and(|player| !player.read(cx).loading()) {
+        return None;
+    }
+    let picture = match cache.read(cx).media(&poster.ticket) {
+        Some(Media::Failed(_)) => return None,
+        Some(Media::Ready(_)) => cache.read(cx).picture(&poster.ticket, Fit::Preview),
+        Some(Media::Loading) | None => None,
+    };
+    let shown = preview_box(size(poster.width, poster.height), cx);
+    let mark = div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .p_3()
+                .rounded_full()
+                .bg(hsla(0., 0., 0., 0.55))
+                .text_color(gpui_kit::white())
+                .child(Icon::new(assets::IconName::Play).size(rems(1.5))),
+        );
+    let picture = div()
+        .id(SharedString::from(format!("poster-{}", attachment.hash)))
+        .test_support()
+        .relative()
+        .w(shown.width)
+        .max_w_full()
+        .aspect_ratio(poster.width as f32 / poster.height as f32)
+        .rounded_md()
+        .overflow_hidden()
+        .bg(gpui_kit::black())
+        .children(picture.map(|source| img(source).size_full()))
+        .child(mark);
+    #[cfg(not(target_os = "ios"))]
+    let picture = if player.is_none() {
+        let (attachment, cache) = (attachment.clone(), cache.clone());
+        picture.cursor_pointer().on_click(move |_, window, cx| {
+            let attachment = attachment.clone();
+            cache.update(cx, |cache, cx| cache.play_media(attachment, window, cx));
+        })
+    } else {
+        picture
+    };
+    // As with a picture, the wrapper keeps a shrink-to-fit parent from taking the box's
+    // height at `shown.width`.
+    Some(
+        h_flex()
+            .min_w_0()
+            .max_w_full()
+            .child(picture)
+            .into_any_element(),
+    )
 }
 
 /// Downloads the picture `ticket` again from its provider, without the local copy.
@@ -856,6 +930,7 @@ mod tests {
             mime_type: mime_type.into(),
             filename: filename.into(),
             size: 1,
+            poster: None,
         }
     }
 

@@ -30,7 +30,8 @@ use tokio::sync::{Notify, Semaphore, mpsc};
 pub(crate) const MAX_DM_CONTENT_LEN: usize = 10_000;
 
 /// Maximum encoded length of a `DmPayload`. A message with `MAX_DM_CONTENT_LEN` content
-/// bytes and ten attachments with 2,048-byte tickets is about 34 KiB.
+/// bytes and ten video attachments whose tickets and posters' tickets are 2,048 bytes
+/// each is about 55 KiB.
 pub(crate) const MAX_DM_PAYLOAD_LEN: usize = 64 * 1024;
 
 /// Maximum byte length of the envelope the acceptor reads: a payload of
@@ -301,6 +302,7 @@ mod tests {
             filename: "a.png".to_string(),
             size: 1,
             ticket: "t".to_string(),
+            poster: None,
         };
         let mut repeated_hash = message();
         repeated_hash.media = vec![attachment.clone(), attachment];
@@ -317,6 +319,13 @@ mod tests {
                 filename: "f".repeat(255),
                 size: u64::MAX,
                 ticket: "t".repeat(2_048),
+                poster: Some(protocol::Poster {
+                    hash: BlobHash::from([i + 100; 32]),
+                    ticket: "p".repeat(2_048),
+                    size: u64::MAX,
+                    width: u32::MAX,
+                    height: u32::MAX,
+                }),
             })
             .collect();
         DmPayload::Message(DirectMessage {

@@ -253,3 +253,81 @@ impl Clip {
         self.playbin().set_property("volume", volume);
     }
 }
+
+/// A frame of the video at `path`, at `at` or halfway through a shorter video, upright
+/// and with square pixels. This blocks while it is decoded.
+pub fn poster_frame(path: &Path, at: Duration) -> Result<image::RgbaImage, String> {
+    gst::init().map_err(|e| e.to_string())?;
+    let uri =
+        Url::from_file_path(path).map_err(|()| format!("{} is not a file", path.display()))?;
+    let make = |factory: &str| {
+        gst::ElementFactory::make(factory)
+            .build()
+            .map_err(|e| format!("{factory}: {e}"))
+    };
+    let playbin = make("playbin")?;
+    // `videoflip` turns the picture as the video's orientation tag says.
+    let sink = gst::parse::bin_from_description(
+        "videoflip video-direction=auto ! videoconvert ! videoscale \
+         ! video/x-raw,format=RGBA,pixel-aspect-ratio=1/1 \
+         ! fakesink name=frame enable-last-sample=true",
+        true,
+    )
+    .map_err(|e| e.to_string())?;
+    let frame_sink = sink.by_name("frame").ok_or("the frame sink is missing")?;
+    playbin.set_property("uri", uri.as_str());
+    playbin.set_property("video-sink", &sink);
+    playbin.set_property("audio-sink", make("fakesink")?);
+    let _stopped = Stopped(playbin.clone());
+    let paused = |playbin: &gst::Element| {
+        playbin
+            .state(OPEN_TIMEOUT)
+            .0
+            .map_err(|_| "GStreamer could not open the video".to_string())
+    };
+    playbin
+        .set_state(gst::State::Paused)
+        .map_err(|_| "GStreamer could not open the video".to_string())?;
+    paused(&playbin)?;
+    if let Some(duration) = playbin.query_duration::<gst::ClockTime>() {
+        let at = gst::ClockTime::from_nseconds(at.as_nanos() as u64)
+            .min(gst::ClockTime::from_nseconds(duration.nseconds() / 2));
+        if at > gst::ClockTime::ZERO {
+            playbin
+                .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, at)
+                .map_err(|e| e.to_string())?;
+            paused(&playbin)?;
+        }
+    }
+    let sample = frame_sink
+        .property::<Option<gst::Sample>>("last-sample")
+        .ok_or("the video has no picture")?;
+    let caps = sample.caps().ok_or("the frame has no format")?;
+    let format = caps.structure(0).ok_or("the frame has no format")?;
+    let side = |name: &str| {
+        format
+            .get::<i32>(name)
+            .ok()
+            .and_then(|side| u32::try_from(side).ok())
+            .filter(|side| *side > 0)
+            .ok_or_else(|| format!("the frame has no {name}"))
+    };
+    let (width, height) = (side("width")?, side("height")?);
+    let buffer = sample.buffer().ok_or("the frame has no pixels")?;
+    let pixels = buffer.map_readable().map_err(|e| e.to_string())?;
+    // RGBA rows are whole 4-byte words, so they are packed.
+    let length = width as usize * height as usize * 4;
+    pixels
+        .get(..length)
+        .and_then(|pixels| image::RgbaImage::from_raw(width, height, pixels.to_vec()))
+        .ok_or_else(|| "the frame is smaller than its size".into())
+}
+
+/// Stops a pipeline when dropped.
+struct Stopped(gst::Element);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        let _ = self.0.set_state(gst::State::Null);
+    }
+}
