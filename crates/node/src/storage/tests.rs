@@ -2987,11 +2987,8 @@ async fn a_database_of_an_earlier_schema_history_is_refused() {
     .execute(&pool)
     .await
     .unwrap();
-    let err = Storage::run_migrations(&pool)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("earlier version"), "{err}");
+    let err = Storage::run_migrations(&pool).await.unwrap_err();
+    assert!(matches!(err, AppError::OutdatedDatabase), "{err}");
 }
 
 #[tokio::test]

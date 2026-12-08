@@ -79,6 +79,17 @@ pub enum AppError {
     #[error("{0}")]
     BlobExportBao(#[from] iroh_blobs::api::ExportBaoError),
 
+    // -- startup --
+    /// The database was made under a schema history this version does not upgrade.
+    /// `set_aside_database` moves it out of the data directory; the key files keep the
+    /// identity.
+    #[error(
+        "the database was created by an earlier version whose schema this version does not \
+         upgrade. Move social.db out of the data directory to start with an empty database; \
+         the key files keep the identity."
+    )]
+    OutdatedDatabase,
+
     // -- ad-hoc / string errors --
     #[error("{0}")]
     Other(String),

@@ -30,5 +30,5 @@ mod tasks;
 pub mod types;
 mod util;
 
-pub use setup::{shutdown, start};
+pub use setup::{set_aside_database, shutdown, start};
 pub use state::AppState;

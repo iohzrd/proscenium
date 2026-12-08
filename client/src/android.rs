@@ -1,7 +1,9 @@
 //! The Android entry point: gpui-mobile supplies the platform, and the node keeps its
 //! data in the app's internal storage.
 
-use crate::{LOG_FILTER, Started, assets, forward_opened_urls, launch, links, scanner, start_node};
+use crate::{
+    LOG_FILTER, RuntimeSlot, assets, forward_opened_urls, launch, links, open_node, scanner,
+};
 use android_activity::AndroidApp;
 use gpui_kit::{Application, WindowOptions};
 use gpui_mobile::android::jni;
@@ -25,13 +27,8 @@ fn android_main(app: AndroidApp) {
         log::error!("the app has no internal data path");
         return;
     };
-    let Started {
-        runtime,
-        node,
-        messages,
-        scale,
-    } = match start_node(data_dir) {
-        Ok(started) => started,
+    let opening = match open_node(data_dir) {
+        Ok(opening) => opening,
         Err(e) => {
             log::error!("the node failed to start: {e}");
             return;
@@ -47,16 +44,19 @@ fn android_main(app: AndroidApp) {
     let (incoming, incoming_receiver) = links::channel();
     let application = Application::with_platform(platform.into_rc()).with_assets(assets::AppAssets);
     forward_opened_urls(&application, incoming);
-    application.run(move |cx| {
-        cx.set_global(scanner::Camera::android());
-        launch(
-            node,
-            messages,
-            incoming_receiver,
-            scale,
-            WindowOptions::default(),
-            cx,
-        )
+    let runtime = RuntimeSlot::default();
+    application.run({
+        let runtime = runtime.clone();
+        move |cx| {
+            cx.set_global(scanner::Camera::android());
+            launch(
+                opening,
+                runtime,
+                incoming_receiver,
+                WindowOptions::default(),
+                cx,
+            )
+        }
     });
-    drop(runtime);
+    drop(runtime.take());
 }

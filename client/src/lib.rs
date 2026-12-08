@@ -29,6 +29,7 @@ mod links;
 mod messages;
 mod microphone;
 mod notifications;
+mod outdated;
 mod pictures;
 #[cfg(not(target_os = "ios"))]
 mod player;
@@ -60,7 +61,9 @@ use bridge::{GpuiFrontend, Node, UiMessage};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, AppContext, Application, WindowOptions};
 use links::Incoming;
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -82,7 +85,7 @@ const APP_NAME: &str = "Proscenium";
 const LOG_FILTER: &str = "info,iroh=warn,iroh_relay=warn,iroh_gossip=off,tracing=off,zbus=warn";
 
 /// The node, started on a runtime that must outlive the application.
-struct Started {
+pub(crate) struct Started {
     runtime: Runtime,
     node: Node,
     messages: UnboundedReceiver<UiMessage>,
@@ -90,7 +93,7 @@ struct Started {
     scale: Option<u32>,
 }
 
-fn start_node(data_dir: PathBuf) -> Result<Started, Error> {
+pub(crate) fn start_node(data_dir: PathBuf) -> Result<Started, Error> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -112,6 +115,33 @@ fn start_node(data_dir: PathBuf) -> Result<Started, Error> {
     })
 }
 
+/// What starting the node found: the node, or a database it refused because an earlier
+/// version made it (`outdated`).
+enum Opening {
+    Node(Started),
+    OutdatedDatabase(PathBuf),
+}
+
+fn open_node(data_dir: PathBuf) -> Result<Opening, Error> {
+    match start_node(data_dir.clone()) {
+        Ok(started) => Ok(Opening::Node(started)),
+        Err(e)
+            if matches!(
+                e.downcast_ref(),
+                Some(node::error::AppError::OutdatedDatabase)
+            ) =>
+        {
+            log::warn!("{e}");
+            Ok(Opening::OutdatedDatabase(data_dir))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Holds the node's runtime once the node runs; the runtime must outlive the application,
+/// so its owner drops it after the application returns.
+type RuntimeSlot = Rc<RefCell<Option<Runtime>>>;
+
 /// Send the URLs the platform asks the app to open to `incoming`.
 fn forward_opened_urls(application: &Application, incoming: UnboundedSender<Incoming>) {
     application.on_open_urls(move |urls| {
@@ -122,11 +152,12 @@ fn forward_opened_urls(application: &Application, incoming: UnboundedSender<Inco
 }
 
 /// Sets the app up and opens its window, then acts on what reaches it from `incoming`.
+/// On an outdated database the window first offers to start fresh, and shows the app once
+/// the node started on an empty database.
 fn launch(
-    node: Node,
-    messages: UnboundedReceiver<UiMessage>,
+    opening: Opening,
+    runtime: RuntimeSlot,
     incoming: UnboundedReceiver<Incoming>,
-    scale: Option<u32>,
     options: WindowOptions,
     cx: &mut App,
 ) {
@@ -136,10 +167,64 @@ fn launch(
     name_ui_font(cx);
     scale::init(cx);
     clock::init(cx);
+    prompt::init(cx);
+
+    let window = match opening {
+        Opening::Node(started) => {
+            let messages = install_node(started, &runtime, cx);
+            let window = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| app::AppView::new(messages, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                let opened = window.await.map(|_| ());
+                if opened.is_ok() {
+                    cx.update(|cx| links::listen(incoming, cx));
+                }
+                opened
+            })
+        }
+        Opening::OutdatedDatabase(data_dir) => {
+            scale::apply(scale::DEFAULT_SCALE, cx);
+            let on_started: outdated::OnStarted = Box::new(move |started, window, cx| {
+                let messages = install_node(started, &runtime, cx);
+                window.replace_root(cx, |window, cx| {
+                    let app = cx.new(|cx| app::AppView::new(messages, window, cx));
+                    gpui_kit::base::Root::new(app, window, cx)
+                });
+                links::listen(incoming, cx);
+            });
+            let window = gpui_kit::open_window(options, cx, move |_, cx| {
+                cx.new(|_| outdated::OutdatedDatabaseView::new(data_dir, on_started))
+            });
+            cx.spawn(async move |_| window.await.map(|_| ()))
+        }
+    };
+    cx.spawn(async move |cx| {
+        if let Err(e) = window.await {
+            log::error!("failed to open the window: {e}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
+/// Makes the started node the app's: keeps its runtime in `runtime`, applies its stored
+/// interface scale, and stops the node when the app quits. Returns the node's messages.
+fn install_node(
+    started: Started,
+    runtime: &RuntimeSlot,
+    cx: &mut App,
+) -> UnboundedReceiver<UiMessage> {
+    let Started {
+        runtime: started_runtime,
+        node,
+        messages,
+        scale,
+    } = started;
+    *runtime.borrow_mut() = Some(started_runtime);
     scale::apply(scale.unwrap_or(scale::DEFAULT_SCALE), cx);
     cx.set_global(node);
     notifications::init(cx);
-    prompt::init(cx);
 
     // GPUI gives quit handlers a fraction of a second, and the node may need several
     // seconds to close its connections, so the handler blocks until it is done.
@@ -148,18 +233,7 @@ fn launch(
         async {}
     })
     .detach();
-
-    let window = gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| app::AppView::new(messages, window, cx))
-    });
-    cx.spawn(async move |cx| match window.await {
-        Ok(_) => cx.update(|cx| links::listen(incoming, cx)),
-        Err(e) => {
-            log::error!("failed to open the window: {e}");
-            cx.update(|cx| cx.quit());
-        }
-    })
-    .detach();
+    messages
 }
 
 /// Wait in a test for the window a `gpui_kit::open_window` task opens.
@@ -278,37 +352,36 @@ pub fn run() -> Result<(), Error> {
             .unwrap_or_else(|| PathBuf::from("."))
             .join(APP_ID),
     };
-    let Started {
-        runtime,
-        node,
-        messages,
-        scale,
-    } = start_node(data_dir)?;
+    let opening = open_node(data_dir)?;
+    let runtime = RuntimeSlot::default();
 
     let application = gpui_kit::application().with_assets(assets::AppAssets);
     forward_opened_urls(&application, incoming);
-    application.run(move |cx| {
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1100.), px(820.)),
-                cx,
-            ))),
-            titlebar: Some(TitlebarOptions {
-                title: Some(APP_NAME.into()),
+    application.run({
+        let runtime = runtime.clone();
+        move |cx| {
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1100.), px(820.)),
+                    cx,
+                ))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(APP_NAME.into()),
+                    ..Default::default()
+                }),
+                app_id: Some(APP_ID.into()),
                 ..Default::default()
-            }),
-            app_id: Some(APP_ID.into()),
-            ..Default::default()
-        };
-        launch(node, messages, incoming_receiver, scale, options, cx);
+            };
+            launch(opening, runtime, incoming_receiver, options, cx);
+        }
     });
-    drop(runtime);
+    drop(runtime.take());
     Ok(())
 }

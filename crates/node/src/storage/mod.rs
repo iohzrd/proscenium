@@ -124,7 +124,12 @@ impl Storage {
             .connect_with(opts)
             .await?;
 
-        Self::run_migrations(&pool).await?;
+        // Closed on failure, so that the file is released (and its write-ahead log
+        // checkpointed) before `open` returns; `set_aside_database` may then move it.
+        if let Err(e) = Self::run_migrations(&pool).await {
+            pool.close().await;
+            return Err(e);
+        }
         Ok(Self { pool })
     }
 
@@ -256,12 +261,7 @@ impl Storage {
             .iter()
             .any(|name| !Self::MIGRATIONS.iter().any(|(known, _)| known == name))
         {
-            return Err(AppError::Other(
-                "the database was created by an earlier version whose schema this version \
-                 does not upgrade. Move social.db out of the data directory to start with an \
-                 empty database; the key files keep the identity."
-                    .into(),
-            ));
+            return Err(AppError::OutdatedDatabase);
         }
 
         for (name, sql) in Self::MIGRATIONS {

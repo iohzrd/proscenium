@@ -22,6 +22,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroize;
 
+/// The SQLite database inside the data directory.
+const DATABASE_FILE: &str = "social.db";
 const MASTER_KEY_FILE: &str = "master_key.key";
 /// Secret key of this device's iroh endpoint.
 const TRANSPORT_KEY_FILE: &str = "transport_key.key";
@@ -80,6 +82,31 @@ fn remove_stale_temp_files(data_dir: &Path) {
             );
         }
     }
+}
+
+/// Move the database out of `data_dir`, into a new folder `old-database-<Unix ms>` there,
+/// so that the next `start` begins with an empty database; returns that folder. It is for
+/// a database `start` refused with `AppError::OutdatedDatabase`, and must not be called
+/// while a node runs on `data_dir`. The key files, and with them the identity, and the
+/// blob store stay.
+pub fn set_aside_database(data_dir: &Path) -> Result<PathBuf, AppError> {
+    let folder = data_dir.join(format!("old-database-{}", now_millis()));
+    std::fs::create_dir(&folder)?;
+    // The write-ahead log goes first: a log left next to a new database could be applied
+    // to it, while a database left without its log is still refused.
+    for suffix in ["-wal", "-shm", ""] {
+        let name = format!("{DATABASE_FILE}{suffix}");
+        match std::fs::rename(data_dir.join(&name), folder.join(&name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    // The keys are kept, so the identity is not new: `get_seed_phrase` keeps asking for
+    // confirmation although no profile remains, as after `wipe_all_data`.
+    write_secret_file(&data_dir.join(SEED_CONFIRM_FILE), b"1")?;
+    log::info!("[setup] database moved to {}", folder.display());
+    Ok(folder)
 }
 
 /// Create the data directory. On Unix a new directory gets mode 0700, and an existing
@@ -789,11 +816,12 @@ pub async fn start(
     // The database is opened before the key is loaded: `ensure_key_files` reads it to
     // tell a first start from a missing key file, and the endpoint builder reads
     // preferences from it.
-    let storage = Arc::new(
-        Storage::open(&data_dir.join("social.db"))
-            .await
-            .map_err(|e| format!("failed to open database: {e}"))?,
-    );
+    let storage = Arc::new(Storage::open(&data_dir.join(DATABASE_FILE)).await.map_err(
+        |e| match e {
+            AppError::OutdatedDatabase => e,
+            e => format!("failed to open database: {e}").into(),
+        },
+    )?);
     log::info!("[setup] database opened");
 
     ensure_key_files(&data_dir, &storage).await?;
@@ -869,6 +897,35 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn an_outdated_database_is_refused_and_set_aside() {
+        let dir = TempDir::new();
+        let database = dir.0.join(DATABASE_FILE);
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&database)
+            .create_if_missing(true);
+        let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_migrations (name, applied_at) VALUES ('001_profiles', 1);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        std::fs::write(dir.0.join(MASTER_KEY_FILE), [7u8; 32]).unwrap();
+
+        let err = Storage::open(&database).await.err().unwrap();
+        assert!(matches!(err, AppError::OutdatedDatabase), "{err}");
+
+        let folder = set_aside_database(&dir.0).unwrap();
+        assert!(folder.join(DATABASE_FILE).exists());
+        assert!(!database.exists());
+        assert!(dir.0.join(MASTER_KEY_FILE).exists());
+        assert!(dir.0.join(SEED_CONFIRM_FILE).exists());
+        Storage::open(&database).await.unwrap();
     }
 
     #[cfg(unix)]
