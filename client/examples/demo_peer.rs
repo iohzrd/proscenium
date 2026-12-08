@@ -3,8 +3,8 @@
 //! Usage: `cargo run --example demo_peer -- <client-data-dir> <peer-data-dir>`
 //!
 //! Run it while the client is closed. It opens the client's node headless, gives it a
-//! profile and makes it follow the peer, and has the peer post (with images and mentions)
-//! and send direct messages. It then stops the client's node and keeps the peer online to
+//! profile if it has none (an existing profile is kept), makes it follow the peer, and
+//! has the peer post (with images and mentions) and send direct messages. It then stops the client's node and keeps the peer online to
 //! serve its images and to answer every direct message with an echo. Start the client
 //! with `PROSCENIUM_DATA_DIR=<client-data-dir>` while the peer runs.
 
@@ -128,15 +128,18 @@ async fn main() -> Result<()> {
     let client_pubkey = api::get_pubkey(&client).await?;
     let peer_pubkey = api::get_pubkey(&peer).await?;
 
-    api::save_my_profile(
-        &client,
-        "Gee Pew Eye".into(),
-        "GPUI client".into(),
-        None,
-        None,
-        "public".into(),
-    )
-    .await?;
+    // An existing profile is kept; only an empty data directory gets one.
+    if api::get_my_profile(&client).await?.is_none() {
+        api::save_my_profile(
+            &client,
+            "Gee Pew Eye".into(),
+            "GPUI client".into(),
+            None,
+            None,
+            "public".into(),
+        )
+        .await?;
+    }
     let avatar = attach(&peer, &media, "avatar.png").await?;
     api::save_my_profile(
         &peer,
