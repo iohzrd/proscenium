@@ -833,6 +833,14 @@ async fn run_speaker_once(config: &SpeakerConfig, host_id: EndpointId) -> Sessio
         };
     }
     log::info!("[stage-speaker] connected to host");
+    if !config.cancel.is_cancelled() {
+        config
+            .cmd_tx
+            .send(StageCommand::SpeakerAccepted {
+                stage_id: config.stage_id.clone(),
+            })
+            .await;
+    }
 
     // Cancelled on every return path: stops the microphone thread, the mic send task
     // and the stream receive tasks of this session.

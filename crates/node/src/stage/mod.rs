@@ -71,34 +71,14 @@ pub(super) struct StageActor {
     pub(super) gossip_service: GossipService,
     pub(super) host: Host,
     pub(super) active: Option<ActiveStage>,
+    /// The local user lets this node relay the stages it speaks in.
+    pub(super) offer_relay: bool,
     /// Source of connection ids and mixer input ids. Never reused, so a late
     /// `*ConnClosed` command cannot match a newer connection.
     next_conn_id: u64,
 }
 
 impl StageActor {
-    fn new(
-        cmd_rx: mpsc::Receiver<StageCommand>,
-        self_tx: ActorSender,
-        endpoint: Endpoint,
-        gossip: Gossip,
-        identity: SharedIdentity,
-        gossip_service: GossipService,
-        host: Host,
-    ) -> Self {
-        Self {
-            cmd_rx,
-            self_tx,
-            endpoint,
-            gossip,
-            identity,
-            gossip_service,
-            host,
-            active: None,
-            next_conn_id: 0,
-        }
-    }
-
     async fn run(mut self) {
         while let Some(cmd) = self.cmd_rx.recv().await {
             self.handle(cmd).await;
@@ -191,12 +171,18 @@ impl StageActor {
             StageCommand::Ban { pubkey, reply } => {
                 let _ = reply.send(self.moderate(Moderation::Ban, pubkey).await);
             }
-            StageCommand::VolunteerAsRelay { capacity, reply } => {
-                let result = match self.active.as_mut() {
-                    Some(stage) => stage.volunteer_as_relay(capacity).await,
-                    None => Err(not_in_stage()),
-                };
-                let _ = reply.send(result);
+            StageCommand::SetRelayOffer { enabled } => {
+                self.offer_relay = enabled;
+                if let Some(stage) = self.active.as_mut() {
+                    stage.set_relay_offer(enabled).await;
+                }
+            }
+            StageCommand::SpeakerAccepted { stage_id } => {
+                if let Some(stage) = self.active.as_mut()
+                    && stage.stage_id == stage_id
+                {
+                    stage.speaker_accepted().await;
+                }
             }
             StageCommand::RaiseHand { reply } => {
                 let result = match self.active.as_mut() {
@@ -399,6 +385,7 @@ impl ActiveStage {
             ticket: self.host.as_ref().map(|h| h.ticket.to_string()),
             self_muted,
             hand_raised: self.hand_raised,
+            relaying: self.host.is_none() && self.serving.is_some(),
         }
     }
 
@@ -440,17 +427,21 @@ impl StageHandler {
         identity: SharedIdentity,
         gossip_service: GossipService,
         host: Host,
+        offer_relay: bool,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
-        let actor = StageActor::new(
+        let actor = StageActor {
             cmd_rx,
-            ActorSender::new(&cmd_tx),
+            self_tx: ActorSender::new(&cmd_tx),
             endpoint,
             gossip,
             identity,
             gossip_service,
             host,
-        );
+            active: None,
+            offer_relay,
+            next_conn_id: 0,
+        };
         tokio::spawn(actor.run());
         Self {
             handle: StageActorHandle::new(cmd_tx),

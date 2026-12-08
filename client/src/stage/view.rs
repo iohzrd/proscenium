@@ -621,7 +621,20 @@ impl StageView {
                             if count == 1 { "" } else { "s" },
                             stage.my_role
                         )),
-                );
+                )
+                .when(stage.relaying, |header| {
+                    header.child(
+                        div()
+                            .id("stage-relaying")
+                            .test_support()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(
+                                "Your device passes the stage audio on to listeners the host \
+                                 has no room for.",
+                            ),
+                    )
+                });
 
         let speaker_cards: Vec<_> = speakers
             .iter()

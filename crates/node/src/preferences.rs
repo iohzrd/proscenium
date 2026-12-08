@@ -15,6 +15,22 @@ pub const TERMS_ACCEPTED: &str = "terms_accepted";
 pub const MEDIA_RETENTION_DAYS: &str = "media_retention_days";
 /// When the media cleanup last ran, in Unix ms.
 pub const MEDIA_CLEANUP_AT: &str = "media_cleanup_at";
+/// "1" lets the node relay the mixed stream of the stages it speaks in to listeners the
+/// host has no room for.
+pub const STAGE_RELAY: &str = "stage_relay";
+
+/// Whether the node relays the stages it speaks in. On by default, except on Android,
+/// where relaying uploads the stream to up to 64 listeners over a mobile connection.
+pub async fn get_stage_relay(storage: &Storage) -> bool {
+    match storage.get_preference(STAGE_RELAY).await {
+        Ok(Some(value)) => value == "1",
+        Ok(None) => !cfg!(target_os = "android"),
+        Err(e) => {
+            log::error!("[preferences] failed to read {STAGE_RELAY}: {e}");
+            false
+        }
+    }
+}
 
 pub async fn get_mdns_discovery(storage: &Storage) -> bool {
     storage

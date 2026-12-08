@@ -105,10 +105,14 @@ pub(crate) enum StageCommand {
         reply: oneshot::Sender<Result<(), AppError>>,
     },
 
-    // Relay: volunteer this node as a relay for the current stage
-    VolunteerAsRelay {
-        capacity: u32,
-        reply: oneshot::Sender<Result<(), AppError>>,
+    // The local user allowed or stopped relaying (`preferences::STAGE_RELAY`)
+    SetRelayOffer {
+        enabled: bool,
+    },
+
+    // The host accepted a connection of the speaker pipeline
+    SpeakerAccepted {
+        stage_id: Id,
     },
 
     // Query
@@ -265,9 +269,12 @@ impl StageActorHandle {
             .await
     }
 
-    pub async fn volunteer_as_relay(&self, capacity: u32) -> Result<(), AppError> {
-        self.request(|reply| StageCommand::VolunteerAsRelay { capacity, reply })
-            .await
+    /// Allow or stop relaying the mixed stream of the stages this node speaks in.
+    pub async fn set_relay_offer(&self, enabled: bool) {
+        let _ = self
+            .cmd_tx
+            .send(StageCommand::SetRelayOffer { enabled })
+            .await;
     }
 
     pub(crate) async fn incoming_connection(&self, conn: Connection) {

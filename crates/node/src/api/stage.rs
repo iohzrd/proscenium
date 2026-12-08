@@ -71,11 +71,3 @@ pub async fn stage_send_reaction(state: &Arc<AppState>, emoji: String) -> CmdRes
 pub async fn stage_send_chat(state: &Arc<AppState>, text: String) -> CmdResult<()> {
     state.stage().actor_handle().send_chat(text).await
 }
-
-pub async fn stage_volunteer_relay(state: &Arc<AppState>, capacity: u32) -> CmdResult<()> {
-    state
-        .stage()
-        .actor_handle()
-        .volunteer_as_relay(capacity)
-        .await
-}

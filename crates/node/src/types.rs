@@ -122,6 +122,8 @@ pub struct StageState {
     pub self_muted: bool,
     /// Local raised-hand flag.
     pub hand_raised: bool,
+    /// This node relays the mixed stream to listeners the host has no room for.
+    pub relaying: bool,
 }
 
 /// A change in the stage the local user is in. Every `pubkey` is a master pubkey.

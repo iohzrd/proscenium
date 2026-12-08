@@ -82,7 +82,8 @@ pub enum StageControl {
     },
     /// Host publishes the roles it assigned.
     RoomState(RoomState),
-    /// A speaker or co-host offers to serve the mixed stream to listeners.
+    /// A speaker or co-host offers to serve the mixed stream to up to `capacity`
+    /// listeners, or with a `capacity` of 0 withdraws its offer.
     RelayVolunteer { capacity: u32 },
     /// Host tells the listed listeners which node serves them the mixed stream.
     RelayAssignment {

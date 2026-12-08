@@ -38,14 +38,16 @@ pub enum Privacy {
     Dht,
     ShareFollows,
     ShareFollowers,
+    StageRelay,
 }
 
 impl Privacy {
-    const ALL: [Privacy; 4] = [
+    const ALL: [Privacy; 5] = [
         Privacy::Mdns,
         Privacy::Dht,
         Privacy::ShareFollows,
         Privacy::ShareFollowers,
+        Privacy::StageRelay,
     ];
 
     fn key(self) -> &'static str {
@@ -54,6 +56,7 @@ impl Privacy {
             Privacy::Dht => "dht",
             Privacy::ShareFollows => "share-follows",
             Privacy::ShareFollowers => "share-followers",
+            Privacy::StageRelay => "stage-relay",
         }
     }
 
@@ -63,6 +66,7 @@ impl Privacy {
             Privacy::Dht => "Global discovery (DHT)",
             Privacy::ShareFollows => "Share follow list",
             Privacy::ShareFollowers => "Share followers list",
+            Privacy::StageRelay => "Relay stages you speak in",
         }
     }
 
@@ -82,12 +86,21 @@ impl Privacy {
             Privacy::ShareFollowers => {
                 "Allow others to see who follows you when they visit your profile."
             }
+            Privacy::StageRelay => {
+                "When a stage you speak in has more listeners than its host can serve, pass \
+                 the stage audio on to up to 64 of them. Uses up to 4 Mbit/s of upload, and \
+                 those listeners connect to your device directly."
+            }
         }
     }
 
     /// The value shown until the stored one is read.
     fn initial(self) -> bool {
-        matches!(self, Privacy::ShareFollows | Privacy::ShareFollowers)
+        match self {
+            Privacy::ShareFollows | Privacy::ShareFollowers => true,
+            Privacy::StageRelay => !cfg!(target_os = "android"),
+            Privacy::Mdns | Privacy::Dht => false,
+        }
     }
 }
 
@@ -378,6 +391,7 @@ impl PreferencesView {
                     Privacy::Dht => api::get_dht_discovery(&state).await?,
                     Privacy::ShareFollows => api::get_share_follows(&state).await?,
                     Privacy::ShareFollowers => api::get_share_followers(&state).await?,
+                    Privacy::StageRelay => api::get_stage_relay(&state).await?,
                 };
                 values.push((privacy, value));
             }
@@ -414,6 +428,7 @@ impl PreferencesView {
                 Privacy::Dht => api::set_dht_discovery(&state, next).await,
                 Privacy::ShareFollows => api::set_share_follows(&state, next).await,
                 Privacy::ShareFollowers => api::set_share_followers(&state, next).await,
+                Privacy::StageRelay => api::set_stage_relay(&state, next).await,
             }
         });
         cx.spawn(async move |this, cx| {
@@ -1027,6 +1042,7 @@ impl PreferencesView {
             )
             .child(row(Privacy::ShareFollows, cx))
             .child(row(Privacy::ShareFollowers, cx))
+            .child(row(Privacy::StageRelay, cx))
             .when_some(self.privacy_error.clone(), |section, error| {
                 section.child(div().text_sm().text_color(cx.theme().danger).child(error))
             })
@@ -1423,6 +1439,14 @@ mod tests {
             view.read_with(cx, |view, _| !view.privacy_value(Privacy::ShareFollows))
         });
         assert!(!node.run(|state| async move { api::get_share_follows(&state).await }));
+
+        assert!(view.read_with(cx, |view, _| view.privacy_value(Privacy::StageRelay)));
+        reveal(window, "preferences-page", "privacy-stage-relay", cx);
+        click(window, "privacy-stage-relay", cx);
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| !view.privacy_value(Privacy::StageRelay))
+        });
+        assert!(!node.run(|state| async move { api::get_stage_relay(&state).await }));
 
         reveal(window, "preferences-page", "accent-blue", cx);
         click(window, "accent-blue", cx);

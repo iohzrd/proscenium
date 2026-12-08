@@ -23,6 +23,9 @@ pub(super) const LISTENER_CAPACITY: usize = 64;
 /// Extra listener connections the host accepts above `LISTENER_CAPACITY`. Covers the
 /// upstream connections of relays, which the topology manager does not count.
 pub(super) const LISTENER_CAPACITY_RESERVE: usize = MAX_STAGE_SPEAKERS;
+/// A speaker or co-host that offers to relay does so once the stage has this many
+/// listeners, before the host's direct slots run out.
+pub(super) const RELAY_LISTENER_THRESHOLD: usize = LISTENER_CAPACITY * 3 / 4;
 
 // ---- Role rules ---------------------------------------------------------
 
@@ -463,6 +466,11 @@ pub(crate) struct ActiveStage {
     /// Host and relays: the listener connections this node serves.
     pub(super) serving: Option<MixedStreamServer>,
     pub(super) speaker: Option<SpeakerSession>,
+    /// The host accepted the current connection of the speaker pipeline. The host
+    /// registers a relay only for an identity with a speaker connection.
+    pub(super) speaker_accepted: bool,
+    /// The local user lets this node relay the mixed stream (`preferences::STAGE_RELAY`).
+    pub(super) offer_relay: bool,
     /// Transport NodeId the listener pipeline receives from (host or relay).
     pub(super) listener_upstream_id: Option<Pubkey>,
     /// Cancellation token for the current listener audio pipeline.

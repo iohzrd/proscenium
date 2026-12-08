@@ -325,6 +325,7 @@ async fn build_network_stack(
         identity.clone(),
         gossip_service.clone(),
         host.clone(),
+        crate::preferences::get_stage_relay(&storage).await,
     );
 
     let peer_handler = PeerHandler::new(

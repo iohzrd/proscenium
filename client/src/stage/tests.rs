@@ -91,6 +91,7 @@ fn snapshot(
         ticket: (my_role == StageRole::Host).then(|| format!("ticket-{stage_id}")),
         self_muted: false,
         hand_raised: false,
+        relaying: false,
     }))
 }
 
@@ -312,6 +313,23 @@ fn a_stage_is_shown_from_its_events(cx: &mut TestAppContext) {
     click(window, &format!("speaker-{host}"), cx);
     cx.run_until_parked();
     assert!(!shows(window, "participant-actions", cx));
+    assert!(!shows(window, "stage-relaying", cx));
+
+    // A speaker whose node relays the stage is told so.
+    let AppEvent::Stage(StageEvent::StateSnapshot(mut relaying)) = snapshot(
+        &id("two"),
+        &me,
+        StageRole::Speaker,
+        vec![
+            member(&host, StageRole::Host),
+            member(&me, StageRole::Speaker),
+        ],
+    ) else {
+        unreachable!("snapshot() builds a StateSnapshot");
+    };
+    relaying.relaying = true;
+    node.emit(AppEvent::Stage(StageEvent::StateSnapshot(relaying)));
+    wait_until(cx, |cx| shows(window, "stage-relaying", cx));
 
     // The chat stays with its stage.
     let chat = |cx: &mut TestAppContext| model.read_with(cx, |model, _| model.chat.len());

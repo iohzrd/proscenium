@@ -4,11 +4,11 @@ use super::fanout::Fanout;
 use super::pipeline::{self, ConnKind, IncomingAudio};
 use super::relay::{RelayConfig, run_relay_upstream};
 use super::state::{
-    ActiveStage, HostState, LISTENER_CAPACITY, ListenerConn, MixedStreamServer, SpeakerConn,
+    ActiveStage, HostState, LISTENER_CAPACITY, ListenerConn, MixedStreamServer,
+    RELAY_LISTENER_THRESHOLD, SpeakerConn,
 };
 use super::{CLOSE_BANNED, CLOSE_FULL, CLOSE_NORMAL, CLOSE_REJECTED, CLOSE_REPLACED, StageCommand};
 use crate::audio::PCM_CHANNEL_CAPACITY;
-use crate::error::AppError;
 use protocol::{
     MAX_RELAY_ASSIGNMENT_LISTENERS, MAX_STAGE_SPEAKERS, Pubkey, StageControl, StageRole,
     now_millis, short_id,
@@ -297,48 +297,72 @@ impl ActiveStage {
 
     // ---- Relay ------------------------------------------------------------
 
-    /// Offer this node as a relay: start reading the mixed stream from the host, accept
-    /// listener connections and broadcast `RelayVolunteer`. Requires a speaking role.
-    /// The connection to the host is made by a background task.
-    pub(super) async fn volunteer_as_relay(&mut self, capacity: u32) -> Result<(), AppError> {
-        if self.host.is_some() {
-            return Err(AppError::Other(
-                "cannot volunteer as relay: this node is the host".into(),
-            ));
+    /// The host accepted the connection of the speaker pipeline. A relay is offered
+    /// again, since the host registers it under the speaker connection; else one is
+    /// offered if the stage needs it.
+    pub(super) async fn speaker_accepted(&mut self) {
+        self.speaker_accepted = true;
+        if self.host.is_none() && self.serving.is_some() {
+            self.broadcast_relay_offer().await;
+        } else {
+            self.relay_if_needed().await;
         }
-        if !matches!(self.my_role, StageRole::Speaker | StageRole::CoHost) {
-            return Err(AppError::Other(
-                "cannot volunteer as relay: role must be Speaker or CoHost".into(),
-            ));
-        }
-        let capacity = usize::try_from(capacity)
-            .unwrap_or(LISTENER_CAPACITY)
-            .clamp(1, LISTENER_CAPACITY);
+    }
 
-        match self.serving.as_mut() {
-            Some(server) => server.capacity = capacity,
-            None => {
-                let fanout = Arc::new(Fanout::new());
-                let cancel = self.cancel.child_token();
-                tokio::spawn(run_relay_upstream(RelayConfig {
-                    endpoint: self.rt.endpoint.clone(),
-                    host_node_id: self.host_node_id.clone(),
-                    signer: self.signer.clone(),
-                    fanout: fanout.clone(),
-                    cancel: cancel.clone(),
-                }));
-                let mut server = MixedStreamServer::new(fanout, capacity);
-                server.upstream_cancel = Some(cancel);
-                self.serving = Some(server);
-            }
+    /// The local user allowed or stopped relaying. Stopping withdraws the offer, so the
+    /// host moves the listeners of this relay to other sources.
+    pub(super) async fn set_relay_offer(&mut self, enabled: bool) {
+        self.offer_relay = enabled;
+        if enabled {
+            self.relay_if_needed().await;
+        } else if self.host.is_none() && self.serving.is_some() {
+            self.broadcast(StageControl::RelayVolunteer { capacity: 0 })
+                .await;
+            self.stop_relay();
+            self.emit_snapshot();
+        }
+    }
+
+    /// Start relaying if the local user allows it, this node speaks with a connection
+    /// the host accepted, and the stage has `RELAY_LISTENER_THRESHOLD` listeners.
+    pub(super) async fn relay_if_needed(&mut self) {
+        let listeners = self
+            .participants
+            .keys()
+            .filter(|pk| self.roles.role_of(pk) == StageRole::Listener)
+            .count();
+        if self.host.is_some()
+            || self.serving.is_some()
+            || !self.offer_relay
+            || !self.speaker_accepted
+            || !matches!(self.my_role, StageRole::Speaker | StageRole::CoHost)
+            || listeners < RELAY_LISTENER_THRESHOLD
+        {
+            return;
         }
 
-        self.broadcast(StageControl::RelayVolunteer {
-            capacity: u32::try_from(capacity).unwrap_or(u32::MAX),
-        })
-        .await;
-        log::info!("[stage] volunteered as relay (capacity {capacity})");
-        Ok(())
+        let fanout = Arc::new(Fanout::new());
+        let cancel = self.cancel.child_token();
+        tokio::spawn(run_relay_upstream(RelayConfig {
+            endpoint: self.rt.endpoint.clone(),
+            host_node_id: self.host_node_id.clone(),
+            signer: self.signer.clone(),
+            fanout: fanout.clone(),
+            cancel: cancel.clone(),
+        }));
+        let mut server = MixedStreamServer::new(fanout, LISTENER_CAPACITY);
+        server.upstream_cancel = Some(cancel);
+        self.serving = Some(server);
+        log::info!("[stage] relaying for {listeners} listeners");
+        self.broadcast_relay_offer().await;
+        self.emit_snapshot();
+    }
+
+    /// Offer the relay this node runs to the host.
+    async fn broadcast_relay_offer(&self) {
+        let capacity = u32::try_from(LISTENER_CAPACITY).unwrap_or(u32::MAX);
+        self.broadcast(StageControl::RelayVolunteer { capacity })
+            .await;
     }
 
     /// Stop relaying: close the downstream connections and the upstream task.
@@ -354,12 +378,16 @@ impl ActiveStage {
     }
 
     /// Host only: register the relay offered by `actor` and assign it the listeners
-    /// that have no source. The relay's NodeId is the one of `actor`'s speaker
+    /// that have no source, or with a `capacity` of 0 remove the relay of `actor`. The relay's NodeId is the one of `actor`'s speaker
     /// connection, which QUIC authenticated; an offer from an identity without a
     /// speaking role or without a speaker connection is ignored. An identity has at most
     /// one relay: a relay it registered under another NodeId is removed first, so
     /// `remove_relay_of` removes every relay of a banned or demoted identity.
     pub(super) async fn handle_relay_volunteer(&mut self, actor: &Pubkey, capacity: u32) {
+        if capacity == 0 {
+            self.remove_relay_of(actor).await;
+            return;
+        }
         if !matches!(
             self.roles.role_of(actor),
             StageRole::Speaker | StageRole::CoHost

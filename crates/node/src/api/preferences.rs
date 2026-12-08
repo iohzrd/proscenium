@@ -137,6 +137,20 @@ pub async fn set_share_follows(state: &Arc<AppState>, enabled: bool) -> CmdResul
         .await
 }
 
+/// Whether this node relays the stages it speaks in to listeners the host has no room for.
+pub async fn get_stage_relay(state: &Arc<AppState>) -> CmdResult<bool> {
+    Ok(preferences::get_stage_relay(&state.storage).await)
+}
+
+pub async fn set_stage_relay(state: &Arc<AppState>, enabled: bool) -> CmdResult<()> {
+    state
+        .storage
+        .set_bool_preference(preferences::STAGE_RELAY, enabled)
+        .await?;
+    state.stage().actor_handle().set_relay_offer(enabled).await;
+    Ok(())
+}
+
 pub async fn get_share_followers(state: &Arc<AppState>) -> CmdResult<bool> {
     Ok(preferences::get_share_followers(&state.storage).await)
 }

@@ -182,6 +182,8 @@ impl ActiveStage {
             if role == StageRole::Listener {
                 self.assign_new_listener(&actor).await;
             }
+        } else if role == StageRole::Listener {
+            self.relay_if_needed().await;
         }
     }
 

@@ -215,6 +215,8 @@ impl StageActor {
                 LISTENER_CAPACITY + LISTENER_CAPACITY_RESERVE,
             )),
             speaker: None,
+            speaker_accepted: false,
+            offer_relay: self.offer_relay,
             listener_upstream_id: None,
             listener_pipeline_cancel: None,
             failed_upstreams: HashSet::new(),
@@ -367,6 +369,8 @@ impl StageActor {
             host: None,
             serving: None,
             speaker: None,
+            speaker_accepted: false,
+            offer_relay: self.offer_relay,
             listener_upstream_id: None,
             listener_pipeline_cancel: None,
             failed_upstreams: HashSet::new(),
@@ -491,5 +495,6 @@ impl ActiveStage {
         if let Some(session) = self.speaker.take() {
             session.cancel.cancel();
         }
+        self.speaker_accepted = false;
     }
 }
