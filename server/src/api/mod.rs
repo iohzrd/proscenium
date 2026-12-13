@@ -12,6 +12,7 @@ pub(crate) use server_info::VERSION;
 
 use crate::config::Config;
 use crate::ingestion::IngestionManager;
+use crate::media::MediaFiles;
 use crate::storage::Storage;
 use axum::Router;
 use axum::http::header::{HeaderName, HeaderValue, X_CONTENT_TYPE_OPTIONS};
@@ -33,6 +34,8 @@ pub struct AppState {
     pub storage: Arc<Storage>,
     pub config: Arc<Config>,
     pub ingestion: Arc<IngestionManager>,
+    /// The files of the fetched media; `None` if `media.enabled` is off.
+    pub media: Option<MediaFiles>,
     pub start_time: std::time::Instant,
 }
 
@@ -89,15 +92,16 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 /// Response headers for HTML pages: no script, frame or external resource is allowed;
-/// styles come only from the inline `<style>` element, and a form is sent only to this
-/// server (the report form).
+/// styles come only from the inline `<style>` element, pictures, video and sound only
+/// from this server (`/media`), and a form is sent only to this server (the report form).
 pub fn html_security_headers() -> [(HeaderName, HeaderValue); 3] {
     [
         (
             axum::http::header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
-                "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; \
-                 form-action 'self'; frame-ancestors 'none'",
+                "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; \
+                 media-src 'self'; base-uri 'none'; form-action 'self'; \
+                 frame-ancestors 'none'",
             ),
         ),
         (

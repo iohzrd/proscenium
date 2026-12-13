@@ -4,9 +4,10 @@
 use crate::api::{AppState, build_router};
 use crate::config::Config;
 use crate::ingestion::IngestionManager;
+use crate::media::MediaFiles;
 use crate::node::Node;
 use crate::storage::Storage;
-use crate::test_util::{TestUser, loopback_endpoint};
+use crate::test_util::{TestUser, attachment, loopback_endpoint};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
@@ -23,6 +24,9 @@ const REGISTER: &str = "/api/v1/register";
 struct TestApp {
     router: Router,
     storage: Arc<Storage>,
+    /// The media files, in a directory of the test; `None` with `media.enabled = false`.
+    media: Option<MediaFiles>,
+    data_dir: std::path::PathBuf,
     manager: Arc<IngestionManager>,
     node: Node,
 }
@@ -55,15 +59,23 @@ impl TestApp {
         let storage = Arc::new(Storage::open_in_memory().await.unwrap());
         let node = Node::spawn(loopback_endpoint(SecretKey::from_bytes(&[200u8; 32])).await);
         let manager = IngestionManager::new(&node, storage.clone(), &config);
+        let data_dir = crate::test_util::temp_dir("api");
+        let media = config
+            .media
+            .enabled
+            .then(|| MediaFiles::open(&data_dir).unwrap());
         let router = build_router(AppState {
             storage: storage.clone(),
             config: Arc::new(config),
             ingestion: manager.clone(),
+            media: media.clone(),
             start_time: std::time::Instant::now(),
         });
         Self {
             router,
             storage,
+            media,
+            data_dir,
             manager,
             node,
         }
@@ -112,6 +124,7 @@ impl TestApp {
     }
 
     async fn shutdown(self) {
+        std::fs::remove_dir_all(&self.data_dir).unwrap();
         self.manager.shutdown().await;
         self.node.shutdown().await;
     }
@@ -722,5 +735,206 @@ async fn the_reports_api_stores_reports_up_to_the_hourly_limit() {
     let reply = app.send_json(Method::POST, REGISTER, &request).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
 
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pages_show_fetched_media_and_threads() {
+    use protocol::BlobHash;
+
+    let app = TestApp::new("").await;
+    let (alice, bob) = (TestUser::new(1), TestUser::new(2));
+    let now = now_millis();
+    for user in [&alice, &bob] {
+        let request = user.registration(URL, now, Visibility::Public, None);
+        let reply = app.send_json(Method::POST, REGISTER, &request).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    }
+    let hash = |seed: u8| BlobHash::from([seed; 32]);
+    let mut profile = alice.profile("Alice", Visibility::Public, now);
+    profile.avatar_hash = Some(hash(30));
+    protocol::sign_profile(&mut profile, &alice.master_pubkey, &alice.key);
+    let update = alice.profile_update(URL, now + 1, profile);
+    let reply = app.send_json(Method::PUT, REGISTER, &update).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+    let post = alice.post_with_media(
+        "look",
+        now,
+        vec![
+            attachment(10, "cat.png", false),
+            attachment(20, "clip.mp4", true),
+            attachment(40, "notes.pdf", false),
+        ],
+    );
+    let answer = bob.post_with("nice one", now + 1, Some(&post), None);
+    let quote = bob.post_with("see this", now + 2, None, Some(&post));
+    let (a, b) = (&alice.master_pubkey, &bob.master_pubkey);
+    app.storage
+        .insert_posts(a, std::slice::from_ref(&post), 100)
+        .await
+        .unwrap();
+    app.storage
+        .insert_posts(b, &[answer.clone(), quote.clone()], 100)
+        .await
+        .unwrap();
+    let post_path = format!("/post/{a}/{}", post.id);
+
+    // Before anything is fetched the page names the files and shows no picture.
+    let page = app.get(&post_path).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("cat.png") && page.body.contains("1.2 KB"));
+    assert!(!page.body.contains("<img") && !page.body.contains("<video"));
+    assert!(!page.body.contains("og:image"));
+    assert_eq!(
+        app.get(&format!("/media/{}", hash(10))).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // What the media worker does once it has a file.
+    let files = app.media.as_ref().unwrap();
+    app.storage.queue_named_media().await.unwrap();
+    for (seed, mime_type, bytes) in [
+        (10, "image/png", "the picture's bytes"),
+        (20, "video/mp4", "the video's bytes"),
+        (21, "image/jpeg", "the poster's bytes"),
+        (30, "image/jpeg", "the avatar's bytes"),
+    ] {
+        files.write(&hash(seed), bytes.as_bytes()).await.unwrap();
+        let size = bytes.len() as u64;
+        assert!(
+            app.storage
+                .mark_media_stored(&hash(seed), mime_type, size)
+                .await
+                .unwrap()
+        );
+    }
+
+    let page = app.get(&post_path).await;
+    for part in [
+        format!(
+            r#"<img src="/media/{}" alt="cat.png" loading="lazy">"#,
+            hash(10)
+        ),
+        format!(
+            r#"<video controls playsinline src="/media/{}" poster="/media/{}" preload="none">"#,
+            hash(20),
+            hash(21)
+        ),
+        // The avatar, on the post and on the post page's preview only as a fallback.
+        format!(r#"<img src="/media/{}" alt="" loading="lazy">"#, hash(30)),
+        format!(
+            r#"<meta property="og:image" content="{URL}/media/{}">"#,
+            hash(10)
+        ),
+        r#"<meta name="twitter:card" content="summary_large_image">"#.to_string(),
+        // The file that is no picture, video or sound stays a name.
+        r#"<span class="file-name">notes.pdf</span>"#.to_string(),
+        "1 reply".to_string(),
+        "nice one".to_string(),
+    ] {
+        assert!(page.body.contains(&part), "{part}\n{}", page.body);
+    }
+    let csp = page.headers.get(header::CONTENT_SECURITY_POLICY).unwrap();
+    let csp = csp.to_str().unwrap();
+    assert!(csp.contains("img-src 'self'") && csp.contains("media-src 'self'"));
+
+    // A reply is shown under the post it answers, a quote with the quoted post inside.
+    let page = app.get(&format!("/post/{b}/{}", answer.id)).await;
+    assert!(page.body.contains("thread-parent"), "{}", page.body);
+    assert!(page.body.contains("Replying to") && page.body.contains("look"));
+    let page = app.get(&format!("/post/{b}/{}", quote.id)).await;
+    assert!(page.body.contains(r#"<article class="post quoted">"#));
+    assert!(page.body.contains("look") && page.body.contains("see this"));
+    // The feed shows them too.
+    let feed = app.get("/").await;
+    assert!(feed.body.contains(r#"<article class="post quoted">"#));
+    assert!(feed.body.contains(&format!("/media/{}", hash(10))));
+
+    // The profile and the user list show the avatar; the profile's preview carries it.
+    let page = app.get(&format!("/user/{a}")).await;
+    let avatar = format!(
+        r#"<meta property="og:image" content="{URL}/media/{}">"#,
+        hash(30)
+    );
+    assert!(page.body.contains(&avatar), "{}", page.body);
+    assert!(
+        page.body
+            .contains(r#"<meta name="twitter:card" content="summary">"#)
+    );
+    let page = app.get("/users").await;
+    assert!(
+        page.body.contains(&format!("/media/{}", hash(30))),
+        "{}",
+        page.body
+    );
+
+    // The file is served with the type recorded for it, whole or a range of it.
+    let media_path = format!("/media/{}", hash(10));
+    let file = app.get(&media_path).await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert_eq!(file.body, "the picture's bytes");
+    assert_eq!(file.headers.get(header::CONTENT_TYPE).unwrap(), "image/png");
+    assert_eq!(
+        file.headers.get(header::CONTENT_SECURITY_POLICY).unwrap(),
+        "default-src 'none'; sandbox"
+    );
+    assert_eq!(
+        file.headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+    assert_eq!(
+        file.headers.get(header::CACHE_CONTROL).unwrap(),
+        "public, max-age=300"
+    );
+    let request = Request::get(&media_path)
+        .header(header::RANGE, "bytes=4-10")
+        .body(Body::empty())
+        .unwrap();
+    let part = app.send(request).await;
+    assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part.body, "picture");
+
+    assert_eq!(
+        app.get(&format!("/media/{}", hash(40))).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.get("/media/nothing").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        app.get(&format!("/media/{}/../x", hash(10))).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // A removed post takes its media off the server at once.
+    assert!(app.storage.remove_post(a, &post.id).await.unwrap());
+    assert_eq!(app.get(&media_path).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.get(&post_path).await.status, StatusCode::NOT_FOUND);
+    // The avatar is still named by the profile.
+    let avatar_path = format!("/media/{}", hash(30));
+    assert_eq!(app.get(&avatar_path).await.status, StatusCode::OK);
+    app.storage.ban_user(a, "").await.unwrap();
+    assert_eq!(app.get(&avatar_path).await.status, StatusCode::NOT_FOUND);
+
+    app.shutdown().await;
+
+    // A server that fetches no media serves none and shows none.
+    let app = TestApp::new("[media]\nenabled = false\n").await;
+    let request = alice.registration(URL, now, Visibility::Public, None);
+    app.send_json(Method::POST, REGISTER, &request).await;
+    app.storage
+        .insert_posts(a, std::slice::from_ref(&post), 100)
+        .await
+        .unwrap();
+    app.storage.queue_named_media().await.unwrap();
+    app.storage
+        .mark_media_stored(&hash(10), "image/png", 1)
+        .await
+        .unwrap();
+    let page = app.get(&post_path).await;
+    assert!(page.body.contains("cat.png") && !page.body.contains("<img"));
+    assert_eq!(app.get(&media_path).await.status, StatusCode::NOT_FOUND);
     app.shutdown().await;
 }

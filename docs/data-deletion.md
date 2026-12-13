@@ -14,9 +14,10 @@ Your recovery phrase is the only copy of your identity outside your devices. Onc
 
 ## On the discovery server
 
-If you registered with discovery.identia.app, the server stores your public key, your profile, the network identifiers of your devices and, for a Public profile, your posts, replies, likes and reposts.
+If you registered with discovery.identia.app, the server stores your public key, your profile with a copy of your avatar, the network identifiers of your devices and, for a Public profile, your posts, replies, likes and reposts and a copy of the pictures, videos and sounds attached to your posts.
 
-- In the app: open the Servers page and unregister. The server deletes your profile, device identifiers, posts, likes and reposts at once. It keeps your public key and the times of your requests for 30 days, to reject replayed requests, then deletes them.
+- In the app: open the Servers page and unregister. The server deletes your profile, device identifiers, posts, likes and reposts at once and stops showing your avatar and media; it deletes its copies of them shortly after, normally within a minute. It keeps your public key and the times of your requests for 30 days, to reject replayed requests, then deletes them.
+- Deleting a post in the app also deletes it from the server, with the server's copy of its media, when the server receives the deletion from one of your devices.
 - Changing your profile to Private has the same effect: the server removes the registration.
 - Without the app: a registration that no device of yours has refreshed for some time expires, and the server deletes its data in the same way. You can also write to [CONTACT EMAIL] with your public key and ask for the registration to be removed.
 

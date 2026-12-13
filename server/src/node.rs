@@ -93,16 +93,7 @@ impl Node {
 mod tests {
     use super::*;
 
-    fn temp_dir(name: &str) -> std::path::PathBuf {
-        let mut suffix = [0u8; 8];
-        getrandom::fill(&mut suffix).unwrap();
-        let dir = std::env::temp_dir().join(format!(
-            "proscenium-server-test-{name}-{:016x}",
-            u64::from_le_bytes(suffix)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::test_util::temp_dir;
 
     #[test]
     fn key_file_is_created_once_with_owner_only_mode() {

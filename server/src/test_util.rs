@@ -147,6 +147,19 @@ impl TestUser {
         post
     }
 
+    /// A post with the attachments `media`.
+    pub fn post_with_media(
+        &self,
+        content: &str,
+        timestamp: u64,
+        media: Vec<protocol::MediaAttachment>,
+    ) -> Post {
+        let mut post = self.post(content, timestamp);
+        post.media = media;
+        sign_post(&mut post, &self.key);
+        post
+    }
+
     /// A `Like` of `target` with the id `n` as 16 big-endian bytes.
     pub fn like(&self, target: &Post, n: u32, timestamp: u64) -> Interaction {
         let mut interaction = Interaction {
@@ -179,5 +192,37 @@ impl TestUser {
         };
         sign_linked_devices_announcement(&mut announcement, &self.key);
         announcement
+    }
+}
+
+/// A new directory for a test, under the system's temporary directory. The test removes
+/// it.
+pub fn temp_dir(name: &str) -> std::path::PathBuf {
+    let mut suffix = [0u8; 8];
+    getrandom::fill(&mut suffix).unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "proscenium-server-test-{name}-{:016x}",
+        u64::from_le_bytes(suffix)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// An attachment named `filename` whose blob has the hash `[seed; 32]`, with a ticket
+/// that is none. A video (`video`) has a poster with the hash `[seed + 1; 32]`.
+pub fn attachment(seed: u8, filename: &str, video: bool) -> protocol::MediaAttachment {
+    protocol::MediaAttachment {
+        hash: protocol::BlobHash::from([seed; 32]),
+        ticket: "ticket".to_string(),
+        mime_type: "application/octet-stream".to_string(),
+        filename: filename.to_string(),
+        size: 1234,
+        poster: video.then(|| protocol::Poster {
+            hash: protocol::BlobHash::from([seed + 1; 32]),
+            ticket: "ticket".to_string(),
+            size: 99,
+            width: 4,
+            height: 3,
+        }),
     }
 }

@@ -13,10 +13,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
+mod media;
 mod moderation;
 #[cfg(test)]
 mod tests;
 
+pub use media::{AuthorCard, MediaJob};
 pub use moderation::StoredReport;
 
 pub struct Storage {
@@ -383,6 +385,7 @@ impl Storage {
             "009_moderation",
             include_str!("../migrations/009_moderation.sql"),
         ),
+        ("010_media", include_str!("../migrations/010_media.sql")),
     ];
 
     pub async fn open(path: &Path) -> anyhow::Result<Self> {
@@ -1469,26 +1472,6 @@ impl Storage {
             .fetch_optional(&self.pool)
             .await?;
         Ok(user)
-    }
-
-    /// Display names of the active registrations among `pubkeys`, in one query.
-    /// Users without a display name are omitted.
-    pub async fn get_display_names(
-        &self,
-        pubkeys: &[Pubkey],
-    ) -> anyhow::Result<HashMap<Pubkey, String>> {
-        if pubkeys.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let rows: Vec<(Pubkey, String)> = sqlx::query_as(
-            "SELECT pubkey, display_name FROM registrations
-             WHERE is_active = 1 AND display_name IS NOT NULL AND display_name != ''
-               AND pubkey IN (SELECT value FROM json_each(?1))",
-        )
-        .bind(serde_json::to_string(pubkeys)?)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().collect())
     }
 
     // --- Trending ---

@@ -1440,20 +1440,21 @@ async fn users_are_listed_and_searched_among_active_registrations() {
     assert!(storage.search_users("%", 50).await.unwrap().len() == 1);
     assert!(storage.search_users("_", 50).await.unwrap().is_empty());
 
-    let names = storage
-        .get_display_names(&[
+    let cards = storage
+        .get_author_cards(&[
             alice.master_pubkey.clone(),
             bob.master_pubkey.clone(),
             gone.master_pubkey.clone(),
         ])
         .await
         .unwrap();
-    assert_eq!(names.len(), 2);
+    assert_eq!(cards.len(), 2);
     assert_eq!(
-        names.get(&alice.master_pubkey).map(String::as_str),
+        cards[&alice.master_pubkey].display_name.as_deref(),
         Some("Alice 100%")
     );
-    assert!(!names.contains_key(&gone.master_pubkey));
+    assert_eq!(cards[&alice.master_pubkey].avatar, None);
+    assert!(!cards.contains_key(&gone.master_pubkey));
     assert!(
         storage
             .get_user_info(&gone.master_pubkey)
@@ -1758,4 +1759,208 @@ async fn file_database_accepts_concurrent_writers() {
     assert_eq!(reopened.registration_count().await.unwrap(), 8);
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn media_is_named_by_posts_and_profiles_and_served_only_while_named() {
+    use crate::test_util::attachment;
+    use protocol::BlobHash;
+
+    let storage = storage().await;
+    let alice = TestUser::new(1);
+    let now = now_millis();
+    register(&storage, &alice, now, Visibility::Public)
+        .await
+        .unwrap();
+    let hash = |seed: u8| BlobHash::from([seed; 32]);
+    // A picture, and a video with its poster; a second post names the picture too.
+    let first = alice.post_with_media(
+        "one",
+        now,
+        vec![
+            attachment(10, "a.png", false),
+            attachment(20, "b.mp4", true),
+        ],
+    );
+    let second = alice.post_with_media("two", now + 1, vec![attachment(10, "a.png", false)]);
+    let plain = alice.post("three", now + 2);
+    let posts = [first.clone(), second.clone(), plain];
+    storage
+        .insert_posts(&alice.master_pubkey, &posts, 100)
+        .await
+        .unwrap();
+    let mut profile = alice.profile("Alice", Visibility::Public, now);
+    profile.avatar_hash = Some(hash(30));
+    protocol::sign_profile(&mut profile, &alice.master_pubkey, &alice.key);
+    put_profile(&storage, &alice, now + 1, profile)
+        .await
+        .unwrap();
+
+    assert_eq!(storage.queue_named_media().await.unwrap(), 4);
+    assert_eq!(storage.queue_named_media().await.unwrap(), 0);
+    let due = storage.due_media(to_i64(now_millis()), 10).await.unwrap();
+    let mut hashes: Vec<&BlobHash> = due.iter().map(|job| &job.hash).collect();
+    hashes.sort();
+    assert_eq!(hashes, [&hash(10), &hash(20), &hash(21), &hash(30)]);
+    assert!(due.iter().all(|job| job.owner == alice.master_pubkey));
+    let avatar = due.iter().find(|job| job.hash == hash(30)).unwrap();
+    assert_eq!(avatar.post, None);
+    let video = due.iter().find(|job| job.hash == hash(20)).unwrap();
+    assert_eq!(video.post.as_ref(), Some(&first.id));
+
+    // Pending and refused blobs are not served; a postponed one is not due.
+    assert_eq!(storage.get_served_media(&hash(10)).await.unwrap(), None);
+    assert!(
+        storage
+            .mark_media_stored(&hash(10), "image/png", 700)
+            .await
+            .unwrap()
+    );
+    assert!(
+        storage
+            .mark_media_stored(&hash(30), "image/jpeg", 300)
+            .await
+            .unwrap()
+    );
+    storage.mark_media_refused(&hash(20), 5).await.unwrap();
+    storage
+        .postpone_media(&hash(21), i64::MAX, true)
+        .await
+        .unwrap();
+    assert!(
+        !storage
+            .mark_media_stored(&hash(99), "image/png", 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        storage
+            .due_media(to_i64(now_millis()), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        storage.media_state(&hash(21)).await,
+        Some(("pending".to_string(), 1, 0))
+    );
+    assert_eq!(
+        storage
+            .get_served_media(&hash(10))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("image/png")
+    );
+    assert_eq!(storage.get_served_media(&hash(20)).await.unwrap(), None);
+    let types = storage
+        .get_media_types(&[hash(10), hash(20), hash(30)])
+        .await
+        .unwrap();
+    assert_eq!(types.len(), 2);
+    assert_eq!(storage.media_bytes().await.unwrap(), 1000);
+    assert_eq!(
+        storage.media_bytes_of(&alice.master_pubkey).await.unwrap(),
+        1000
+    );
+    let cards = storage
+        .get_author_cards(std::slice::from_ref(&alice.master_pubkey))
+        .await
+        .unwrap();
+    assert_eq!(cards[&alice.master_pubkey].avatar, Some(hash(30)));
+
+    // The picture stays while one post names it.
+    storage
+        .apply_tombstones(&alice.master_pubkey, std::slice::from_ref(&first.id))
+        .await
+        .unwrap();
+    let mut removed = storage.take_unreferenced_media().await.unwrap();
+    removed.sort();
+    assert_eq!(removed, [(hash(20), false), (hash(21), false)]);
+    assert!(storage.get_served_media(&hash(10)).await.unwrap().is_some());
+
+    // With its last post gone it is not served from that moment, before its row goes.
+    storage
+        .apply_tombstones(&alice.master_pubkey, std::slice::from_ref(&second.id))
+        .await
+        .unwrap();
+    assert_eq!(storage.get_served_media(&hash(10)).await.unwrap(), None);
+    assert_eq!(
+        storage.take_unreferenced_media().await.unwrap(),
+        [(hash(10), true)]
+    );
+
+    // The avatar goes with the registration.
+    assert!(storage.get_served_media(&hash(30)).await.unwrap().is_some());
+    unregister(&storage, &alice, now + 2).await.unwrap();
+    assert_eq!(storage.get_served_media(&hash(30)).await.unwrap(), None);
+    assert_eq!(
+        storage.take_unreferenced_media().await.unwrap(),
+        [(hash(30), true)]
+    );
+    assert_eq!(storage.media_bytes().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn replies_and_quoted_posts_are_read_for_a_page() {
+    let storage = storage().await;
+    let (alice, bob) = (TestUser::new(1), TestUser::new(2));
+    let now = now_millis();
+    for user in [&alice, &bob] {
+        register(&storage, user, now, Visibility::Public)
+            .await
+            .unwrap();
+    }
+    let post = alice.post("post", now);
+    let late = bob.post_with("late reply", now + 20, Some(&post), None);
+    let early = alice.post_with("early reply", now + 10, Some(&post), None);
+    let quote = bob.post_with("quote", now + 30, None, Some(&post));
+    storage
+        .insert_posts(&alice.master_pubkey, &[post.clone(), early.clone()], 100)
+        .await
+        .unwrap();
+    storage
+        .insert_posts(&bob.master_pubkey, &[late.clone(), quote.clone()], 100)
+        .await
+        .unwrap();
+
+    let replies = storage
+        .get_replies(&post.author, &post.id, 10)
+        .await
+        .unwrap();
+    let ids: Vec<&Id> = replies.iter().map(|reply| &reply.id).collect();
+    assert_eq!(ids, [&early.id, &late.id]);
+    assert_eq!(
+        storage
+            .get_replies(&post.author, &post.id, 1)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let missing = Id::from_bytes([9; Id::LEN]);
+    let keys = [
+        (&post.author, &post.id),
+        (&quote.author, &quote.id),
+        (&post.author, &missing),
+    ];
+    let found = storage.get_posts_by_keys(&keys).await.unwrap();
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+        found[&(post.author.clone(), post.id.clone())].content,
+        "post"
+    );
+
+    // Posts of a user who is no longer public are in neither.
+    unregister(&storage, &bob, now + 1).await.unwrap();
+    assert_eq!(
+        storage
+            .get_replies(&post.author, &post.id, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(storage.get_posts_by_keys(&keys).await.unwrap().len(), 1);
 }

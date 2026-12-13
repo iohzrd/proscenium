@@ -64,11 +64,11 @@ Every device your device connects to receives your IP address.
 Registration with a discovery server is optional, possible for Public and Listed profiles, and can be undone on the Servers page. The setup screen offers registration with discovery.identia.app, which we operate; the option is switched on for Public and Listed profiles and can be switched off before you continue. When you register, the server stores:
 
 - your public key, the time of registration and the time of your last request;
-- your profile: display name, bio, avatar identifier and visibility;
+- your profile: display name, bio, avatar and visibility;
 - the network identifiers of your devices;
-- for a Public profile: your posts, replies, likes and reposts, which the server indexes for search, trending topics and its feed.
+- for a Public profile: your posts, replies, likes and reposts, which the server indexes for search, trending topics and its feed, and the pictures, videos and sounds attached to those posts.
 
-The server makes this data available to anyone who uses its interface. It uses your IP address to limit the request rate and does not write it to its database. When you unregister, the server deletes your profile, device identifiers, posts, likes and reposts. It keeps your public key and the timestamps for 30 days to reject replayed requests, then deletes them.
+The server makes this data available to anyone who uses its interface, and shows it on web pages that anyone can open without the app. To show your avatar and the media of your posts on those pages, the server downloads a copy of them from your devices and stores it. It uses your IP address to limit the request rate and does not write it to its database. When you delete a post, the server deletes the post and its copy of the post's media. When you unregister, the server deletes your profile, device identifiers, posts, likes and reposts, and its copies of your avatar and media. It keeps your public key and the timestamps for 30 days to reject replayed requests, then deletes them.
 
 When you copy a link to a post or a profile of another user, the app asks the discovery servers you added whether they show a page for it, so each of them receives your IP address and learns which post or profile the link is for. For your own posts and profile the app asks no server.
 

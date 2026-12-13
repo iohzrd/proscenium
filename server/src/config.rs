@@ -11,6 +11,8 @@ pub struct Config {
     pub sync: SyncConfig,
     #[serde(default)]
     pub trending: TrendingConfig,
+    #[serde(default)]
+    pub media: MediaConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,6 +82,47 @@ pub struct TrendingConfig {
     pub recompute_interval_minutes: u64,
     #[serde(default = "default_trending_window")]
     pub window_hours: u64,
+}
+
+/// The media of posts and the avatars, which the server fetches from the users' devices
+/// and serves to its web pages.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MediaConfig {
+    /// Whether media is fetched and served. Without it the pages name the files and
+    /// show no picture.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// The largest file fetched, in MiB.
+    #[serde(default = "default_media_file_mb")]
+    pub max_file_mb: u64,
+    /// The most media stored for one user, in MiB.
+    #[serde(default = "default_media_user_mb")]
+    pub max_user_mb: u64,
+    /// The most media stored in all, in MiB.
+    #[serde(default = "default_media_total_mb")]
+    pub max_total_mb: u64,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_file_mb: default_media_file_mb(),
+            max_user_mb: default_media_user_mb(),
+            max_total_mb: default_media_total_mb(),
+        }
+    }
+}
+
+fn default_media_file_mb() -> u64 {
+    (protocol::MAX_BLOB_SIZE / (1024 * 1024)) as u64
+}
+fn default_media_user_mb() -> u64 {
+    500
+}
+fn default_media_total_mb() -> u64 {
+    20 * 1024
 }
 
 fn default_name() -> String {

@@ -186,7 +186,7 @@ adb logcat -s proscenium
 
 ## Discovery Server
 
-A self-hosted server binary (`server/`) that adds opt-in search, trending and a user directory. A user registers with a request signed by the master key; the server verifies the signature, the timestamp, and that the request names this server. The server then subscribes to the user's gossip topic, syncs the user's posts, and indexes them in SQLite with FTS5. It stores and serves content only for users whose registration and profile are both Public. Every `interval_minutes` the server syncs each Public user, at most `max_concurrent_syncs` at once. After a failed sync a user is not synced again for 5 minutes, doubling per further failure up to 6 hours. A registration without an accepted signed request or completed sync for `registration_expiry_days` (30) is deactivated; a later profile update is answered 410, and the client registers again with its stored visibility. The client sends its profile to each server it is registered with at least weekly, so an active device keeps its registration. A 404 (no registration, as after an unregistration from another device of the user) records the server as not registered. The profile setup screen offers to add and register with `https://discovery.identia.app`; the option starts switched on for Public and Listed profiles and is unavailable for Private ones, which servers refuse.
+A self-hosted server binary (`server/`) that adds opt-in search, trending and a user directory. A user registers with a request signed by the master key; the server verifies the signature, the timestamp, and that the request names this server. The server then subscribes to the user's gossip topic, syncs the user's posts, and indexes them in SQLite with FTS5. It stores and serves posts only for users whose registration and profile are both Public; of a Listed user it shows the profile with the avatar. Every `interval_minutes` the server syncs each Public user, at most `max_concurrent_syncs` at once. After a failed sync a user is not synced again for 5 minutes, doubling per further failure up to 6 hours. A registration without an accepted signed request or completed sync for `registration_expiry_days` (30) is deactivated; a later profile update is answered 410, and the client registers again with its stored visibility. The client sends its profile to each server it is registered with at least weekly, so an active device keeps its registration. A 404 (no registration, as after an unregistration from another device of the user) records the server as not registered. The profile setup screen offers to add and register with `https://discovery.identia.app`; the option starts switched on for Public and Listed profiles and is unavailable for Private ones, which servers refuse.
 
 The server is an overlay. Users who never connect to a server lose nothing. Clients verify the signatures of posts a server returns and discard posts that do not verify.
 
@@ -205,8 +205,19 @@ A `config.toml` is required; unknown keys are errors. `[server] public_url` is m
 | `[limits]` | `max_registered_users` (10,000), `max_posts_per_user`, `retention_days`, `registration_expiry_days` (30; 0 never), `max_concurrent_requests`, `max_reports_per_hour` (60; 0 closes reporting) |
 | `[sync]` | `interval_minutes`, `startup_sync`, `max_concurrent_syncs` |
 | `[trending]` | `recompute_interval_minutes`, `window_hours` |
+| `[media]` | `enabled` (true), `max_file_mb` (50), `max_user_mb` (500), `max_total_mb` (20480) |
 
 The server speaks plain HTTP/1. Terminate TLS in a reverse proxy.
+
+### Pages and media
+
+The pages are HTML written by the server itself, styled like the app, without scripts. A post page shows the post with the post it replies to above it and up to 100 replies below; quoted and reposted posts are shown inside the post that names them, if the server has them.
+
+With `[media] enabled`, the server fetches the avatars of registered users and the attachments of stored posts, with the posters of videos, from the devices registered for the user who names them, and serves them at `/media/{hash}`. It asks at most 3 of the user's devices, first the one the attachment's ticket names if that is a device of the user. The device proves a blob's size before any content is sent, and iroh-blobs verifies the content against the hash. A blob over `max_file_mb` is not fetched. A blob waits while the user's media would exceed `max_user_mb` or all media `max_total_mb`, and is tried again hourly. A blob whose devices do not answer is tried again after 5 minutes, doubling up to 6 hours.
+
+The content type is read from the first bytes of the file, never from the post. Only JPEG, PNG, GIF, WebP and AVIF pictures, MP4 and WebM videos and MP3, AAC, Ogg, FLAC, WAV and M4A sounds are kept; any other attachment is discarded after the fetch and shown on the page by name and size only. Media responses carry `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`.
+
+A file is served only while a stored post or the profile of an active registration names it, so a deleted post, an unregistration, `remove-post` and `ban` take its media off the pages at once. The files are in `<data_dir>/media`; those nothing names any more are deleted by the running server when its next round of fetches starts (rounds are 20 seconds apart), and by `remove-post` and `ban` before they return. With `enabled = false` nothing is fetched or served and the pages show attachments by name and size.
 
 ### Policies, reports and removal
 
@@ -257,14 +268,15 @@ Builds the binary, stops unless the host's glibc provides the versions the binar
 - `GET /api/v1/posts/search?q=` -- Full-text post search
 - `GET /api/v1/posts/{author}/{id}/interactions` -- Interactions of one post
 - `POST /api/v1/reports` -- Report a user or a post to the operator (`target`, optional `post`, `reason`, optional `details` and `contact`; 429 at the hourly limit)
-- HTML pages: `/`, `/users`, `/user/{pubkey}`, `/post/{author}/{id}`, `/trending`, `/report`, `/terms`, `/privacy`, `/child-safety`, `/data-deletion`. The post and user pages carry Open Graph tags, so a shared link shows the author and the text, and an "Open in app" link (`proscenium://post/...`, `proscenium://profile/...?transport=<the user's first device>`).
+- `GET /media/{hash}` -- A fetched picture, video or sound (byte ranges supported; 404 unless a stored post or an active profile names it)
+- HTML pages: `/`, `/users`, `/user/{pubkey}`, `/post/{author}/{id}`, `/trending`, `/report`, `/terms`, `/privacy`, `/child-safety`, `/data-deletion`. The post and user pages carry Open Graph tags, so a shared link shows the author, the text and the post's first picture or the avatar, and an "Open in app" link (`proscenium://post/...`, `proscenium://profile/...?transport=<the user's first device>`).
 
 Signed requests are rejected if the timestamp is more than 5 minutes from the server clock or not greater than the last accepted timestamp of that user.
 
 ### Registration Visibility
 
-- **Public** -- Profile and posts are stored and served. At `max_posts_per_user` the newest posts are kept: the server requests only posts at or after its oldest kept post and its retention floor. Signed deletions of posts and interactions are kept, so a replayed original is not stored again.
-- **Listed** -- Profile is in the directory; posts are not stored.
+- **Public** -- Profile, posts and their media are stored and served. At `max_posts_per_user` the newest posts are kept: the server requests only posts at or after its oldest kept post and its retention floor. Signed deletions of posts and interactions are kept, so a replayed original is not stored again.
+- **Listed** -- Profile is in the directory, with the avatar; posts are not stored.
 - **Private** -- Rejected. A Private profile received later removes the registration.
 
 ## Direct Messaging

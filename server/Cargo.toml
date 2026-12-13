@@ -13,13 +13,17 @@ path = "src/main.rs"
 protocol = { path = "../crates/protocol", features = ["sqlx"] }
 iroh = { workspace = true }
 iroh-gossip = { workspace = true }
+# The client side of the blob protocol only: media is fetched into files, not into a
+# blob store.
+iroh-blobs = { version = "0.105.0", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = "1"
 tokio = { workspace = true, features = ["full"] }
 axum = "0.8"
 tower = { version = "0.5", features = ["limit"] }
-tower-http = { version = "0.7", features = ["cors", "set-header", "timeout", "trace"] }
+tower-http = { version = "0.7", features = ["cors", "fs", "set-header", "timeout", "trace"] }
+mime = "0.3"
 sqlx = { workspace = true }
 clap = { version = "4", features = ["derive"] }
 toml = "1"

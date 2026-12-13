@@ -4,6 +4,9 @@ mod api_tests;
 mod config;
 mod content;
 mod ingestion;
+mod media;
+#[cfg(test)]
+mod media_tests;
 mod node;
 mod operator;
 #[cfg(test)]
@@ -212,7 +215,7 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("database opened at {}", db_path.display());
 
     if let Some(command) = cli.command {
-        let output = operator::run(&storage, command).await?;
+        let output = operator::run(&storage, &data_dir, command).await?;
         print!("{output}");
         return Ok(());
     }
@@ -222,6 +225,27 @@ async fn main() -> anyhow::Result<()> {
 
     let node = node::Node::start(&data_dir).await?;
     tracing::info!("iroh node started");
+
+    let media_files = if config.media.enabled {
+        let files = media::MediaFiles::open(&data_dir)?;
+        media::MediaWorker::new(
+            node.endpoint.clone(),
+            storage.clone(),
+            files.clone(),
+            &config.media,
+        )
+        .start();
+        tracing::info!(
+            "media: fetched and served, at most {} MiB a file, {} MiB a user, {} MiB in all",
+            config.media.max_file_mb,
+            config.media.max_user_mb,
+            config.media.max_total_mb
+        );
+        Some(files)
+    } else {
+        tracing::info!("media: not fetched");
+        None
+    };
 
     let ingestion_mgr = ingestion::IngestionManager::new(&node, storage.clone(), &config);
     ingestion_mgr.start(config.sync.startup_sync).await;
@@ -261,6 +285,7 @@ async fn main() -> anyhow::Result<()> {
         storage,
         config: Arc::new(config),
         ingestion: ingestion_mgr.clone(),
+        media: media_files,
         start_time: std::time::Instant::now(),
     };
 

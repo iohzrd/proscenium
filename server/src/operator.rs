@@ -1,12 +1,16 @@
 //! The operator's commands (`Command`): reading reports and removing users and posts.
 
 use crate::Command;
+use crate::media::{MediaFiles, remove_unreferenced};
 use crate::storage::{Storage, StoredReport};
 use std::fmt::Write;
+use std::path::Path;
 
-/// Run `command` on `storage` and return what it prints.
-pub async fn run(storage: &Storage, command: Command) -> anyhow::Result<String> {
+/// Run `command` on `storage` and return what it prints. The media files of what a
+/// command removes are deleted from `data_dir` before it returns.
+pub async fn run(storage: &Storage, data_dir: &Path, command: Command) -> anyhow::Result<String> {
     let mut out = String::new();
+    let removes = matches!(command, Command::Ban { .. } | Command::RemovePost { .. });
     match command {
         Command::Reports { all } => {
             let reports = storage.list_reports(all).await?;
@@ -61,6 +65,14 @@ pub async fn run(storage: &Storage, command: Command) -> anyhow::Result<String> 
                     "post {id} of {author} was not stored; it is refused from now on"
                 )?;
             }
+        }
+    }
+    if removes {
+        // The pages stop serving the media with the removal; this deletes the files.
+        let files = MediaFiles::open(data_dir)?;
+        let deleted = remove_unreferenced(storage, &files).await?;
+        if deleted > 0 {
+            writeln!(out, "media files deleted: {deleted}")?;
         }
     }
     Ok(out)
@@ -125,7 +137,7 @@ fn utc(timestamp_ms: i64) -> String {
 mod tests {
     use super::*;
     use crate::storage::{ChangeError, RegistrationChange, RegistrationPolicy, Rejection};
-    use crate::test_util::TestUser;
+    use crate::test_util::{TestUser, attachment};
     use protocol::{Post, ReportReason, ReportRequest, Visibility, now_millis};
 
     const OPEN: RegistrationPolicy = RegistrationPolicy {
@@ -144,6 +156,14 @@ mod tests {
             Err(ChangeError::Rejected(rejection)) => Some(rejection),
             Err(ChangeError::Storage(e)) => panic!("{e}"),
         }
+    }
+
+    /// Run `command` with a data directory of its own.
+    async fn run_in(storage: &Storage, command: Command) -> anyhow::Result<String> {
+        let dir = crate::test_util::temp_dir("operator");
+        let result = run(storage, &dir, command).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        result
     }
 
     async fn insert(storage: &Storage, post: &Post) {
@@ -191,7 +211,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let listed = run(&storage, Command::Reports { all: false })
+        let listed = run_in(&storage, Command::Reports { all: false })
             .await
             .unwrap();
         assert!(listed.contains(&format!("#{id}  ")), "{listed}");
@@ -207,7 +227,7 @@ mod tests {
             "{listed}"
         );
 
-        let removed = run(
+        let removed = run_in(
             &storage,
             Command::RemovePost {
                 author: user.master_pubkey.clone(),
@@ -234,15 +254,17 @@ mod tests {
                 .is_none()
         );
 
-        let resolved = run(&storage, Command::Resolve { ids: vec![id, 999] })
+        let resolved = run_in(&storage, Command::Resolve { ids: vec![id, 999] })
             .await
             .unwrap();
         assert_eq!(resolved, "1 of 2 reports marked as resolved\n");
-        let open = run(&storage, Command::Reports { all: false })
+        let open = run_in(&storage, Command::Reports { all: false })
             .await
             .unwrap();
         assert_eq!(open, "no reports\n");
-        let all = run(&storage, Command::Reports { all: true }).await.unwrap();
+        let all = run_in(&storage, Command::Reports { all: true })
+            .await
+            .unwrap();
         assert!(all.contains("resolved 20"), "{all}");
     }
 
@@ -297,7 +319,7 @@ mod tests {
         insert(&storage, &user.post("hello", now)).await;
         assert_eq!(storage.get_feed(10, None, None).await.unwrap().len(), 1);
 
-        let out = run(
+        let out = run_in(
             &storage,
             Command::Ban {
                 pubkey: pubkey.clone(),
@@ -309,7 +331,7 @@ mod tests {
         assert!(out.contains("registration and content deleted"), "{out}");
         assert!(storage.get_user_info(&pubkey).await.unwrap().is_none());
         assert!(storage.get_feed(10, None, None).await.unwrap().is_empty());
-        let banned = run(&storage, Command::Banned).await.unwrap();
+        let banned = run_in(&storage, Command::Banned).await.unwrap();
         assert!(banned.contains(&pubkey.to_string()), "{banned}");
         assert!(banned.contains("\"spam\""), "{banned}");
 
@@ -321,8 +343,51 @@ mod tests {
         let unban = Command::Unban {
             pubkey: pubkey.clone(),
         };
-        let out = run(&storage, unban).await.unwrap();
+        let out = run_in(&storage, unban).await.unwrap();
         assert!(out.contains("may register again"), "{out}");
         assert_eq!(register(&storage, &user, now + 2).await, None);
+    }
+
+    #[tokio::test]
+    async fn removing_a_post_or_a_user_deletes_their_media_files() {
+        let storage = Storage::open_in_memory().await.unwrap();
+        let dir = crate::test_util::temp_dir("operator-media");
+        let files = MediaFiles::open(&dir).unwrap();
+        let user = TestUser::new(1);
+        let now = now_millis();
+        assert_eq!(register(&storage, &user, now).await, None);
+        let first = user.post_with_media("one", now, vec![attachment(10, "a.jpg", false)]);
+        let second = user.post_with_media("two", now + 1, vec![attachment(20, "b.jpg", false)]);
+        insert(&storage, &first).await;
+        insert(&storage, &second).await;
+        storage.queue_named_media().await.unwrap();
+        for post in [&first, &second] {
+            let hash = &post.media[0].hash;
+            files.write(hash, b"picture").await.unwrap();
+            assert!(
+                storage
+                    .mark_media_stored(hash, "image/jpeg", 7)
+                    .await
+                    .unwrap()
+            );
+        }
+
+        let remove = Command::RemovePost {
+            author: user.master_pubkey.clone(),
+            id: first.id.clone(),
+        };
+        let out = run(&storage, &dir, remove).await.unwrap();
+        assert!(out.contains("media files deleted: 1"), "{out}");
+        assert!(!files.path(&first.media[0].hash).exists());
+        assert!(files.path(&second.media[0].hash).exists());
+
+        let ban = Command::Ban {
+            pubkey: user.master_pubkey.clone(),
+            reason: String::new(),
+        };
+        let out = run(&storage, &dir, ban).await.unwrap();
+        assert!(out.contains("media files deleted: 1"), "{out}");
+        assert!(!files.path(&second.media[0].hash).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
