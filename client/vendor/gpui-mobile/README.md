@@ -112,6 +112,14 @@ app. This copy is moved to 0.3.16.
   `GpuiActivity.onBackPressed` moves the task to the back rather than finishing the
   activity: the event loop runs GPUI once per process, and an activity created again
   in the same process failed to start it (`must construct App on main thread`).
+- **Later upstream commits.** Taken from upstream after the commit above: `f08d264`
+  (2026-12-10), which opens `libandroid.so` to find `ANativeWindow_setFrameRate*`
+  (looked up in the default namespace they were not found, so the request for a high
+  frame rate was skipped), asks for the display's highest refresh rate at the current
+  resolution, and gives the frame pacer and `refresh_interval` the active rate, read
+  again on resume and on a configuration change. Its `device_api_level` is left out,
+  see **API level** below. From `391d8b5`, only this: a clipboard item without text is
+  not written, where it replaced the clip with an empty string.
 - **API level.** `request_high_frame_rate` reads the device's API level with
   `AndroidApp::sdk_version()` (the `ro.build.version.sdk` property). Upstream calls
   `android_get_device_api_level`, which libc exports only from API 29 (the NDK's

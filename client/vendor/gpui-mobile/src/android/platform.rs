@@ -1286,10 +1286,11 @@ impl Platform for AndroidPlatform {
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
-        self.state
-            .lock()
-            .clipboard
-            .write(item.text().unwrap_or_default());
+        // An item without text (an image) is left out: writing it would replace the
+        // clip with an empty string.
+        if let Some(text) = item.text() {
+            self.state.lock().clipboard.write(text);
+        }
     }
 
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
