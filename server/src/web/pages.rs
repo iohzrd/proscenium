@@ -1,4 +1,5 @@
 use super::layout;
+use super::report::report_href;
 use crate::api::{AppState, clamp_offset, internal_error};
 use crate::content::{extract_hashtags, fts_query, normalize_hashtag};
 use crate::storage::PostStats;
@@ -205,6 +206,7 @@ async fn user_page(
                     span { strong { (user.post_count) } " posts" }
                 }
                 span { "Joined " (layout::format_time(u64::try_from(user.registered_at).unwrap_or(0))) }
+                a.report-link href=(report_href(&user.pubkey, None)) rel="nofollow" { "Report" }
             }
         }
         @if !is_public {
@@ -255,6 +257,9 @@ async fn post_page(
         (render_posts(posts, &names, &stats))
         div.post-meta {
             span { "Posted " (layout::format_time(post.timestamp)) }
+            a.report-link href=(report_href(&post.author, Some(&post.id))) rel="nofollow" {
+                "Report"
+            }
         }
     };
 

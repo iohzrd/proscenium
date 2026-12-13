@@ -41,8 +41,15 @@ impl Reply {
 
 impl TestApp {
     async fn new(extra_config: &str) -> Self {
+        Self::with_server_config("", extra_config).await
+    }
+
+    /// `server_config` holds lines of the `[server]` section, `extra_config` further
+    /// sections.
+    async fn with_server_config(server_config: &str, extra_config: &str) -> Self {
         let config = Config::parse(&format!(
-            "[server]\npublic_url = \"{URL}\"\n[sync]\nstartup_sync = false\n{extra_config}"
+            "[server]\npublic_url = \"{URL}\"\n{server_config}[sync]\nstartup_sync = false\n\
+             {extra_config}"
         ))
         .unwrap();
         let storage = Arc::new(Storage::open_in_memory().await.unwrap());
@@ -87,6 +94,19 @@ impl TestApp {
             .uri(path)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(serde_json::to_vec(body).unwrap()))
+            .unwrap();
+        self.send(request).await
+    }
+
+    /// Send `fields` as the form of a page of this server.
+    async fn send_form(&self, path: &str, fields: &[(&str, &str)]) -> Reply {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields)
+            .finish();
+        let request = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::from(body))
             .unwrap();
         self.send(request).await
     }
@@ -464,6 +484,221 @@ async fn response_headers() {
             .get(header::ACCESS_CONTROL_ALLOW_METHODS)
             .is_none()
     );
+
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn policy_pages_show_the_documents_and_the_contact() {
+    let app = TestApp::new("").await;
+    for (path, title) in [
+        ("/terms", "Terms of Use"),
+        ("/privacy", "Privacy Policy"),
+        ("/child-safety", "Child Safety Standards"),
+        ("/data-deletion", "Deleting Your Data"),
+    ] {
+        let page = app.get(path).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        assert!(page.body.contains(&format!("<h1>{title}</h1>")), "{path}");
+        assert!(!page.body.contains("[CONTACT EMAIL]"), "{path}");
+        assert!(page.headers.get(header::CONTENT_SECURITY_POLICY).is_some());
+    }
+    // Every page links to the documents and to the report form.
+    let home = app.get("/").await;
+    for path in [
+        "/terms",
+        "/privacy",
+        "/child-safety",
+        "/data-deletion",
+        "/report",
+    ] {
+        assert!(home.body.contains(&format!("href=\"{path}\"")), "{path}");
+    }
+    app.shutdown().await;
+
+    let app = TestApp::with_server_config("contact = \"operator@server.test\"\n", "").await;
+    let page = app.get("/child-safety").await;
+    assert!(page.body.contains("operator@server.test"), "{}", page.body);
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_report_form_stores_a_report() {
+    let app = TestApp::new("").await;
+    let user = TestUser::new(1);
+    let pk = user.master_pubkey.to_string();
+    let now = now_millis();
+    let request = user.registration(URL, now, Visibility::Public, None);
+    let reply = app.send_json(Method::POST, REGISTER, &request).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    let post = user.post("hello", now);
+    app.storage
+        .insert_posts(&post.author, std::slice::from_ref(&post), 100)
+        .await
+        .unwrap();
+    let post_id = post.id.to_string();
+
+    // The post and the profile link to the form, which arrives filled in.
+    let link = format!("/report?user={pk}&amp;post={post_id}");
+    let page = app.get(&format!("/post/{pk}/{post_id}")).await;
+    assert!(page.body.contains(&link), "{}", page.body);
+    let page = app.get(&format!("/user/{pk}")).await;
+    assert!(page.body.contains(&format!("href=\"/report?user={pk}\"")));
+    let form = app.get(&format!("/report?user={pk}&post={post_id}")).await;
+    assert_eq!(form.status, StatusCode::OK);
+    assert!(
+        form.body.contains(&format!("value=\"{pk}\"")),
+        "{}",
+        form.body
+    );
+    assert!(form.body.contains(&format!("value=\"{post_id}\"")));
+    assert!(form.body.contains("value=\"child-safety\""));
+    let csp = form.headers.get(header::CONTENT_SECURITY_POLICY).unwrap();
+    assert!(csp.to_str().unwrap().contains("form-action 'self'"));
+
+    // A form with a mistake comes back with what is wrong and what was typed.
+    let fields = [
+        ("user", pk.as_str()),
+        ("post", post_id.as_str()),
+        ("reason", ""),
+        ("details", "typed <before>"),
+    ];
+    let reply = app.send_form("/report", &fields).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(reply.body.contains("Choose a reason."), "{}", reply.body);
+    assert!(
+        reply.body.contains("typed &lt;before&gt;"),
+        "{}",
+        reply.body
+    );
+    let reply = app
+        .send_form("/report", &[("user", "nobody"), ("reason", "spam")])
+        .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(reply.body.contains("public key of the user is not valid"));
+    let long = "x".repeat(protocol::MAX_REPORT_DETAILS + 1);
+    let fields = [
+        ("user", pk.as_str()),
+        ("reason", "spam"),
+        ("details", &long),
+    ];
+    let reply = app.send_form("/report", &fields).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(reply.body.contains("too long"), "{}", reply.body);
+    assert!(app.storage.list_reports(true).await.unwrap().is_empty());
+
+    // A form filled in by a program, and one sent by another site's page, store nothing.
+    let fields = [
+        ("user", pk.as_str()),
+        ("reason", "spam"),
+        ("website", "https://spam.test"),
+    ];
+    let reply = app.send_form("/report", &fields).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    let request = Request::post("/report")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::from(format!("user={pk}&reason=spam")))
+        .unwrap();
+    assert_eq!(app.send(request).await.status, StatusCode::FORBIDDEN);
+    assert!(app.storage.list_reports(true).await.unwrap().is_empty());
+
+    let fields = [
+        ("user", pk.as_str()),
+        ("post", post_id.as_str()),
+        ("reason", "harassment"),
+        ("details", "  what happened \n"),
+        ("contact", "me@reporter.test"),
+    ];
+    let reply = app.send_form("/report", &fields).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(reply.headers.get(header::LOCATION).unwrap(), "/report/sent");
+    let sent = app.get("/report/sent").await;
+    assert_eq!(sent.status, StatusCode::OK);
+    assert!(sent.body.contains("Report received"));
+
+    let reports = app.storage.list_reports(false).await.unwrap();
+    assert_eq!(reports.len(), 1);
+    let report = &reports[0];
+    assert_eq!(report.target_pubkey, user.master_pubkey);
+    assert_eq!(report.target_post_id.as_ref(), Some(&post.id));
+    assert_eq!(report.reason, "harassment");
+    assert_eq!(report.details, "what happened");
+    assert_eq!(report.contact, "me@reporter.test");
+    assert_eq!(report.source, "web");
+
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reports_api_stores_reports_up_to_the_hourly_limit() {
+    let app = TestApp::new("[limits]\nmax_reports_per_hour = 2\n").await;
+    let target = TestUser::new(1).master_pubkey;
+    const REPORTS: &str = "/api/v1/reports";
+
+    let report = serde_json::json!({ "target": target, "reason": "child-safety" });
+    let reply = app.send_json(Method::POST, REPORTS, &report).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    assert!(
+        reply
+            .headers
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none()
+    );
+
+    let unknown = serde_json::json!({ "target": target, "reason": "boring" });
+    let reply = app.send_json(Method::POST, REPORTS, &unknown).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let long = serde_json::json!({
+        "target": target,
+        "reason": "spam",
+        "contact": "x".repeat(protocol::MAX_REPORT_CONTACT + 1),
+    });
+    let reply = app.send_json(Method::POST, REPORTS, &long).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    let huge = serde_json::json!({
+        "target": target,
+        "reason": "spam",
+        "details": "x".repeat(32 * 1024),
+    });
+    let reply = app.send_json(Method::POST, REPORTS, &huge).await;
+    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let reply = app.send_json(Method::POST, REPORTS, &report).await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    let reply = app.send_json(Method::POST, REPORTS, &report).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        reply.body
+    );
+    // The form answers the same way and keeps what was typed.
+    let pk = target.to_string();
+    let fields = [
+        ("user", pk.as_str()),
+        ("reason", "spam"),
+        ("details", "kept"),
+    ];
+    let reply = app.send_form("/report", &fields).await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(reply.body.contains("Too many reports"), "{}", reply.body);
+    assert!(reply.body.contains("kept"));
+
+    let reports = app.storage.list_reports(false).await.unwrap();
+    assert_eq!(reports.len(), 2);
+    assert!(
+        reports
+            .iter()
+            .all(|r| r.source == "api" && r.reason == "child-safety")
+    );
+
+    // A removed user is refused at registration.
+    let user = TestUser::new(1);
+    app.storage.ban_user(&user.master_pubkey, "").await.unwrap();
+    let request = user.registration(URL, now_millis(), Visibility::Public, None);
+    let reply = app.send_json(Method::POST, REGISTER, &request).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
 
     app.shutdown().await;
 }

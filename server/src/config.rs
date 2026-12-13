@@ -29,6 +29,10 @@ pub struct ServerConfig {
     pub public_url: String,
     #[serde(default = "default_true")]
     pub registration_open: bool,
+    /// How to reach the operator, usually an email address. The policy pages show it in
+    /// place of `[CONTACT EMAIL]`.
+    #[serde(default)]
+    pub contact: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,6 +55,10 @@ pub struct LimitsConfig {
     /// Maximum number of HTTP requests handled at the same time.
     #[serde(default = "default_max_requests")]
     pub max_concurrent_requests: usize,
+    /// Maximum number of reports stored within an hour, from the report form and the
+    /// reports API together. 0 closes both.
+    #[serde(default = "default_max_reports")]
+    pub max_reports_per_hour: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,6 +106,9 @@ fn default_max_posts() -> u32 {
 fn default_max_requests() -> usize {
     256
 }
+fn default_max_reports() -> u32 {
+    60
+}
 fn default_sync_interval() -> u64 {
     5
 }
@@ -119,6 +130,7 @@ impl Default for LimitsConfig {
             retention_days: 0,
             registration_expiry_days: default_registration_expiry_days(),
             max_concurrent_requests: default_max_requests(),
+            max_reports_per_hour: default_max_reports(),
         }
     }
 }

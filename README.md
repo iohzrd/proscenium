@@ -200,12 +200,29 @@ A `config.toml` is required; unknown keys are errors. `[server] public_url` is m
 
 | Section | Keys |
 | --- | --- |
-| `[server]` | `name`, `description`, `listen_addr`, `data_dir`, `public_url`, `registration_open` |
-| `[limits]` | `max_registered_users` (10,000), `max_posts_per_user`, `retention_days`, `registration_expiry_days` (30; 0 never), `max_concurrent_requests` |
+| `[server]` | `name`, `description`, `listen_addr`, `data_dir`, `public_url`, `registration_open`, `contact` (the operator's address on the policy pages) |
+| `[limits]` | `max_registered_users` (10,000), `max_posts_per_user`, `retention_days`, `registration_expiry_days` (30; 0 never), `max_concurrent_requests`, `max_reports_per_hour` (60; 0 closes reporting) |
 | `[sync]` | `interval_minutes`, `startup_sync`, `max_concurrent_syncs` |
 | `[trending]` | `recompute_interval_minutes`, `window_hours` |
 
 The server speaks plain HTTP/1. Terminate TLS in a reverse proxy.
+
+### Policies, reports and removal
+
+The server shows the documents of `docs/` as pages: `/terms`, `/privacy`, `/child-safety` and `/data-deletion`, with `server.contact` in place of `[CONTACT EMAIL]`. The documents are written for discovery.identia.app; an operator of another server replaces them with their own before building.
+
+Anyone can report a user or a post at `/report`, which every post and profile page links to, or with `POST /api/v1/reports`. A report is not signed and names no reporter beyond the contact address the reporter chooses to give. The server stores at most `max_reports_per_hour` reports within an hour from everyone together; it does not see client addresses, so a limit per address belongs in the reverse proxy. The operator reads and acts on reports with commands of the same binary, which work on the database of the data directory and exit, also while the server runs:
+
+```bash
+proscenium-server --config config.toml reports            # open reports; --all includes resolved ones
+proscenium-server --config config.toml resolve 3 4        # mark reports as resolved
+proscenium-server --config config.toml remove-post <author> <id>
+proscenium-server --config config.toml ban <pubkey> --reason "..."
+proscenium-server --config config.toml unban <pubkey>
+proscenium-server --config config.toml banned             # the removed users
+```
+
+`remove-post` deletes one post and refuses it from then on, as a deletion signed by its author does. `ban` deletes the user's registration, posts and interactions and refuses a new registration with status 403; a running server stops following the user at its next periodic sync. Neither reaches the devices of other users or other servers.
 
 ### Provisioning
 
@@ -213,7 +230,7 @@ The server speaks plain HTTP/1. Terminate TLS in a reverse proxy.
 PROVISION_HOST=root@host PUBLIC_HOSTNAME=discovery.example.org scripts/provision-server.sh
 ```
 
-Prepares a fresh Debian or Ubuntu host once: installs Caddy from its package repository as the TLS reverse proxy (it obtains the certificate when the name resolves to the host), opens 80, 443 and UDP in ufw if ufw is active, creates the `proscenium` user, `/opt/proscenium` with a config whose `public_url` is `https://$PUBLIC_HOSTNAME` and whose server listens on `127.0.0.1:3000`, and the systemd unit, then installs and starts the server and checks that it answers. Nothing on the host changes unless its glibc provides the versions the binary needs (`scripts/check-glibc.sh`, which reads the binary with `objdump` from binutils). An existing config, binary or database is kept. Optional: `PROVISION_SSH_KEY`, `SERVER_NAME`, `SERVER_DESCRIPTION`, `DEPLOY_DIR`, `DEPLOY_SERVICE`, `SERVER_PORT`.
+Prepares a fresh Debian or Ubuntu host once: installs Caddy from its package repository as the TLS reverse proxy (it obtains the certificate when the name resolves to the host), opens 80, 443 and UDP in ufw if ufw is active, creates the `proscenium` user, `/opt/proscenium` with a config whose `public_url` is `https://$PUBLIC_HOSTNAME` and whose server listens on `127.0.0.1:3000`, and the systemd unit, then installs and starts the server and checks that it answers. Nothing on the host changes unless its glibc provides the versions the binary needs (`scripts/check-glibc.sh`, which reads the binary with `objdump` from binutils). An existing config, binary or database is kept. Optional: `PROVISION_SSH_KEY`, `SERVER_NAME`, `SERVER_DESCRIPTION`, `SERVER_CONTACT`, `DEPLOY_DIR`, `DEPLOY_SERVICE`, `SERVER_PORT`.
 
 ### Deploying
 
@@ -238,7 +255,8 @@ Builds the binary, stops unless the host's glibc provides the versions the binar
 - `GET /api/v1/users/{pubkey}/devices` -- Transport NodeIds of a registered user (404 without an active registration)
 - `GET /api/v1/posts/search?q=` -- Full-text post search
 - `GET /api/v1/posts/{author}/{id}/interactions` -- Interactions of one post
-- HTML pages: `/`, `/users`, `/user/{pubkey}`, `/post/{author}/{id}`, `/trending`
+- `POST /api/v1/reports` -- Report a user or a post to the operator (`target`, optional `post`, `reason`, optional `details` and `contact`; 429 at the hourly limit)
+- HTML pages: `/`, `/users`, `/user/{pubkey}`, `/post/{author}/{id}`, `/trending`, `/report`, `/terms`, `/privacy`, `/child-safety`, `/data-deletion`
 
 Signed requests are rejected if the timestamp is more than 5 minutes from the server clock or not greater than the last accepted timestamp of that user.
 

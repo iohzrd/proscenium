@@ -13,8 +13,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
+mod moderation;
 #[cfg(test)]
 mod tests;
+
+pub use moderation::StoredReport;
 
 pub struct Storage {
     pool: SqlitePool,
@@ -106,6 +109,8 @@ pub enum Rejection {
     UserLimitReached,
     /// Private visibility was requested.
     PrivateVisibility,
+    /// The operator removed the user (`Storage::ban_user`).
+    Removed,
 }
 
 impl std::fmt::Display for Rejection {
@@ -117,6 +122,7 @@ impl std::fmt::Display for Rejection {
             Self::RegistrationClosed => "registration is closed",
             Self::UserLimitReached => "registration limit reached",
             Self::PrivateVisibility => "private users cannot register with servers",
+            Self::Removed => "this server removed the user and does not accept the registration",
         })
     }
 }
@@ -373,6 +379,10 @@ impl Storage {
             "008_protocol_v4_posts",
             include_str!("../migrations/008_protocol_v4_posts.sql"),
         ),
+        (
+            "009_moderation",
+            include_str!("../migrations/009_moderation.sql"),
+        ),
     ];
 
     pub async fn open(path: &Path) -> anyhow::Result<Self> {
@@ -586,6 +596,9 @@ impl Storage {
             RegistrationChange::Register(req) => {
                 if req.visibility == Visibility::Private {
                     return Err(Rejection::PrivateVisibility.into());
+                }
+                if Self::is_banned(&mut tx, pubkey).await? {
+                    return Err(Rejection::Removed.into());
                 }
                 if !was_active {
                     if !policy.registration_open {

@@ -17,6 +17,7 @@
 #   PROVISION_SSH_KEY  ssh private key file (default: ssh's own key selection)
 #   SERVER_NAME        name shown to clients (default: the host name)
 #   SERVER_DESCRIPTION description shown to clients (default: empty)
+#   SERVER_CONTACT     the operator's address on the policy pages (default: none)
 #   DEPLOY_DIR         install directory (default: /opt/proscenium)
 #   DEPLOY_SERVICE     systemd unit name (default: proscenium)
 #   SERVER_PORT        loopback port of the server behind Caddy (default: 3000)
@@ -26,6 +27,7 @@ set -euo pipefail
 : "${PUBLIC_HOSTNAME:?set PUBLIC_HOSTNAME to the DNS name of the server}"
 SERVER_NAME="${SERVER_NAME:-$PUBLIC_HOSTNAME}"
 SERVER_DESCRIPTION="${SERVER_DESCRIPTION:-}"
+SERVER_CONTACT="${SERVER_CONTACT:-}"
 DEPLOY_DIR="${DEPLOY_DIR:-/opt/proscenium}"
 DEPLOY_SERVICE="${DEPLOY_SERVICE:-proscenium}"
 SERVER_PORT="${SERVER_PORT:-3000}"
@@ -79,7 +81,8 @@ scp ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} "$BINARY" "$PROVISION_HOST:$REMOTE_TMP/prosc
 
 echo "Provisioning $PROVISION_HOST..."
 remote "bash -s -- $(quote "$REMOTE_TMP" "$CHECKSUM" "$PUBLIC_HOSTNAME" "$SERVER_NAME" \
-    "$SERVER_DESCRIPTION" "$DEPLOY_DIR" "$DEPLOY_SERVICE" "$SERVER_PORT")" <<'REMOTE'
+    "$SERVER_DESCRIPTION" "$DEPLOY_DIR" "$DEPLOY_SERVICE" "$SERVER_PORT" \
+    "$SERVER_CONTACT")" <<'REMOTE'
 set -euo pipefail
 tmp=$1
 checksum=$2
@@ -89,6 +92,7 @@ description=$5
 dir=$6
 service=$7
 port=$8
+contact=$9
 
 # apt-get without questions; sudo does not pass the caller's environment.
 apt_get() {
@@ -145,6 +149,9 @@ data_dir = "$dir/data"
 public_url = "https://$hostname"
 registration_open = true
 CONFIG
+    if [ -n "$contact" ]; then
+        echo "contact = $(toml_string "$contact")" >>"$config"
+    fi
     sudo install -o root -g proscenium -m 0640 "$config" "$dir/config.toml"
     rm -f "$config"
 fi

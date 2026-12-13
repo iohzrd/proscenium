@@ -5,6 +5,7 @@ mod config;
 mod content;
 mod ingestion;
 mod node;
+mod operator;
 #[cfg(test)]
 mod peer_tests;
 mod storage;
@@ -14,11 +15,12 @@ mod test_util;
 mod trending;
 mod web;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
 /// Interval between two runs of `run_maintenance`.
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(3600);
@@ -40,6 +42,51 @@ struct Cli {
     /// Override the port of server.listen_addr
     #[arg(long)]
     port: Option<u16>,
+
+    /// Without a command the server runs.
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+/// What the operator does with reports. Each command works on the database in the data
+/// directory and exits; the server may be running meanwhile.
+#[derive(Subcommand)]
+pub enum Command {
+    /// List the reports that are not resolved
+    Reports {
+        /// List the resolved reports too
+        #[arg(long)]
+        all: bool,
+    },
+    /// Mark reports as resolved
+    Resolve {
+        /// Ids of the reports, as `reports` lists them
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
+    /// Remove a user: their registration, posts and interactions are deleted and a new
+    /// registration is refused
+    Ban {
+        /// Public key of the user
+        pubkey: protocol::Pubkey,
+        /// Why, for the operator's own record
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
+    /// Accept registrations of a removed user again
+    Unban {
+        /// Public key of the user
+        pubkey: protocol::Pubkey,
+    },
+    /// List the removed users
+    Banned,
+    /// Remove one post and keep it from being stored again
+    RemovePost {
+        /// Public key of the author
+        author: protocol::Pubkey,
+        /// Id of the post
+        id: protocol::Id,
+    },
 }
 
 /// Completes on SIGINT or SIGTERM.
@@ -117,17 +164,26 @@ async fn run_maintenance(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    // The server logs to stdout. An operator command prints its result there, so its log,
+    // warnings and errors only, goes to stderr.
+    let (default_level, on_terminal, writer) = if cli.command.is_some() {
+        let writer = BoxMakeWriter::new(std::io::stderr);
+        ("warn", std::io::stderr().is_terminal(), writer)
+    } else {
+        let writer = BoxMakeWriter::new(std::io::stdout);
+        ("info", std::io::stdout().is_terminal(), writer)
+    };
     // ANSI colors only on a terminal: the journal stores escape codes as text.
-    let ansi = std::io::stdout().is_terminal()
-        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+    let ansi = on_terminal && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| default_level.into()),
         )
         .with_ansi(ansi)
+        .with_writer(writer)
         .init();
-
-    let cli = Cli::parse();
 
     // The file is required: registration requests are verified against
     // `server.public_url`, which has no usable default.
@@ -154,6 +210,15 @@ async fn main() -> anyhow::Result<()> {
     let db_path = data_dir.join("server.db");
     let storage = Arc::new(storage::Storage::open(&db_path).await?);
     tracing::info!("database opened at {}", db_path.display());
+
+    if let Some(command) = cli.command {
+        let output = operator::run(&storage, command).await?;
+        print!("{output}");
+        return Ok(());
+    }
+    if config.server.contact.is_none() {
+        tracing::warn!("server.contact is not set: the policy pages name no address to write to");
+    }
 
     let node = node::Node::start(&data_dir).await?;
     tracing::info!("iroh node started");

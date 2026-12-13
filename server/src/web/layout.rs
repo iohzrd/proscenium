@@ -31,6 +31,12 @@ pub fn page(title: &str, server_name: &str, content: Html) -> Html {
                             "Get the App"
                         }
                     }
+                    p.footer-links {
+                        @for document in &super::documents::DOCUMENTS {
+                            a href=(document.path) { (document.name) }
+                        }
+                        a href="/report" { "Report" }
+                    }
                     p.footer-note { "Powered by Proscenium -- a peer-to-peer social network" }
                 }
             }
@@ -188,7 +194,57 @@ footer {
 }
 .btn:hover { background: var(--accent-hover); color: #fff; }
 
+.footer-links {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.4rem 1.25rem;
+    margin-bottom: 0.75rem;
+    font-size: 0.85rem;
+}
+.footer-links a { color: var(--text-dim); }
+.footer-links a:hover { color: var(--text); }
+
 .footer-note { color: var(--text-faint); font-size: 0.8rem; }
+
+/* Policy documents */
+.document { padding: 1rem 0; }
+.document h1 { font-size: 1.5rem; margin-bottom: 0.75rem; }
+.document h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
+.document p { margin-bottom: 0.75rem; color: var(--text); }
+.document ul { margin: 0 0 0.75rem 1.25rem; }
+.document li { margin-bottom: 0.35rem; }
+.document a { word-break: break-all; }
+
+/* Report form */
+.report-form { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.5rem 0 1rem; }
+.report-form label { color: var(--text-dim); font-size: 0.85rem; margin-top: 0.6rem; }
+.report-form input, .report-form select, .report-form textarea {
+    background: var(--bg-card);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.55rem 0.7rem;
+    font: inherit;
+    width: 100%;
+}
+.report-form input:focus, .report-form select:focus, .report-form textarea:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+.report-form button { border: none; cursor: pointer; margin-top: 1rem; align-self: flex-start; }
+.form-extra { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+.form-error {
+    border: 1px solid #a04040;
+    background: #2a1416;
+    color: #ffb4b4;
+    border-radius: 8px;
+    padding: 0.6rem 0.8rem;
+    margin-top: 0.75rem;
+}
+.form-note { color: var(--text-dim); font-size: 0.9rem; margin: 0.75rem 0; }
+.report-link { color: var(--text-faint); }
+.report-link:hover { color: var(--text-dim); }
 
 /* Post card */
 .post {

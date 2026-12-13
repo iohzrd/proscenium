@@ -1,4 +1,5 @@
 pub mod dm;
+pub mod document;
 pub mod ids;
 pub mod key_file;
 pub mod messages;

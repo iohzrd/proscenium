@@ -1,6 +1,6 @@
 # Terms of Use
 
-Last updated: 2026-11-12
+Last updated: 2026-12-13
 
 These terms apply to your use of the Proscenium app and of the discovery server at discovery.identia.app. Proscenium is developed by an individual developer ("we", "us"). The app asks you to accept these terms before you use it, and again when they change. If you do not accept them, do not use the app.
 
@@ -40,7 +40,7 @@ You must not use Proscenium to publish, send or speak content, or to take action
 
 You can block or mute any user from their profile. A blocked user's content is hidden from you, and your devices stop exchanging content with that user.
 
-To report content or a user, email [CONTACT EMAIL] with the user's public key and, for a post, a link to the post. We review reports and act on them as described below. We report child sexual abuse material to the appropriate authorities.
+To report content or a user, use the report form of the discovery server, at https://discovery.identia.app/report, which every post and profile page of that server links to, or email [CONTACT EMAIL] with the user's public key and, for a post, a link to the post. We review reports and act on them as described below. We report child sexual abuse material to the appropriate authorities. Our child safety standards are at https://discovery.identia.app/child-safety.
 
 ## Enforcement
 

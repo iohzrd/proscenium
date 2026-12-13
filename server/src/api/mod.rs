@@ -1,10 +1,12 @@
 mod auth;
 mod feed;
 mod posts;
+mod reports;
 mod server_info;
 mod trending;
 mod users;
 
+pub use reports::{ReportError, store as store_report};
 #[cfg(test)]
 pub(crate) use server_info::VERSION;
 
@@ -69,6 +71,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .merge(read_api)
         .merge(auth::routes())
+        .merge(reports::routes())
         .merge(crate::web::routes())
         .layer(SetResponseHeaderLayer::overriding(
             X_CONTENT_TYPE_OPTIONS,
@@ -85,15 +88,16 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Response headers for HTML pages: no script, frame, form or external resource is
-/// allowed; styles come only from the inline `<style>` element.
+/// Response headers for HTML pages: no script, frame or external resource is allowed;
+/// styles come only from the inline `<style>` element, and a form is sent only to this
+/// server (the report form).
 pub fn html_security_headers() -> [(HeaderName, HeaderValue); 3] {
     [
         (
             axum::http::header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
                 "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; \
-                 form-action 'none'; frame-ancestors 'none'",
+                 form-action 'self'; frame-ancestors 'none'",
             ),
         ),
         (

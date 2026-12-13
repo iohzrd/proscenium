@@ -113,7 +113,8 @@ fn change_error(e: ChangeError) -> ApiError {
                 Rejection::Expired => StatusCode::GONE,
                 Rejection::RegistrationClosed
                 | Rejection::UserLimitReached
-                | Rejection::PrivateVisibility => StatusCode::FORBIDDEN,
+                | Rejection::PrivateVisibility
+                | Rejection::Removed => StatusCode::FORBIDDEN,
             };
             reject(status, rejection.to_string())
         }

@@ -1,0 +1,328 @@
+//! The operator's commands (`Command`): reading reports and removing users and posts.
+
+use crate::Command;
+use crate::storage::{Storage, StoredReport};
+use std::fmt::Write;
+
+/// Run `command` on `storage` and return what it prints.
+pub async fn run(storage: &Storage, command: Command) -> anyhow::Result<String> {
+    let mut out = String::new();
+    match command {
+        Command::Reports { all } => {
+            let reports = storage.list_reports(all).await?;
+            if reports.is_empty() {
+                out.push_str("no reports\n");
+            }
+            for report in &reports {
+                write_report(&mut out, report);
+            }
+        }
+        Command::Resolve { ids } => {
+            let resolved = storage.resolve_reports(&ids).await?;
+            writeln!(
+                out,
+                "{resolved} of {} reports marked as resolved",
+                ids.len()
+            )?;
+        }
+        Command::Ban { pubkey, reason } => {
+            if storage.ban_user(&pubkey, &reason).await? {
+                writeln!(out, "{pubkey} removed: registration and content deleted")?;
+            } else {
+                writeln!(
+                    out,
+                    "{pubkey} had no active registration; a registration is refused from now on"
+                )?;
+            }
+            out.push_str("a running server stops following the user at its next periodic sync\n");
+        }
+        Command::Unban { pubkey } => {
+            if storage.unban_user(&pubkey).await? {
+                writeln!(out, "{pubkey} may register again")?;
+            } else {
+                writeln!(out, "{pubkey} was not removed")?;
+            }
+        }
+        Command::Banned => {
+            let banned = storage.list_banned().await?;
+            if banned.is_empty() {
+                out.push_str("no removed users\n");
+            }
+            for (pubkey, banned_at, reason) in banned {
+                writeln!(out, "{pubkey}  {}  {reason:?}", utc(banned_at))?;
+            }
+        }
+        Command::RemovePost { author, id } => {
+            if storage.remove_post(&author, &id).await? {
+                writeln!(out, "post {id} of {author} removed")?;
+            } else {
+                writeln!(
+                    out,
+                    "post {id} of {author} was not stored; it is refused from now on"
+                )?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One report as lines of text. What the reporter wrote is printed in quotes with its
+/// control characters escaped, so that a report cannot write to the terminal.
+fn write_report(out: &mut String, report: &StoredReport) {
+    let state = match report.resolved_at {
+        Some(at) => format!("resolved {}", utc(at)),
+        None => "open".to_string(),
+    };
+    let _ = writeln!(
+        out,
+        "#{}  {}  {}  via {}  {state}",
+        report.id,
+        utc(report.created_at),
+        report.reason,
+        report.source
+    );
+    let _ = writeln!(out, "    user     {}", report.target_pubkey);
+    if let Some(post) = &report.target_post_id {
+        let _ = writeln!(out, "    post     {post}");
+        let _ = writeln!(out, "    page     /post/{}/{post}", report.target_pubkey);
+    }
+    if !report.details.is_empty() {
+        let _ = writeln!(out, "    details  {:?}", report.details);
+    }
+    if !report.contact.is_empty() {
+        let _ = writeln!(out, "    contact  {:?}", report.contact);
+    }
+}
+
+/// `timestamp_ms` as `YYYY-MM-DD HH:MM` in UTC.
+fn utc(timestamp_ms: i64) -> String {
+    let seconds = timestamp_ms.div_euclid(1000);
+    let (days, second_of_day) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // Days since 1970-01-01 to a date of the Gregorian calendar, with the year counted
+    // from 1 March (Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms").
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        second_of_day / 3600,
+        second_of_day % 3600 / 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{ChangeError, RegistrationChange, RegistrationPolicy, Rejection};
+    use crate::test_util::TestUser;
+    use protocol::{Post, ReportReason, ReportRequest, Visibility, now_millis};
+
+    const OPEN: RegistrationPolicy = RegistrationPolicy {
+        registration_open: true,
+        max_registered_users: 100,
+    };
+
+    /// Register `user` as public. Returns why the server refused, if it did.
+    async fn register(storage: &Storage, user: &TestUser, timestamp: u64) -> Option<Rejection> {
+        let request = user.registration("https://server.test", timestamp, Visibility::Public, None);
+        match storage
+            .apply_registration_change(&RegistrationChange::Register(&request), &OPEN)
+            .await
+        {
+            Ok(_) => None,
+            Err(ChangeError::Rejected(rejection)) => Some(rejection),
+            Err(ChangeError::Storage(e)) => panic!("{e}"),
+        }
+    }
+
+    async fn insert(storage: &Storage, post: &Post) {
+        storage
+            .insert_posts(&post.author, std::slice::from_ref(post), 100)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn timestamps_are_printed_in_utc() {
+        assert_eq!(utc(0), "1970-01-01 00:00");
+        assert_eq!(utc(951_782_399_000), "2000-02-28 23:59");
+        assert_eq!(utc(951_782_400_000), "2000-02-29 00:00");
+        assert_eq!(utc(1_797_163_530_000), "2026-12-13 12:05");
+        assert_eq!(utc(-1000), "1969-12-31 23:59");
+    }
+
+    #[tokio::test]
+    async fn the_operator_reads_resolves_and_acts_on_reports() {
+        let storage = Storage::open_in_memory().await.unwrap();
+        let user = TestUser::new(1);
+        let now = now_millis();
+        assert_eq!(register(&storage, &user, now).await, None);
+        let post = user.post("hello", now);
+        insert(&storage, &post).await;
+        assert!(
+            storage
+                .get_post(&post.author, &post.id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let report = ReportRequest {
+            target: user.master_pubkey.clone(),
+            post: Some(post.id.clone()),
+            reason: ReportReason::Spam,
+            details: "line one\n\u{1b}[2Jline two".to_string(),
+            contact: "me@reporter.test".to_string(),
+        };
+        let id = storage
+            .insert_report(&report, "web", 10)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let listed = run(&storage, Command::Reports { all: false })
+            .await
+            .unwrap();
+        assert!(listed.contains(&format!("#{id}  ")), "{listed}");
+        assert!(listed.contains("spam  via web  open"), "{listed}");
+        assert!(listed.contains(&format!("/post/{}/{}", user.master_pubkey, post.id)));
+        assert!(
+            listed.contains(r#"details  "line one\n\u{1b}[2Jline two""#),
+            "{listed}"
+        );
+        assert!(!listed.contains('\u{1b}'));
+        assert!(
+            listed.contains(r#"contact  "me@reporter.test""#),
+            "{listed}"
+        );
+
+        let removed = run(
+            &storage,
+            Command::RemovePost {
+                author: user.master_pubkey.clone(),
+                id: post.id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(removed.contains("removed"), "{removed}");
+        assert!(
+            storage
+                .get_post(&post.author, &post.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // A removed post is not stored again.
+        insert(&storage, &post).await;
+        assert!(
+            storage
+                .get_post(&post.author, &post.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let resolved = run(&storage, Command::Resolve { ids: vec![id, 999] })
+            .await
+            .unwrap();
+        assert_eq!(resolved, "1 of 2 reports marked as resolved\n");
+        let open = run(&storage, Command::Reports { all: false })
+            .await
+            .unwrap();
+        assert_eq!(open, "no reports\n");
+        let all = run(&storage, Command::Reports { all: true }).await.unwrap();
+        assert!(all.contains("resolved 20"), "{all}");
+    }
+
+    #[tokio::test]
+    async fn reports_are_limited_within_an_hour() {
+        let storage = Storage::open_in_memory().await.unwrap();
+        let report = ReportRequest {
+            target: TestUser::new(1).master_pubkey,
+            post: None,
+            reason: ReportReason::Other,
+            details: String::new(),
+            contact: String::new(),
+        };
+        assert!(
+            storage
+                .insert_report(&report, "api", 2)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            storage
+                .insert_report(&report, "api", 2)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            storage
+                .insert_report(&report, "api", 2)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            storage
+                .insert_report(&report, "api", 0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(storage.list_reports(true).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_removed_user_is_deleted_and_cannot_register_until_accepted_again() {
+        let storage = Storage::open_in_memory().await.unwrap();
+        let user = TestUser::new(1);
+        let pubkey = user.master_pubkey.clone();
+        let now = now_millis();
+        assert_eq!(register(&storage, &user, now).await, None);
+        insert(&storage, &user.post("hello", now)).await;
+        assert_eq!(storage.get_feed(10, None, None).await.unwrap().len(), 1);
+
+        let out = run(
+            &storage,
+            Command::Ban {
+                pubkey: pubkey.clone(),
+                reason: "spam".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("registration and content deleted"), "{out}");
+        assert!(storage.get_user_info(&pubkey).await.unwrap().is_none());
+        assert!(storage.get_feed(10, None, None).await.unwrap().is_empty());
+        let banned = run(&storage, Command::Banned).await.unwrap();
+        assert!(banned.contains(&pubkey.to_string()), "{banned}");
+        assert!(banned.contains("\"spam\""), "{banned}");
+
+        assert_eq!(
+            register(&storage, &user, now + 1).await,
+            Some(Rejection::Removed)
+        );
+
+        let unban = Command::Unban {
+            pubkey: pubkey.clone(),
+        };
+        let out = run(&storage, unban).await.unwrap();
+        assert!(out.contains("may register again"), "{out}");
+        assert_eq!(register(&storage, &user, now + 2).await, None);
+    }
+}

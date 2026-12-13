@@ -2,7 +2,7 @@
 //! the client reads. Posts and interactions travel as the signed records their authors
 //! made, so a client verifies them as it verifies records from a peer.
 
-use crate::ids::{BlobHash, Pubkey};
+use crate::ids::{BlobHash, Id, Pubkey};
 use crate::types::{Interaction, Post};
 use serde::{Deserialize, Serialize};
 
@@ -105,4 +105,103 @@ pub struct UserSearchResponse {
 pub struct DevicesResponse {
     pub master_pubkey: Pubkey,
     pub transport_node_ids: Vec<Pubkey>,
+}
+
+/// Why a user or a post is reported (`ReportRequest`), after the prohibited content and
+/// conduct of the terms of use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReportReason {
+    ChildSafety,
+    Harassment,
+    Hate,
+    SexualContent,
+    PrivateInformation,
+    Impersonation,
+    Scam,
+    Spam,
+    Illegal,
+    Other,
+}
+
+impl ReportReason {
+    pub const ALL: [Self; 10] = [
+        Self::ChildSafety,
+        Self::Harassment,
+        Self::Hate,
+        Self::SexualContent,
+        Self::PrivateInformation,
+        Self::Impersonation,
+        Self::Scam,
+        Self::Spam,
+        Self::Illegal,
+        Self::Other,
+    ];
+
+    /// The name the reason has in JSON, in a form and in the server's database.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ChildSafety => "child-safety",
+            Self::Harassment => "harassment",
+            Self::Hate => "hate",
+            Self::SexualContent => "sexual-content",
+            Self::PrivateInformation => "private-information",
+            Self::Impersonation => "impersonation",
+            Self::Scam => "scam",
+            Self::Spam => "spam",
+            Self::Illegal => "illegal",
+            Self::Other => "other",
+        }
+    }
+
+    /// The reason as shown to the person who reports.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ChildSafety => "Sexual exploitation or endangerment of a child",
+            Self::Harassment => "Threats, harassment or bullying",
+            Self::Hate => "Violence, terrorism or hatred against a group",
+            Self::SexualContent => "Sexual content without consent",
+            Self::PrivateInformation => "Private information of a person",
+            Self::Impersonation => "Impersonation",
+            Self::Scam => "Scam, phishing or fraud",
+            Self::Spam => "Spam or malware",
+            Self::Illegal => "Other illegal content",
+            Self::Other => "Something else",
+        }
+    }
+}
+
+impl std::str::FromStr for ReportReason {
+    type Err = ();
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|reason| reason.as_str() == name)
+            .ok_or(())
+    }
+}
+
+/// The longest `details` of a report, in bytes.
+pub const MAX_REPORT_DETAILS: usize = 2000;
+/// The longest `contact` of a report, in bytes.
+pub const MAX_REPORT_CONTACT: usize = 200;
+
+/// `POST /api/v1/reports`: a report of a user, or of one post of theirs, to the operator
+/// of the server. It is not signed: anyone may report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportRequest {
+    /// The reported user.
+    pub target: Pubkey,
+    /// The reported post of `target`; without it the user is reported.
+    #[serde(default)]
+    pub post: Option<Id>,
+    pub reason: ReportReason,
+    /// What the reporter adds, at most `MAX_REPORT_DETAILS` bytes.
+    #[serde(default)]
+    pub details: String,
+    /// An address at which the operator may reach the reporter, if they leave one; at most
+    /// `MAX_REPORT_CONTACT` bytes.
+    #[serde(default)]
+    pub contact: String,
 }
