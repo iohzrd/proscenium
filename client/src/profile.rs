@@ -46,7 +46,8 @@ pub struct ProfileView {
     syncing: bool,
     notice: Option<SharedString>,
     filter: MediaFilter,
-    /// Counts filter changes, so that pages requested before one are dropped.
+    /// Counts filter changes and cuts of the list, so that pages requested before one are
+    /// dropped.
     generation: u64,
     /// Posts of this user in storage, once known.
     stored: Option<u64>,
@@ -646,8 +647,15 @@ impl ProfileView {
                     if this.generation != generation {
                         return;
                     }
-                    let (added, _) = this.posts.merge_head(posts, limit);
-                    load_related(&added, &this.cache, cx);
+                    let merge = this.posts.merge_head(posts, limit);
+                    if merge.cut {
+                        // An older page requested before the cut no longer follows the
+                        // list's last post.
+                        this.generation += 1;
+                        this.loading = false;
+                        this.exhausted = false;
+                    }
+                    load_related(&merge.added, &this.cache, cx);
                     cx.notify();
                 });
             }

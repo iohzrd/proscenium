@@ -38,7 +38,7 @@ pub struct FeedView {
     cache: Entity<Cache>,
     loading: bool,
     exhausted: bool,
-    /// Counts reloads, so that pages requested before one are dropped.
+    /// Counts reloads and cuts of the list, so that pages requested before one are dropped.
     generation: u64,
     syncing: bool,
     last_sync_request: Option<Instant>,
@@ -122,11 +122,17 @@ impl FeedView {
                     if this.generation != generation {
                         return;
                     }
-                    let (added, every) = this.posts.merge_head(posts, limit);
-                    if every {
+                    let merge = this.posts.merge_head(posts, limit);
+                    if merge.every {
                         this.exhausted = true;
+                    } else if merge.cut {
+                        // An older page requested before the cut no longer follows the
+                        // list's last post.
+                        this.generation += 1;
+                        this.loading = false;
+                        this.exhausted = false;
                     }
-                    load_related(&added, &this.cache, cx);
+                    load_related(&merge.added, &this.cache, cx);
                     cx.notify();
                 });
             }

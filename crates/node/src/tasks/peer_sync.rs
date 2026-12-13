@@ -196,7 +196,7 @@ async fn sync_one(state: Arc<AppState>, pubkey: &Pubkey, label: &str) {
             );
         }
         Err(e) => {
-            log::debug!("[peer-sync] {label} {} not synced: {e}", short_id(pubkey));
+            log::warn!("[peer-sync] {label} {} not synced: {e}", short_id(pubkey));
         }
     }
 }

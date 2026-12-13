@@ -47,6 +47,17 @@ struct InlineComposer {
     _events: Subscription,
 }
 
+/// What `PostList::merge_head` did.
+pub struct HeadMerge {
+    /// The inserted posts.
+    pub added: Vec<Post>,
+    /// Whether the fresh posts are every post in storage, so the list is complete.
+    pub every: bool,
+    /// Whether the shown posts after the fresh ones were removed, so the list no longer
+    /// reaches the last post in storage and older pages have to be read again.
+    pub cut: bool,
+}
+
 impl PostList {
     /// An empty list owned by the view `V`.
     pub fn new<V: PostListOwner>(cache: Entity<Cache>, cx: &mut Context<V>) -> Self {
@@ -270,9 +281,11 @@ impl PostList {
     /// Make the start of the list match `fresh`, the first `limit` posts in storage in
     /// this list's order: remove the shown posts in its range that storage no longer has
     /// and insert the ones not shown. Posts after its range stay, unless `fresh` is
-    /// shorter than `limit` and so holds every post. A thread keeps its own post. Returns
-    /// the inserted posts and whether `fresh` holds every post.
-    pub fn merge_head(&mut self, fresh: Vec<Post>, limit: usize) -> (Vec<Post>, bool) {
+    /// shorter than `limit` and so holds every post, or its last post was not shown:
+    /// storage may then hold posts between that one and the next shown one, which a next
+    /// page read from the end of the list would skip, so the list is cut after the range
+    /// and the next page follows `fresh`. A thread keeps its own post.
+    pub fn merge_head(&mut self, fresh: Vec<Post>, limit: usize) -> HeadMerge {
         let every = fresh.len() < limit;
         let oldest_first = self.thread.is_some();
         let mut fresh = fresh;
@@ -292,11 +305,22 @@ impl PostList {
                     }
                 })
         };
+        let cut = !every
+            && last.is_some_and(|(_, id)| !self.posts.iter().any(|p| p.id == id))
+            && self
+                .posts
+                .iter()
+                .any(|p| after_range(p) && self.thread.as_ref() != Some(&p.id));
         let gone: Vec<Id> = self
             .posts
             .iter()
             .filter(|p| {
-                !fresh_ids.contains(&p.id) && !after_range(p) && self.thread.as_ref() != Some(&p.id)
+                let left = if after_range(p) {
+                    cut
+                } else {
+                    !fresh_ids.contains(&p.id)
+                };
+                left && self.thread.as_ref() != Some(&p.id)
             })
             .map(|p| p.id.clone())
             .collect();
@@ -323,7 +347,7 @@ impl PostList {
         if at_top && !(gone.is_empty() && added.is_empty()) {
             self.list.scroll_to(ListOffset::default());
         }
-        (added, every)
+        HeadMerge { added, every, cut }
     }
 
     /// Add the next page at the end, without the posts already shown: older posts in a
@@ -588,16 +612,49 @@ mod tests {
             let list = &mut holder.posts;
             list.append(vec![post("e", 5), post("d", 4), post("c", 3), post("b", 2)]);
             // "d" was deleted and "f" is new; "b" is after the range and stays.
-            let (added, every) = list.merge_head(vec![post("f", 6), post("e", 5), post("c", 3)], 3);
-            assert_eq!(added.iter().map(name).collect::<Vec<_>>(), ["f"]);
-            assert!(!every);
+            let merge = list.merge_head(vec![post("f", 6), post("e", 5), post("c", 3)], 3);
+            assert_eq!(merge.added.iter().map(name).collect::<Vec<_>>(), ["f"]);
+            assert!(!merge.every && !merge.cut);
             assert_eq!(ids(list), ["f", "e", "c", "b"]);
             assert_eq!(list.list.item_count(), 4);
             // A page shorter than the limit is every post.
-            let (added, every) = list.merge_head(vec![post("e", 5), post("c", 3)], 3);
-            assert!(added.is_empty() && every);
+            let merge = list.merge_head(vec![post("e", 5), post("c", 3)], 3);
+            assert!(merge.added.is_empty() && merge.every && !merge.cut);
             assert_eq!(ids(list), ["e", "c"]);
             assert_eq!(list.list.item_count(), 2);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_fresh_first_page_that_ends_on_a_new_post_cuts_the_list_after_it(cx: &mut TestAppContext) {
+        let holder = cx.new(|cx| Holder {
+            posts: PostList::new(cx.new(Cache::new), cx),
+        });
+        holder.update(cx, |holder, _| {
+            let list = &mut holder.posts;
+            list.append(vec![post("h", 8), post("b", 2), post("a", 1)]);
+            // A sync stored "c" to "g", more than a page: storage may hold posts between
+            // "e", the last of the page, and "b", so "b" and "a" wait for their page.
+            let merge = list.merge_head(
+                vec![post("h", 8), post("g", 7), post("f", 6), post("e", 5)],
+                4,
+            );
+            assert_eq!(
+                merge.added.iter().map(name).collect::<Vec<_>>(),
+                ["g", "f", "e"]
+            );
+            assert!(!merge.every && merge.cut);
+            assert_eq!(ids(list), ["h", "g", "f", "e"]);
+            assert_eq!(list.list.item_count(), 4);
+            assert_eq!(
+                list.append(vec![post("d", 4), post("c", 3), post("b", 2)])
+                    .len(),
+                3
+            );
+            // A page whose last post is new, with nothing shown after it, cuts nothing.
+            let merge = list.merge_head(vec![post("i", 9), post("h", 8)], 2);
+            assert!(!merge.cut);
+            assert_eq!(ids(list), ["i", "h", "g", "f", "e", "d", "c", "b"]);
         });
     }
 
@@ -611,9 +668,9 @@ mod tests {
             list.append(vec![post("p", 1)]);
             list.append(vec![post("r3", 4), post("r1", 2)]);
             assert_eq!(ids(list), ["p", "r1", "r3"]);
-            let (added, every) = list.merge_head(vec![post("r2", 3), post("r3", 4)], 50);
-            assert_eq!(added.iter().map(name).collect::<Vec<_>>(), ["r2"]);
-            assert!(every);
+            let merge = list.merge_head(vec![post("r2", 3), post("r3", 4)], 50);
+            assert_eq!(merge.added.iter().map(name).collect::<Vec<_>>(), ["r2"]);
+            assert!(merge.every);
             assert_eq!(ids(list), ["p", "r2", "r3"]);
             assert_eq!(list.list.item_count(), 3);
         });

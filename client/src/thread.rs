@@ -28,6 +28,8 @@ pub struct ThreadView {
     found: Option<bool>,
     loading: bool,
     exhausted: bool,
+    /// Counts cuts of the list, so that a page requested before one is dropped.
+    generation: u64,
     /// Events of the reply composer under the replies heading.
     _reply: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -44,6 +46,7 @@ impl ThreadView {
             found: None,
             loading: false,
             exhausted: false,
+            generation: 0,
             _reply: None,
         };
         this.load_post(cx);
@@ -107,9 +110,13 @@ impl ThreadView {
             )
             .await
         });
+        let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
             let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
                 this.loading = false;
                 match result {
                     Ok(replies) => {
@@ -156,9 +163,15 @@ impl ThreadView {
                         this.posts.clear();
                     }
                     Ok((Some(_), replies)) => {
-                        let (added, every) = this.posts.merge_head(replies, limit);
-                        this.exhausted = every;
-                        load_related(&added, &this.cache, cx);
+                        let merge = this.posts.merge_head(replies, limit);
+                        this.exhausted = merge.every;
+                        if merge.cut {
+                            // A page requested before the cut no longer follows the
+                            // list's last reply.
+                            this.generation += 1;
+                            this.loading = false;
+                        }
+                        load_related(&merge.added, &this.cache, cx);
                     }
                     Err(e) => log::warn!("loading replies: {e}"),
                 }
