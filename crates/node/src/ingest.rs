@@ -211,16 +211,19 @@ pub async fn verify_and_store_profile(
 }
 
 /// Verify signed post deletions by `author`, store them as tombstones and delete the
-/// posts they identify.
+/// posts they identify. If the user chose to keep deleted posts
+/// (`preferences::KEEP_DELETED_POSTS`) and `author` is not the local user `my_id`, the
+/// posts stay stored under their tombstones instead.
 ///
 /// Entries with another author, an invalid id or an invalid signature are skipped.
-/// Returns the number of post rows deleted and of tombstone rows inserted; both are 0
-/// if storing failed.
+/// Returns the number of post rows deleted or kept and of tombstone rows inserted; all
+/// are 0 if storing failed.
 pub async fn verify_and_apply_post_tombstones(
     storage: &Storage,
     author: &Pubkey,
     tombstones: &[PostTombstone],
     label: &str,
+    my_id: &Pubkey,
 ) -> TombstoneOutcome {
     let valid: Vec<PostTombstone> = tombstones
         .iter()
@@ -244,8 +247,9 @@ pub async fn verify_and_apply_post_tombstones(
     if valid.is_empty() {
         return TombstoneOutcome::default();
     }
+    let keep = author != my_id && crate::preferences::get_keep_deleted_posts(storage).await;
     match storage
-        .apply_post_tombstones(author, &valid, now_millis())
+        .apply_post_tombstones(author, &valid, now_millis(), keep)
         .await
     {
         Ok(outcome) => outcome,
@@ -396,6 +400,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_deleted_post_is_kept_only_by_choice_and_only_if_anothers() {
+        let host = crate::host::test_support::test_host();
+        let storage = Storage::open_in_memory().await.unwrap();
+        let (key, author) = identity(1);
+        let (my_key, me) = identity(2);
+        let deletion = |post: &Post, key: &SecretKey| PostTombstone {
+            id: post.id.clone(),
+            author: post.author.clone(),
+            signature: sign_delete_post(&post.id, &post.author, key),
+        };
+        let first = post(&key, "first", 1_000);
+        let second = post(&key, "second", 2_000);
+        let late = post(&key, "late", 3_000);
+        let mine = post(&my_key, "mine", 1_000);
+        for post in [&first, &second, &mine] {
+            assert!(verify_and_store_post(&storage, post, LABEL, &me, &host).await);
+        }
+
+        // Off, as by default: the post is deleted.
+        let outcome = verify_and_apply_post_tombstones(
+            &storage,
+            &author,
+            &[deletion(&first, &key)],
+            LABEL,
+            &me,
+        )
+        .await;
+        assert_eq!((outcome.posts_removed, outcome.posts_kept), (1, 0));
+
+        storage
+            .set_bool_preference(crate::preferences::KEEP_DELETED_POSTS, true)
+            .await
+            .unwrap();
+        let outcome = verify_and_apply_post_tombstones(
+            &storage,
+            &author,
+            &[deletion(&second, &key), deletion(&late, &key)],
+            LABEL,
+            &me,
+        )
+        .await;
+        assert_eq!((outcome.posts_removed, outcome.posts_kept), (0, 1));
+        assert!(storage.is_post_kept(&second.id).await.unwrap());
+        // A deleted post that was not stored is not stored afterwards.
+        assert!(!verify_and_store_post(&storage, &late, LABEL, &me, &host).await);
+        // The user's own post, deleted on another device, is not kept.
+        let outcome = verify_and_apply_post_tombstones(
+            &storage,
+            &me,
+            &[deletion(&mine, &my_key)],
+            LABEL,
+            &me,
+        )
+        .await;
+        assert_eq!((outcome.posts_removed, outcome.posts_kept), (1, 0));
+    }
+
+    #[tokio::test]
     async fn posts_and_post_deletions_do_not_depend_on_arrival_order() {
         let host = crate::host::test_support::test_host();
         let (key, author) = identity(1);
@@ -424,6 +486,7 @@ mod tests {
                         &author,
                         std::slice::from_ref(tombstone),
                         LABEL,
+                        &pk("me"),
                     )
                     .await;
                 }

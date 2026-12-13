@@ -104,7 +104,12 @@ impl super::GossipService {
             signature: signature.clone(),
         };
         self.storage
-            .apply_post_tombstones(author, std::slice::from_ref(&tombstone), now_millis())
+            .apply_post_tombstones(
+                author,
+                std::slice::from_ref(&tombstone),
+                now_millis(),
+                false,
+            )
             .await?;
 
         let msg = GossipMessage::DeletePost {

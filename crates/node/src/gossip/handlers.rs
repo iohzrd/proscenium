@@ -36,7 +36,7 @@ impl super::GossipService {
                 author,
                 signature,
             }) => {
-                Self::handle_delete_post(storage, pk, host, id, author, signature).await;
+                Self::handle_delete_post(storage, pk, my_id, host, id, author, signature).await;
             }
             Ok(GossipMessage::ProfileUpdate(profile)) => {
                 Self::handle_profile_update(storage, pk, host, profile).await;
@@ -166,6 +166,7 @@ impl super::GossipService {
     async fn handle_delete_post(
         storage: &Storage,
         pk: &Pubkey,
+        my_id: &Pubkey,
         host: &Host,
         id: Id,
         author: Pubkey,
@@ -180,18 +181,23 @@ impl super::GossipService {
             signature,
         };
         // Verifies the signature, stores the tombstone and deletes the post row of this
-        // author with this id.
-        let removed = verify_and_apply_post_tombstones(
+        // author with this id, or keeps it if the user chose to.
+        let outcome = verify_and_apply_post_tombstones(
             storage,
             pk,
             std::slice::from_ref(&tombstone),
             "gossip-rx",
+            my_id,
         )
-        .await
-        .posts_removed;
-        if removed > 0 {
+        .await;
+        if outcome.posts_removed > 0 || outcome.posts_kept > 0 {
             log::info!(
-                "[gossip-rx] deleted post {} of {}",
+                "[gossip-rx] {} post {} of {}",
+                if outcome.posts_kept > 0 {
+                    "kept deleted"
+                } else {
+                    "deleted"
+                },
                 short_id(&tombstone.id),
                 short_id(pk)
             );

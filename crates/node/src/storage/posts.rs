@@ -2,6 +2,7 @@ use crate::error::AppError;
 use protocol::{Id, MediaAttachment, Post, Pubkey, Signature};
 use sqlx::Row;
 
+use super::sync::NOT_DELETED;
 use super::{Cursor, Storage, page_limit, sql_timestamp};
 
 /// Column list matching the indexes read by `row_to_post`.
@@ -253,17 +254,22 @@ impl Storage {
         Self::rows_to_posts(&rows)
     }
 
+    /// The ids of the posts by `author`, oldest first, without the posts kept after
+    /// their deletion (`NOT_DELETED`), as the three counts below.
     pub async fn get_post_ids_by_author(&self, author: &Pubkey) -> Result<Vec<Id>, AppError> {
-        let rows =
-            sqlx::query("SELECT id FROM posts WHERE author=?1 ORDER BY timestamp ASC, id ASC")
-                .bind(author)
-                .fetch_all(&self.pool)
-                .await?;
+        let sql = format!(
+            "SELECT id FROM posts WHERE author=?1 AND {NOT_DELETED} ORDER BY timestamp ASC, id ASC"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(author)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
     pub async fn count_posts_by_author(&self, author: &Pubkey) -> Result<u64, AppError> {
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE author=?1")
+        let sql = format!("SELECT COUNT(*) FROM posts WHERE author=?1 AND {NOT_DELETED}");
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(author)
             .fetch_one(&self.pool)
             .await?;
@@ -271,22 +277,59 @@ impl Storage {
     }
 
     pub async fn newest_post_timestamp(&self, author: &Pubkey) -> Result<u64, AppError> {
-        let ts: Option<i64> =
-            sqlx::query_scalar("SELECT MAX(timestamp) FROM posts WHERE author=?1")
-                .bind(author)
-                .fetch_one(&self.pool)
-                .await?;
+        let sql = format!("SELECT MAX(timestamp) FROM posts WHERE author=?1 AND {NOT_DELETED}");
+        let ts: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(author)
+            .fetch_one(&self.pool)
+            .await?;
         Ok(ts.unwrap_or(0) as u64)
     }
 
     pub async fn count_posts_after(&self, author: &Pubkey, after_ts: u64) -> Result<u64, AppError> {
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM posts WHERE author=?1 AND timestamp > ?2")
-                .bind(author)
-                .bind(sql_timestamp(after_ts))
-                .fetch_one(&self.pool)
-                .await?;
+        let sql = format!(
+            "SELECT COUNT(*) FROM posts WHERE author=?1 AND timestamp > ?2 AND {NOT_DELETED}"
+        );
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(author)
+            .bind(sql_timestamp(after_ts))
+            .fetch_one(&self.pool)
+            .await?;
         Ok(count as u64)
+    }
+
+    /// True if the post `id` is stored under a tombstone: its author deleted it and the
+    /// user chose to keep such posts.
+    pub async fn is_post_kept(&self, id: &Id) -> Result<bool, AppError> {
+        let sql = format!("SELECT COUNT(*) > 0 FROM posts WHERE id=?1 AND NOT ({NOT_DELETED})");
+        let kept: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(kept)
+    }
+
+    /// Delete the posts stored under a tombstone, or only the one with the id `only`,
+    /// together with the interactions that target them, their bookmarks and their
+    /// notifications, in one transaction. Returns the number of posts deleted.
+    pub async fn delete_kept_posts(&self, only: Option<&Id>) -> Result<u64, AppError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let sql = format!(
+            "SELECT author, id FROM posts WHERE (?1 IS NULL OR id=?1) AND NOT ({NOT_DELETED})"
+        );
+        let kept: Vec<(Pubkey, Id)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(only)
+            .fetch_all(&mut *tx)
+            .await?;
+        for (author, id) in &kept {
+            sqlx::query("DELETE FROM posts WHERE author=?1 AND id=?2")
+                .bind(author)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            Self::delete_post_dependents(&mut tx, id).await?;
+        }
+        tx.commit().await?;
+        Ok(kept.len() as u64)
     }
 
     /// Replies to `parent_post_id` without muted and blocked authors, ordered by

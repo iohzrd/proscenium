@@ -145,7 +145,10 @@ plays through a fakesink.
   refreshes, with a haptic impact, when released past 80 px. Clicking an author opens
   their profile; clicking a post's age or a quoted post opens its thread. Below each post:
   Like, Reply with the reply count, Repost, Quote and Bookmark, and Delete on the user's
-  own posts (confirmed with `Window::prompt`), as text labels (symbols may have no glyph
+  own posts (confirmed with `Window::prompt`, which says that a device may keep its
+  copy; a post kept after its author deleted it reads "Deleted by its author" and has
+  only its reply count, Bookmark and Remove, which deletes it from this device), as text
+  labels (symbols may have no glyph
   in GPUI's fonts) that continue on a second line when the card is too narrow for one,
   with counts read from storage again after each action and interaction event. Reply and
   Quote open a composer inside the post's list row; `ListState::remeasure_items` makes the
@@ -219,7 +222,8 @@ plays through a fakesink.
 - `preferences.rs`: the Preferences page: the device's Node ID and the public key with
   Copy buttons, a summary of the discovery servers with a button to the Servers page, a
   button to the devices page, the privacy switches (mDNS discovery, DHT discovery, sharing
-  whom one follows and who follows one), the accent color, the interface size, the audio
+  whom one follows and who follows one, relaying stages, and keeping the posts that their
+  authors delete, which is off until the user turns it on), the accent color, the interface size, the audio
   input and output device, how long downloaded media is kept (a week, a month, three
   months, a year or forever) with the media stored and "Clean up now", the recovery
   phrase, Quit, the terms of use and privacy policy, and "Delete all data". The audio devices are listed only once "Choose devices" is

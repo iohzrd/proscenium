@@ -1,5 +1,6 @@
 use crate::audio::{self, AudioDevice};
 use crate::error::CmdResult;
+use crate::host::AppEvent;
 use crate::preferences;
 use crate::state::AppState;
 use std::sync::Arc;
@@ -148,6 +149,29 @@ pub async fn set_stage_relay(state: &Arc<AppState>, enabled: bool) -> CmdResult<
         .set_bool_preference(preferences::STAGE_RELAY, enabled)
         .await?;
     state.stage().actor_handle().set_relay_offer(enabled).await;
+    Ok(())
+}
+
+/// Whether a stored post of another user stays on this device when its author deletes it.
+pub async fn get_keep_deleted_posts(state: &Arc<AppState>) -> CmdResult<bool> {
+    Ok(preferences::get_keep_deleted_posts(&state.storage).await)
+}
+
+/// Keep the stored posts of other users that their authors delete from now on, or stop
+/// keeping them. A kept post is shown as deleted and is left out of every sync, so this
+/// node does not pass it on. Turning the setting off deletes the posts kept so far.
+pub async fn set_keep_deleted_posts(state: &Arc<AppState>, enabled: bool) -> CmdResult<()> {
+    state
+        .storage
+        .set_bool_preference(preferences::KEEP_DELETED_POSTS, enabled)
+        .await?;
+    if !enabled {
+        let removed = state.storage.delete_kept_posts(None).await?;
+        if removed > 0 {
+            log::info!("[preferences] removed {removed} kept posts");
+            state.host.emit(AppEvent::FeedUpdated);
+        }
+    }
     Ok(())
 }
 

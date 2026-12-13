@@ -173,6 +173,16 @@ pub fn post_card(
         );
     }
     card = card.child(header);
+    if data.engagement(&shown.id).is_some_and(|e| e.deleted) {
+        card = card.child(
+            div()
+                .id(SharedString::from(format!("deleted-{}", post.id)))
+                .test_support()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Deleted by its author"),
+        );
+    }
     if repost && post.quote_of.as_ref().is_some_and(|id| data.is_missing(id)) {
         card = card.child(
             div()
@@ -234,15 +244,31 @@ pub fn post_card(
     card.children(post_actions(post, shown, cache, actions, cx))
 }
 
-/// Delete the user's post `id` once the user confirms. A failure is shown under the post.
-fn delete(id: Id, cache: Entity<Cache>, window: &mut Window, cx: &mut App) {
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        "Delete this post?",
-        Some("This cannot be undone."),
-        &["Delete", "Cancel"],
-        cx,
-    );
+/// Delete the user's post `id` once the user confirms, or with `kept` remove from this
+/// device another user's post that was kept after its author deleted it. A failure is
+/// shown under the post.
+fn delete(id: Id, kept: bool, cache: Entity<Cache>, window: &mut Window, cx: &mut App) {
+    let answer = if kept {
+        window.prompt(
+            PromptLevel::Warning,
+            "Remove this post from this device?",
+            Some("Its author deleted it. This cannot be undone."),
+            &["Remove", "Cancel"],
+            cx,
+        )
+    } else {
+        // A device may keep a deleted post (`api::set_keep_deleted_posts`).
+        window.prompt(
+            PromptLevel::Warning,
+            "Delete this post?",
+            Some(
+                "Other devices that have it are asked to delete it too, but one may keep \
+                 its copy. This cannot be undone.",
+            ),
+            &["Delete", "Cancel"],
+            cx,
+        )
+    };
     let node = Node::global(cx);
     cx.spawn(async move |cx| {
         if answer.await != Ok(0) {
@@ -250,12 +276,19 @@ fn delete(id: Id, cache: Entity<Cache>, window: &mut Window, cx: &mut App) {
         }
         let target = id.clone();
         let result = node
-            .call(move |state| async move { api::delete_post(&state, target).await })
+            .call(move |state| async move {
+                if kept {
+                    api::remove_deleted_post(&state, target).await
+                } else {
+                    api::delete_post(&state, target).await
+                }
+            })
             .await;
         cx.update(|cx| match result {
             Ok(()) => post_deleted(id, cx),
             Err(e) => cache.update(cx, |cache, cx| {
-                cache.set_error(&id, format!("Deleting failed: {e}").into(), cx)
+                let failed = if kept { "Removing" } else { "Deleting" };
+                cache.set_error(&id, format!("{failed} failed: {e}").into(), cx)
             }),
         });
     })
@@ -345,7 +378,9 @@ fn quoted_post(card: &Id, post: &Post, cache: &Cache, cx: &App) -> impl IntoElem
 /// Like, Reply with the reply count, Repost, Quote and Bookmark for `post`, once its
 /// counts are loaded, and Delete for the list entry `entry` if it is the user's own. Like,
 /// Repost and Bookmark do the opposite of the current state (Like or Unlike); Reply and
-/// Quote run `composing`. Actions that do not fit on one line continue on the next.
+/// Quote run `composing`. A post kept after its author deleted it has only the number of
+/// replies, Bookmark and Remove: nobody else has it to like, answer or repost. Actions
+/// that do not fit on one line continue on the next.
 fn post_actions(
     entry: &Post,
     post: &Post,
@@ -357,6 +392,7 @@ fn post_actions(
     let data = cache.read(cx);
     let engagement = data.engagement(&post.id)?;
     let counts = &engagement.counts;
+    let deleted = engagement.deleted;
     let card = &entry.id;
     let action = |action: PostAction, label: &str, count: u32, active: bool| {
         let name = match action {
@@ -387,13 +423,15 @@ fn post_actions(
         .text_sm()
         .text_color(theme.muted_foreground)
         .when(data.is_acting(&post.id), |row| row.opacity(0.5))
-        .child(action(
-            PostAction::Like,
-            if counts.liked_by_me { "Liked" } else { "Like" },
-            counts.likes,
-            counts.liked_by_me,
-        ))
-        .map(|row| match composing.reply {
+        .when(!deleted, |row| {
+            row.child(action(
+                PostAction::Like,
+                if counts.liked_by_me { "Liked" } else { "Like" },
+                counts.likes,
+                counts.liked_by_me,
+            ))
+        })
+        .map(|row| match composing.reply.filter(|_| !deleted) {
             Some(reply) => row.child(
                 div()
                     .id(SharedString::from(format!("reply-{card}")))
@@ -416,17 +454,19 @@ fn post_actions(
                 )
             }),
         })
-        .child(action(
-            PostAction::Repost,
-            if counts.reposted_by_me {
-                "Reposted"
-            } else {
-                "Repost"
-            },
-            counts.reposts,
-            counts.reposted_by_me,
-        ))
-        .when_some(composing.quote, |row, quote| {
+        .when(!deleted, |row| {
+            row.child(action(
+                PostAction::Repost,
+                if counts.reposted_by_me {
+                    "Reposted"
+                } else {
+                    "Repost"
+                },
+                counts.reposts,
+                counts.reposted_by_me,
+            ))
+        })
+        .when_some(composing.quote.filter(|_| !deleted), |row, quote| {
             row.child(
                 div()
                     .id(SharedString::from(format!("quote-{card}")))
@@ -447,6 +487,20 @@ fn post_actions(
             0,
             engagement.bookmarked,
         ))
+        .when(deleted, |row| {
+            let (id, cache) = (post.id.clone(), cache.clone());
+            row.child(
+                div()
+                    .id(SharedString::from(format!("remove-{card}")))
+                    .test_support()
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(theme.danger))
+                    .child("Remove")
+                    .on_click(move |_, window, cx| {
+                        delete(id.clone(), true, cache.clone(), window, cx)
+                    }),
+            )
+        })
         .when(entry.author == Node::global(cx).pubkey(), |row| {
             let (id, cache) = (entry.id.clone(), cache.clone());
             row.child(
@@ -456,7 +510,9 @@ fn post_actions(
                     .cursor_pointer()
                     .hover(|this| this.text_color(theme.danger))
                     .child("Delete")
-                    .on_click(move |_, window, cx| delete(id.clone(), cache.clone(), window, cx)),
+                    .on_click(move |_, window, cx| {
+                        delete(id.clone(), false, cache.clone(), window, cx)
+                    }),
             )
         });
     Some(

@@ -238,7 +238,7 @@ async fn mirror_serves_a_followed_public_author() {
     let mirror = Arc::new(mirror_storage(&mirror_pubkey, &author, Visibility::Public).await);
     mirror.insert_post(&kept).await.unwrap();
     mirror
-        .apply_post_tombstones(&author.pubkey, &[author.deletion(&deleted)], 1)
+        .apply_post_tombstones(&author.pubkey, &[author.deletion(&deleted)], 1, false)
         .await
         .unwrap();
     mirror
@@ -312,6 +312,59 @@ async fn mirror_serves_a_followed_public_author() {
             .unwrap(),
         None
     );
+}
+
+#[tokio::test]
+async fn a_mirror_does_not_serve_a_post_it_kept_after_its_deletion() {
+    let author = Author::new(1);
+    let mirror_identity = identity(2, 22);
+    let requester_identity = identity(3, 23);
+    let mirror_pubkey = mirror_identity.read().await.master_pubkey.clone();
+
+    let live = author.post("live", 1_000);
+    let deleted = author.post("deleted", 2_000);
+
+    // The mirror's user chose to keep deleted posts: the post stays under its tombstone.
+    let mirror = Arc::new(mirror_storage(&mirror_pubkey, &author, Visibility::Public).await);
+    mirror.insert_post(&live).await.unwrap();
+    mirror.insert_post(&deleted).await.unwrap();
+    let outcome = mirror
+        .apply_post_tombstones(&author.pubkey, &[author.deletion(&deleted)], 1, true)
+        .await
+        .unwrap();
+    assert_eq!(outcome.posts_kept, 1);
+
+    let requester = Storage::open_in_memory().await.unwrap();
+    let (result, served) = sync_from_mirror(
+        (&mirror, &mirror_identity, 22),
+        (&requester, &requester_identity, 23),
+        &author.pubkey,
+    )
+    .await;
+    served.unwrap();
+
+    // The requester receives the post the author still has, and the deletion.
+    assert_eq!(result.unwrap().stored, 1);
+    assert_eq!(
+        requester
+            .get_post_ids_by_author(&author.pubkey)
+            .await
+            .unwrap(),
+        vec![live.id.clone()]
+    );
+    assert!(
+        !requester
+            .has_post(&author.pubkey, &deleted.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        requester
+            .is_post_tombstoned(&author.pubkey, &deleted.id)
+            .await
+            .unwrap()
+    );
+    assert!(mirror.has_post(&author.pubkey, &deleted.id).await.unwrap());
 }
 
 #[tokio::test]

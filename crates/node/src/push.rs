@@ -176,9 +176,16 @@ pub async fn handle_push(
             }
         }
 
-        let removed = verify_and_apply_post_tombstones(storage, author, &msg.tombstones, "push-rx")
-            .await
-            .posts_removed;
+        // A kept post changes too: it is shown as deleted.
+        let deleted = verify_and_apply_post_tombstones(
+            storage,
+            author,
+            &msg.tombstones,
+            "push-rx",
+            my_pubkey,
+        )
+        .await;
+        let removed = deleted.posts_removed + deleted.posts_kept;
 
         for post in &msg.posts {
             if post.author == author

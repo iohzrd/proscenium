@@ -18,6 +18,21 @@ pub const MEDIA_CLEANUP_AT: &str = "media_cleanup_at";
 /// "1" lets the node relay the mixed stream of the stages it speaks in to listeners the
 /// host has no room for.
 pub const STAGE_RELAY: &str = "stage_relay";
+/// "1" keeps a stored post of another user when its author deletes it
+/// (`Storage::apply_post_tombstones`).
+pub const KEEP_DELETED_POSTS: &str = "keep_deleted_posts";
+
+/// Whether a stored post of another user stays when its author deletes it. Off by
+/// default, and off when the preference cannot be read.
+pub async fn get_keep_deleted_posts(storage: &Storage) -> bool {
+    match storage.get_bool_preference(KEEP_DELETED_POSTS).await {
+        Ok(keep) => keep,
+        Err(e) => {
+            log::error!("[preferences] failed to read {KEEP_DELETED_POSTS}: {e}");
+            false
+        }
+    }
+}
 
 /// Whether the node relays the stages it speaks in. On by default, except on Android,
 /// where relaying uploads the stream to up to 64 listeners over a mobile connection.

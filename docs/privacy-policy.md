@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-11-12
+Last updated: 2026-12-13
 
 This policy describes the data the Proscenium app processes, where that data is sent, and the choices you have. Proscenium is developed by an individual developer ("we", "us"). Contact: [CONTACT EMAIL].
 
@@ -37,7 +37,7 @@ Media files (images and other attachments, also those of Listed or Private posts
 
 When none of your devices is reachable and your profile is Public, devices of your followers can send your Public profile, posts and post deletions to other users who follow you. Your device does the same for Public users you follow, if your own profile is Public and you share your follow list.
 
-When you delete a post or undo a like or repost, the app sends a signed deletion notice. Devices and servers running Proscenium delete the content when they receive the notice. Copies saved by other means, such as screenshots, are not affected.
+When you delete a post or undo a like or repost, the app sends a signed deletion notice. Servers running Proscenium delete the content when they receive the notice, and so do devices, unless their user turned on "Keep posts their authors delete" in Preferences: such a device keeps its copy of a deleted post, shows it as deleted, and does not send it to others. A device that runs modified software can ignore the notice. Copies saved by other means, such as screenshots, are not affected.
 
 ## Direct messages
 

@@ -384,6 +384,52 @@ mod tests {
     use std::time::Duration;
 
     #[gpui_kit::test]
+    fn a_post_kept_after_its_deletion_is_marked_and_can_be_removed(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let post = peer.run(|state| async move {
+            api::create_post(&state, api::NewPost::text("From Bea")).await
+        });
+        node.befriend(&peer);
+        let bea = peer.pubkey();
+        node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        node.run(|state| async move { api::set_keep_deleted_posts(&state, true).await });
+        let (window, _app) = open(cx, node.take_events());
+        let id = post.id.clone();
+        let part = |name: &str| format!("{name}-{id}");
+        wait_until(cx, |cx| shows(window, &part("like"), cx));
+        assert!(!shows(window, &part("deleted"), cx));
+
+        // Bea deletes the post; the next sync brings the deletion.
+        let (deleted, bea) = (post.id.clone(), peer.pubkey());
+        peer.run(move |state| async move { api::delete_post(&state, deleted).await });
+        node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        // The counts and the mark are read again a moment after the feed changed.
+        wait_until(cx, |cx| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            shows(window, &part("deleted"), cx)
+        });
+        assert!(shows(window, &part("text"), cx));
+        assert!(shows(window, &part("bookmark"), cx));
+        for gone in ["like", "reply", "repost", "quote"] {
+            assert!(!shows(window, &part(gone), cx), "{gone}");
+        }
+
+        click(window, &part("remove"), cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Remove");
+        wait_until(cx, |cx| !shows(window, &part("text"), cx));
+        let removed = post.id.clone();
+        assert!(
+            node.run(move |state| async move { api::get_post(&state, removed).await })
+                .is_none()
+        );
+    }
+
+    #[gpui_kit::test]
     fn top_returns_to_the_newest_post(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let mut node = TestNode::start(cx);

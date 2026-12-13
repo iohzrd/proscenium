@@ -84,6 +84,7 @@ impl<'a> FrameIngest<'a> {
                     self.pubkey,
                     &tombstones,
                     self.label,
+                    self.my_id,
                 )
                 .await;
                 self.posts_removed += outcome.posts_removed;

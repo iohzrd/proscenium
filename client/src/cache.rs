@@ -36,6 +36,8 @@ pub enum Media {
 pub struct Engagement {
     pub counts: PostCounts,
     pub bookmarked: bool,
+    /// The post's author deleted it, and it is kept on this device by the user's choice.
+    pub deleted: bool,
     /// The last action of the user on the post failed.
     pub error: Option<SharedString>,
 }
@@ -349,20 +351,22 @@ impl Cache {
             for id in ids {
                 let counts = api::get_post_counts(&state, id.clone()).await?;
                 let bookmarked = api::is_bookmarked(&state, id.clone()).await?;
-                found.push((id, counts, bookmarked));
+                let deleted = api::is_post_deleted(&state, id.clone()).await?;
+                found.push((id, counts, bookmarked, deleted));
             }
             Ok(found)
         });
         cx.spawn(async move |this, cx| match lookup.await {
             Ok(found) => {
                 let _ = this.update(cx, |this, cx| {
-                    for (id, counts, bookmarked) in found {
+                    for (id, counts, bookmarked, deleted) in found {
                         let error = this.engagement.remove(&id).and_then(|e| e.error);
                         this.engagement.insert(
                             id,
                             Engagement {
                                 counts,
                                 bookmarked,
+                                deleted,
                                 error,
                             },
                         );

@@ -39,15 +39,17 @@ pub enum Privacy {
     ShareFollows,
     ShareFollowers,
     StageRelay,
+    KeepDeletedPosts,
 }
 
 impl Privacy {
-    const ALL: [Privacy; 5] = [
+    const ALL: [Privacy; 6] = [
         Privacy::Mdns,
         Privacy::Dht,
         Privacy::ShareFollows,
         Privacy::ShareFollowers,
         Privacy::StageRelay,
+        Privacy::KeepDeletedPosts,
     ];
 
     fn key(self) -> &'static str {
@@ -57,6 +59,7 @@ impl Privacy {
             Privacy::ShareFollows => "share-follows",
             Privacy::ShareFollowers => "share-followers",
             Privacy::StageRelay => "stage-relay",
+            Privacy::KeepDeletedPosts => "keep-deleted-posts",
         }
     }
 
@@ -67,6 +70,7 @@ impl Privacy {
             Privacy::ShareFollows => "Share follow list",
             Privacy::ShareFollowers => "Share followers list",
             Privacy::StageRelay => "Relay stages you speak in",
+            Privacy::KeepDeletedPosts => "Keep posts their authors delete",
         }
     }
 
@@ -91,6 +95,11 @@ impl Privacy {
                  the stage audio on to up to 64 of them. Uses up to 4 Mbit/s of upload, and \
                  those listeners connect to your device directly."
             }
+            Privacy::KeepDeletedPosts => {
+                "When someone deletes a post that this device has, keep it here, marked as \
+                 deleted. A kept post is not passed on to others. Turning this off removes \
+                 the posts kept so far."
+            }
         }
     }
 
@@ -99,7 +108,7 @@ impl Privacy {
         match self {
             Privacy::ShareFollows | Privacy::ShareFollowers => true,
             Privacy::StageRelay => !cfg!(target_os = "android"),
-            Privacy::Mdns | Privacy::Dht => false,
+            Privacy::Mdns | Privacy::Dht | Privacy::KeepDeletedPosts => false,
         }
     }
 }
@@ -392,6 +401,7 @@ impl PreferencesView {
                     Privacy::ShareFollows => api::get_share_follows(&state).await?,
                     Privacy::ShareFollowers => api::get_share_followers(&state).await?,
                     Privacy::StageRelay => api::get_stage_relay(&state).await?,
+                    Privacy::KeepDeletedPosts => api::get_keep_deleted_posts(&state).await?,
                 };
                 values.push((privacy, value));
             }
@@ -429,6 +439,7 @@ impl PreferencesView {
                 Privacy::ShareFollows => api::set_share_follows(&state, next).await,
                 Privacy::ShareFollowers => api::set_share_followers(&state, next).await,
                 Privacy::StageRelay => api::set_stage_relay(&state, next).await,
+                Privacy::KeepDeletedPosts => api::set_keep_deleted_posts(&state, next).await,
             }
         });
         cx.spawn(async move |this, cx| {
@@ -1043,6 +1054,7 @@ impl PreferencesView {
             .child(row(Privacy::ShareFollows, cx))
             .child(row(Privacy::ShareFollowers, cx))
             .child(row(Privacy::StageRelay, cx))
+            .child(row(Privacy::KeepDeletedPosts, cx))
             .when_some(self.privacy_error.clone(), |section, error| {
                 section.child(div().text_sm().text_color(cx.theme().danger).child(error))
             })
@@ -1447,6 +1459,15 @@ mod tests {
             view.read_with(cx, |view, _| !view.privacy_value(Privacy::StageRelay))
         });
         assert!(!node.run(|state| async move { api::get_stage_relay(&state).await }));
+
+        // Deleted posts are not kept unless the user turns that on.
+        assert!(!view.read_with(cx, |view, _| view.privacy_value(Privacy::KeepDeletedPosts)));
+        reveal(window, "preferences-page", "privacy-keep-deleted-posts", cx);
+        click(window, "privacy-keep-deleted-posts", cx);
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| view.privacy_value(Privacy::KeepDeletedPosts))
+        });
+        assert!(node.run(|state| async move { api::get_keep_deleted_posts(&state).await }));
 
         reveal(window, "preferences-page", "accent-blue", cx);
         click(window, "accent-blue", cx);

@@ -203,6 +203,23 @@ pub async fn get_post(state: &Arc<AppState>, id: Id) -> CmdResult<Option<Post>> 
     Ok(post)
 }
 
+/// Whether the post `id` is stored although its author deleted it, which happens only
+/// if the user chose to keep deleted posts (`set_keep_deleted_posts`).
+pub async fn is_post_deleted(state: &Arc<AppState>, id: Id) -> CmdResult<bool> {
+    let kept = state.storage.is_post_kept(&id).await?;
+    Ok(kept)
+}
+
+/// Remove from this device the post `id`, which was kept after its author deleted it.
+/// Returns an error if no such post is stored.
+pub async fn remove_deleted_post(state: &Arc<AppState>, id: Id) -> CmdResult<()> {
+    if state.storage.delete_kept_posts(Some(&id)).await? == 0 {
+        return Err(format!("no kept post {id}").into());
+    }
+    log::info!("[post] removed kept post {id}");
+    Ok(())
+}
+
 /// Replies to `target_post_id`, oldest first.
 /// `after` and `after_id` are the timestamp and id of the last reply of the previous page.
 pub async fn get_replies(

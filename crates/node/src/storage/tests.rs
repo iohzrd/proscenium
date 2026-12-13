@@ -239,7 +239,7 @@ async fn received_tombstone_removes_the_rows_that_refer_to_the_post() {
         signature: sig(),
     };
     let outcome = s
-        .apply_post_tombstones(&pk("a"), &[tombstone], 3000)
+        .apply_post_tombstones(&pk("a"), &[tombstone], 3000, false)
         .await
         .unwrap();
     assert_eq!(outcome.posts_removed, 1);
