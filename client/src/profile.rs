@@ -61,6 +61,8 @@ pub struct ProfileView {
     /// The ID copied last, to show "Copied" beside it for a while.
     copied: Option<String>,
     _copied_reset: Option<Task<()>>,
+    /// Whether the discovery servers are being asked for the profile's page, for Link.
+    linking: bool,
     /// Whom the user follows and who follows them, as their device or a server told.
     follows: Option<SocialList>,
     followers: Option<SocialList>,
@@ -172,6 +174,7 @@ impl ProfileView {
             transport_hint: None,
             copied: None,
             _copied_reset: None,
+            linking: false,
             follows: None,
             followers: None,
             social_open: None,
@@ -367,6 +370,33 @@ impl ProfileView {
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    /// Copy a link to the profile: the address of its page on a discovery server that
+    /// shows it (`api::web_link_to_profile`), which anyone can open, or else the
+    /// `proscenium://` link with the user's first device, which the app opens.
+    fn copy_link(&mut self, cx: &mut Context<Self>) {
+        if self.linking {
+            return;
+        }
+        self.linking = true;
+        let app_link = protocol::links::profile_link(&self.pubkey, self.node_ids.first());
+        let pubkey = self.pubkey.clone();
+        let lookup = Node::global(cx)
+            .call(move |state| async move { api::web_link_to_profile(&state, pubkey).await });
+        cx.spawn(async move |this, cx| {
+            let web = lookup.await.unwrap_or_else(|e| {
+                log::warn!("looking for a profile's page: {e}");
+                None
+            });
+            let _ = this.update(cx, |this, cx| {
+                this.linking = false;
+                let key = if web.is_some() { "link" } else { "app-link" };
+                this.copy(key.to_string(), web.unwrap_or(app_link), cx);
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1036,6 +1066,21 @@ impl Render for ProfileView {
                             crate::qr::open_profile_qr(&pubkey, node_id.as_ref(), window, cx)
                         })
                 });
+                let link = (key == "pubkey").then(|| {
+                    div()
+                        .id("copy-link")
+                        .test_support()
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_color(theme.link)
+                        .child(match self.copied.as_deref() {
+                            _ if self.linking => "Copying...",
+                            Some("link") => "Link copied",
+                            Some("app-link") => "App link copied",
+                            _ => "Link",
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
+                });
                 h_flex()
                     .gap_2()
                     .items_center()
@@ -1061,6 +1106,7 @@ impl Render for ProfileView {
                             })),
                     )
                     .children(qr)
+                    .children(link)
             }));
         let header = header.child(ids);
 
@@ -1511,6 +1557,135 @@ mod tests {
         assert!(!stored(&node));
         wait_until(cx, |cx| !has_avatar(cx));
         wait_until(cx, |_| blobs(&node) == 0);
+    }
+
+    #[gpui_kit::test]
+    fn links_to_a_profile_and_to_posts_are_copied(cx: &mut TestAppContext) {
+        use crate::cache::LinkCopy;
+        use crate::test_server::discovery_with_pages;
+        use protocol::links::{post_link, profile_link};
+
+        cx.update(gpui_kit::init);
+        let node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let theirs = peer.run(|state| async move {
+            api::create_post(&state, api::NewPost::text("From Bea")).await
+        });
+        node.befriend(&peer);
+        let (bea, tess) = (peer.pubkey(), node.pubkey());
+        let author = bea.clone();
+        node.run(move |state| async move { api::sync_posts(&state, author).await });
+        let own = node
+            .run(|state| async move { api::create_post(&state, api::NewPost::text("Mine")).await });
+        // A server that shows Bea's profile and her post.
+        let pages = vec![format!("/user/{bea}"), format!("/post/{bea}/{}", theirs.id)];
+        let server = discovery_with_pages("Server", Vec::new(), Vec::new(), pages);
+        let url = server.url().to_string();
+
+        let click = |cx: &mut TestAppContext, window: AnyWindowHandle, id: &str| {
+            let id = SharedString::from(id.to_string());
+            wait_until(cx, |cx| {
+                cx.update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.try_find(id.clone()).is_some()
+                })
+                .expect("profile window")
+            });
+            cx.update_window(window, |_, window, cx| window.click(id, cx))
+                .expect("profile window");
+        };
+        let clipboard =
+            |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text());
+        // Click Link on the profile and return what was copied, of which kind.
+        let copy_profile_link =
+            |cx: &mut TestAppContext, window: AnyWindowHandle, view: &Entity<ProfileView>| {
+                view.update(cx, |view, _| view.copied = None);
+                click(cx, window, "copy-link");
+                wait_until(cx, |cx| view.read_with(cx, |view, _| view.copied.is_some()));
+                let kind = view.read_with(cx, |view, _| view.copied.clone());
+                (kind.unwrap_or_default(), clipboard(cx).unwrap_or_default())
+            };
+        // Click Copy link on the post `id` and return what was copied, of which kind.
+        let copy_post_link = |cx: &mut TestAppContext,
+                              window: AnyWindowHandle,
+                              view: &Entity<ProfileView>,
+                              id: &protocol::Id| {
+            let state = |cx: &mut TestAppContext| {
+                view.read_with(cx, |view, cx| view.cache.read(cx).link_copy(id))
+            };
+            // "Copied" of an earlier click leaves after its time.
+            cx.executor().advance_clock(Duration::from_secs(3));
+            wait_until(cx, |cx| state(cx).is_none());
+            click(cx, window, &format!("link-{id}"));
+            wait_until(cx, |cx| {
+                matches!(state(cx), Some(LinkCopy::Web | LinkCopy::App))
+            });
+            (state(cx), clipboard(cx).unwrap_or_default())
+        };
+
+        // Without a server, the links are the ones the app opens.
+        let (theirs_window, their_profile) = open(bea.clone(), cx);
+        wait_until(cx, |cx| {
+            their_profile.read_with(cx, |view, _| !view.node_ids.is_empty())
+        });
+        let device = their_profile.read_with(cx, |view, _| view.node_ids[0].clone());
+        assert_eq!(
+            copy_profile_link(cx, theirs_window, &their_profile),
+            ("app-link".to_string(), profile_link(&bea, Some(&device)))
+        );
+        assert_eq!(
+            copy_post_link(cx, theirs_window, &their_profile, &theirs.id),
+            (Some(LinkCopy::App), post_link(&bea, &theirs.id))
+        );
+
+        // With a server that shows them, they are the addresses of its pages.
+        let add = url.clone();
+        node.run(move |state| async move { api::add_server(&state, add).await });
+        assert_eq!(
+            copy_profile_link(cx, theirs_window, &their_profile),
+            ("link".to_string(), format!("{url}/user/{bea}"))
+        );
+        assert_eq!(
+            copy_post_link(cx, theirs_window, &their_profile, &theirs.id),
+            (
+                Some(LinkCopy::Web),
+                format!("{url}/post/{bea}/{}", theirs.id)
+            )
+        );
+
+        // The user's own posts have a page once the user is registered as Public; the
+        // server is not asked about them.
+        let (own_window, own_profile) = open(tess.clone(), cx);
+        assert_eq!(
+            copy_post_link(cx, own_window, &own_profile, &own.id),
+            (Some(LinkCopy::App), post_link(&tess, &own.id))
+        );
+        let register = url.clone();
+        node.run(move |state| async move {
+            api::register_with_server(&state, register, "public".to_string()).await
+        });
+        assert_eq!(
+            copy_post_link(cx, own_window, &own_profile, &own.id),
+            (Some(LinkCopy::Web), format!("{url}/post/{tess}/{}", own.id))
+        );
+        assert_eq!(
+            copy_profile_link(cx, own_window, &own_profile),
+            ("link".to_string(), format!("{url}/user/{tess}"))
+        );
+        let asked: Vec<String> = server
+            .requests()
+            .into_iter()
+            .filter(|request| request.starts_with("HEAD "))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                format!("HEAD /user/{bea}"),
+                format!("HEAD /post/{bea}/{}", theirs.id)
+            ]
+        );
     }
 
     #[gpui_kit::test]

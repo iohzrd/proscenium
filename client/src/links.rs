@@ -13,8 +13,7 @@ use protocol::{Id, Pubkey};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use url::Url;
 
-/// The URL scheme of the app's links.
-pub const SCHEME: &str = "proscenium";
+pub use protocol::links::APP_SCHEME as SCHEME;
 
 /// What reaches the running app from outside it.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::Html;
 use axum::routing::get;
 use maud::html;
+use protocol::links::{post_link, post_page_path, profile_link, user_page_path};
 use protocol::{Id, Post, Pubkey};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -211,10 +212,6 @@ async fn user_page(
         .await
         .map_err(internal_error)?
         .unwrap_or_default();
-    let app_link = match devices.first() {
-        Some(device) => format!("proscenium://profile/{}?transport={device}", user.pubkey),
-        None => format!("proscenium://profile/{}", user.pubkey),
-    };
     let bio = user.bio.as_deref().unwrap_or_default();
     let preview = layout::Preview {
         kind: "profile",
@@ -226,9 +223,9 @@ async fn user_page(
         },
         url: layout::absolute_url(
             &state.config.server.public_url,
-            &format!("/user/{}", user.pubkey),
+            &user_page_path(&user.pubkey),
         ),
-        app_link,
+        app_link: profile_link(&user.pubkey, devices.first()),
     };
 
     let content = html! {
@@ -304,9 +301,9 @@ async fn post_page(
         description,
         url: layout::absolute_url(
             &state.config.server.public_url,
-            &format!("/post/{}/{}", post.author, post.id),
+            &post_page_path(&post.author, &post.id),
         ),
-        app_link: format!("proscenium://post/{}/{}", post.author, post.id),
+        app_link: post_link(&post.author, &post.id),
     };
 
     let content = html! {

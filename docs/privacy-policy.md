@@ -70,6 +70,8 @@ Registration with a discovery server is optional, possible for Public and Listed
 
 The server makes this data available to anyone who uses its interface. It uses your IP address to limit the request rate and does not write it to its database. When you unregister, the server deletes your profile, device identifiers, posts, likes and reposts. It keeps your public key and the timestamps for 30 days to reject replayed requests, then deletes them.
 
+When you copy a link to a post or a profile of another user, the app asks the discovery servers you added whether they show a page for it, so each of them receives your IP address and learns which post or profile the link is for. For your own posts and profile the app asks no server.
+
 If you send a report through the report form of the server, the server stores the report: the public key of the reported user and the id of the reported post, the reason you chose, what you wrote, and the contact address if you gave one. Reports are read only by us, are not published and do not reach the reported user. The server does not store your IP address with a report. We keep a report until it is handled and for as long as we need it as a record of what we did.
 
 Discovery servers operated by others follow the policies of their operators.

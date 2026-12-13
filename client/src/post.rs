@@ -1,6 +1,6 @@
 use crate::app::{open_lightbox, open_profile, open_thread, post_deleted};
 use crate::bridge::Node;
-use crate::cache::{Cache, Media, PostAction};
+use crate::cache::{Cache, LinkCopy, Media, PostAction};
 use crate::clock::{date_time_tooltip, time_ago};
 use crate::lightbox::save_attachment;
 use crate::pictures::{Fit, preview_box};
@@ -375,11 +375,13 @@ fn quoted_post(card: &Id, post: &Post, cache: &Cache, cx: &App) -> impl IntoElem
         }))
 }
 
-/// Like, Reply with the reply count, Repost, Quote and Bookmark for `post`, once its
-/// counts are loaded, and Delete for the list entry `entry` if it is the user's own. Like,
-/// Repost and Bookmark do the opposite of the current state (Like or Unlike); Reply and
-/// Quote run `composing`. A post kept after its author deleted it has only the number of
-/// replies, Bookmark and Remove: nobody else has it to like, answer or repost. Actions
+/// Like, Reply with the reply count, Repost, Quote, Bookmark and Copy link for `post`, once
+/// its counts are loaded, and Delete for the list entry `entry` if it is the user's own.
+/// Like, Repost and Bookmark do the opposite of the current state (Like or Unlike); Reply
+/// and Quote run `composing`; Copy link copies the address of the post's page on a
+/// discovery server that shows it, or else the link that opens the post in the app. A post
+/// kept after its author deleted it has only the number of replies, Bookmark and Remove:
+/// nobody else has it to like, answer, repost or open. Actions
 /// that do not fit on one line continue on the next.
 fn post_actions(
     entry: &Post,
@@ -487,6 +489,27 @@ fn post_actions(
             0,
             engagement.bookmarked,
         ))
+        .when(!deleted, |row| {
+            let (id, author, cache) = (post.id.clone(), post.author.clone(), cache.clone());
+            let state = data.link_copy(&post.id);
+            row.child(
+                div()
+                    .id(SharedString::from(format!("link-{card}")))
+                    .test_support()
+                    .cursor_pointer()
+                    .when(state.is_some(), |this| this.text_color(theme.primary))
+                    .hover(|this| this.text_color(theme.foreground))
+                    .child(match state {
+                        None => "Copy link",
+                        Some(LinkCopy::Looking) => "Copying...",
+                        Some(LinkCopy::Web) => "Link copied",
+                        Some(LinkCopy::App) => "App link copied",
+                    })
+                    .on_click(move |_, _, cx| {
+                        cache.update(cx, |cache, cx| cache.copy_link(&id, &author, cx));
+                    }),
+            )
+        })
         .when(deleted, |row| {
             let (id, cache) = (post.id.clone(), cache.clone());
             row.child(

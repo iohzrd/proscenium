@@ -21,14 +21,8 @@ const QUIET_ZONE: usize = 4;
 const MAX_SIDE: f32 = 240.;
 
 /// The link a profile's QR code encodes: the profile's public key and, when known, the
-/// first of its devices' node IDs. Both are hex, which a URL holds unescaped.
-pub fn profile_link(pubkey: &Pubkey, node_id: Option<&Pubkey>) -> String {
-    let link = format!("proscenium://profile/{pubkey}");
-    match node_id {
-        Some(node_id) => format!("{link}?transport={node_id}"),
-        None => link,
-    }
-}
+/// first of its devices' node IDs.
+pub use protocol::links::profile_link;
 
 /// The modules of a QR code, row by row.
 pub struct QrMatrix {

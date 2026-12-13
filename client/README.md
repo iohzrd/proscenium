@@ -144,11 +144,16 @@ plays through a fakesink.
   shows an arrow that turns with the pull (half the finger's travel, at most 120 px) and
   refreshes, with a haptic impact, when released past 80 px. Clicking an author opens
   their profile; clicking a post's age or a quoted post opens its thread. Below each post:
-  Like, Reply with the reply count, Repost, Quote and Bookmark, and Delete on the user's
-  own posts (confirmed with `Window::prompt`, which says that a device may keep its
+  Like, Reply with the reply count, Repost, Quote, Bookmark and Copy link, and Delete on
+  the user's own posts. Copy link (`Cache::copy_link`) copies the address of the post's
+  page on a discovery server that shows it ("Link copied"), which anyone can open, or
+  else the `proscenium://post` link ("App link copied"): for the user's own post a server
+  they are registered with as Public is named without asking, for another author the
+  first three stored servers are asked for the page at once (`api::web_link_to_post`).
+  Delete is confirmed with `Window::prompt`, which says that a device may keep its
   copy; a post kept after its author deleted it reads "Deleted by its author" and has
-  only its reply count, Bookmark and Remove, which deletes it from this device), as text
-  labels (symbols may have no glyph
+  only its reply count, Bookmark and Remove, which deletes it from this device. The
+  actions are text labels (symbols may have no glyph
   in GPUI's fonts) that continue on a second line when the card is too narrow for one,
   with counts read from storage again after each action and interaction event. Reply and
   Quote open a composer inside the post's list row; `ListState::remeasure_items` makes the
@@ -356,7 +361,10 @@ plays through a fakesink.
   and age are placed on two lines when one line beside the Remove button is too narrow.
 - `profile.rs`: a user's avatar, name and bio (in a narrow window Message, Call and
   Follow, or Edit profile, wrap under the name), their public key and node IDs with Copy
-  buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that
+  buttons (`App::write_to_clipboard`), a QR button (`qr.rs`) and Link, which copies the
+  address of the profile's page on a discovery server that shows it or else the
+  `proscenium://profile` link with the user's first device (`api::web_link_to_profile`,
+  as Copy link on a post), a Message button that
   opens the conversation (`app::open_conversation`), follow and unfollow (confirmed with
   `Window::prompt`), mute and block in the same row (blocking asks first, and offers to also delete
   what this device stores of the user: their posts with the media of those posts, their

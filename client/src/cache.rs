@@ -4,7 +4,7 @@ use crate::pictures::{self, Fit, Pictures};
 use crate::player::{Player, PlayerEvent};
 use crate::util::auto_loaded_pictures;
 use crate::util::probe_image;
-use gpui_kit::{AppContext, Context, Entity, ImageSource, SharedString, Size, Task};
+use gpui_kit::{AppContext, ClipboardItem, Context, Entity, ImageSource, SharedString, Size, Task};
 #[cfg(not(target_os = "ios"))]
 use gpui_kit::{Subscription, Window};
 use node::api;
@@ -42,6 +42,21 @@ pub struct Engagement {
     pub error: Option<SharedString>,
 }
 
+/// Where the copying of a post's link stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LinkCopy {
+    /// The discovery servers are being asked whether one shows the post.
+    Looking,
+    /// The address of the post's page on a discovery server was copied.
+    Web,
+    /// No server shows the post: the `proscenium://` link, which opens in the app, was
+    /// copied.
+    App,
+}
+
+/// Time "copied" is shown after a link was copied.
+const LINK_COPIED_SHOWN: Duration = Duration::from_secs(2);
+
 /// An action of the user on a post.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PostAction {
@@ -66,6 +81,9 @@ pub struct Cache {
     engagement: HashMap<Id, Engagement>,
     /// Posts with an action of the user in progress.
     acting: HashSet<Id>,
+    /// The post whose link is being copied or was copied a moment ago.
+    link_copy: Option<(Id, LinkCopy)>,
+    _link_copy: Option<Task<()>>,
     /// A scheduled reload of all post counts.
     engagement_reload: Option<Task<()>>,
     /// Pubkeys offered for mentions in every composer: follows and followers.
@@ -100,6 +118,8 @@ impl Cache {
             pictures: cx.new(Pictures::new),
             engagement: HashMap::new(),
             acting: HashSet::new(),
+            link_copy: None,
+            _link_copy: None,
             engagement_reload: None,
             mention_users: Vec::new(),
             posts: HashMap::new(),
@@ -348,6 +368,52 @@ impl Cache {
 
     pub fn is_acting(&self, post_id: &Id) -> bool {
         self.acting.contains(post_id)
+    }
+
+    /// Where the copying of the link to `post_id` stands, if it was asked for a moment
+    /// ago.
+    pub fn link_copy(&self, post_id: &Id) -> Option<LinkCopy> {
+        self.link_copy
+            .as_ref()
+            .filter(|(id, _)| id == post_id)
+            .map(|(_, state)| *state)
+    }
+
+    /// Copy a link to the post `post_id` of `author`: the address of its page on a
+    /// discovery server that shows it (`api::web_link_to_post`), which anyone can open,
+    /// or else the `proscenium://` link, which the app opens.
+    pub fn copy_link(&mut self, post_id: &Id, author: &Pubkey, cx: &mut Context<Self>) {
+        if matches!(self.link_copy, Some((_, LinkCopy::Looking))) {
+            return;
+        }
+        self.link_copy = Some((post_id.clone(), LinkCopy::Looking));
+        let app_link = protocol::links::post_link(author, post_id);
+        let (id, author) = (post_id.clone(), author.clone());
+        let lookup = Node::global(cx)
+            .call(move |state| async move { api::web_link_to_post(&state, author, id).await });
+        let id = post_id.clone();
+        self._link_copy = Some(cx.spawn(async move |this, cx| {
+            let web = lookup.await.unwrap_or_else(|e| {
+                log::warn!("looking for a post's page: {e}");
+                None
+            });
+            let _ = this.update(cx, |this, cx| {
+                let state = if web.is_some() {
+                    LinkCopy::Web
+                } else {
+                    LinkCopy::App
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(web.unwrap_or(app_link)));
+                this.link_copy = Some((id, state));
+                cx.notify();
+            });
+            cx.background_executor().timer(LINK_COPIED_SHOWN).await;
+            let _ = this.update(cx, |this, cx| {
+                this.link_copy = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     /// Load the counts and the bookmark state of the posts `ids` from storage.

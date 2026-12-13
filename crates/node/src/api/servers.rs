@@ -3,15 +3,16 @@ use crate::state::AppState;
 use crate::storage::Storage;
 use crate::types::ServerEntry;
 use protocol::{
-    Post, PostSearchResponse, PostsResponse, ProfileUpdateRequest, REGISTRATION_ACTION_UNREGISTER,
-    RegistrationPayload, RegistrationRequest, ServerInfo, ServerUser, TrendingResponse,
-    UserListResponse, UserSearchResponse, Visibility, now_millis, sign_profile_update,
-    sign_registration, truncate_chars, validate_post, verify_post_signature,
+    Id, Post, PostSearchResponse, PostsResponse, ProfileUpdateRequest, Pubkey,
+    REGISTRATION_ACTION_UNREGISTER, RegistrationPayload, RegistrationRequest, ServerInfo,
+    ServerUser, TrendingResponse, UserListResponse, UserSearchResponse, Visibility, now_millis,
+    sign_profile_update, sign_registration, truncate_chars, validate_post, verify_post_signature,
 };
 use reqwest::Url;
 use serde::de::DeserializeOwned;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Largest response body accepted from a discovery server.
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -213,6 +214,90 @@ pub async fn remove_server(state: &Arc<AppState>, url: String) -> CmdResult<()> 
 
 pub async fn list_servers(state: &Arc<AppState>) -> CmdResult<Vec<ServerEntry>> {
     state.storage.get_servers().await
+}
+
+/// Most servers asked whether they show a page.
+const MAX_SERVERS_ASKED: usize = 3;
+/// Time one server has to say whether it shows a page.
+const PAGE_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// The address of the page of the user `pubkey` on a discovery server that shows it, for
+/// sharing with people who may not have the app. `None` if none of the stored servers
+/// does: the user is not registered with any of them.
+///
+/// For the local user a server they are registered with is named without asking it. For
+/// another user the first `MAX_SERVERS_ASKED` stored servers are asked for the page, which
+/// tells each of them that this device is interested in that user.
+pub async fn web_link_to_profile(
+    state: &Arc<AppState>,
+    pubkey: Pubkey,
+) -> CmdResult<Option<String>> {
+    let path = protocol::links::user_page_path(&pubkey);
+    // A Listed registration has a page too, without posts.
+    web_link(state, &pubkey, &path, &["public", "listed"]).await
+}
+
+/// The address of the page of the post `id` of `author` on a discovery server that shows
+/// it; as `web_link_to_profile`. A server shows the posts of Public registrations only.
+pub async fn web_link_to_post(
+    state: &Arc<AppState>,
+    author: Pubkey,
+    id: Id,
+) -> CmdResult<Option<String>> {
+    let path = protocol::links::post_page_path(&author, &id);
+    web_link(state, &author, &path, &["public"]).await
+}
+
+/// The address of `path`, a page about `subject`, on the first stored server that shows
+/// it. `own_visibilities` are the visibilities of a registration of the local user with
+/// which a server shows the page.
+async fn web_link(
+    state: &Arc<AppState>,
+    subject: &Pubkey,
+    path: &str,
+    own_visibilities: &[&str],
+) -> CmdResult<Option<String>> {
+    let servers = state.storage.get_servers().await?;
+    if *subject == state.identity.read().await.master_pubkey {
+        let registered = servers.iter().find(|server| {
+            server.registered_at.is_some() && own_visibilities.contains(&server.visibility.as_str())
+        });
+        return Ok(registered.map(|server| page_url(&server.url, path)));
+    }
+    // The servers are asked at once; the first in the stored order that shows the page
+    // is named.
+    let checks: Vec<_> = servers
+        .iter()
+        .take(MAX_SERVERS_ASKED)
+        .map(|server| {
+            let url = page_url(&server.url, path);
+            let request = state.http_client.head(&url).timeout(PAGE_CHECK_TIMEOUT);
+            tokio::spawn(async move {
+                match request.send().await {
+                    Ok(response) if response.status().is_success() => Some(url),
+                    Ok(_) => None,
+                    Err(e) => {
+                        log::info!("[server] asking for a page failed: {e}");
+                        None
+                    }
+                }
+            })
+        })
+        .collect();
+    let mut shown = None;
+    for check in checks {
+        if shown.is_some() {
+            check.abort();
+        } else if let Ok(Some(url)) = check.await {
+            shown = Some(url);
+        }
+    }
+    Ok(shown)
+}
+
+/// The address of `path` on the server at `url`.
+fn page_url(url: &str, path: &str) -> String {
+    format!("{}{path}", url.trim_end_matches('/'))
 }
 
 pub async fn refresh_server_info(state: &Arc<AppState>, url: String) -> CmdResult<ServerInfo> {

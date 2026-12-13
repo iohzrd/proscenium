@@ -125,9 +125,22 @@ pub fn discovery(
     users: Vec<serde_json::Value>,
     posts: Vec<protocol::Post>,
 ) -> TestServer {
+    discovery_with_pages(name, users, posts, Vec::new())
+}
+
+/// As `discovery`, and the server shows the pages at the paths `pages`.
+pub fn discovery_with_pages(
+    name: &str,
+    users: Vec<serde_json::Value>,
+    posts: Vec<protocol::Post>,
+    pages: Vec<String>,
+) -> TestServer {
     use serde_json::json;
     let name = name.to_string();
     TestServer::start(move |_, path| -> Reply {
+        if pages.iter().any(|page| page == path) {
+            return (200, String::new());
+        }
         let body = if path.starts_with("/api/v1/info") {
             json!({
                 "name": name,

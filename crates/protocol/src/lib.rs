@@ -2,6 +2,7 @@ pub mod dm;
 pub mod document;
 pub mod ids;
 pub mod key_file;
+pub mod links;
 pub mod messages;
 pub mod registration;
 pub mod server_api;
