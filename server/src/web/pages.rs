@@ -24,7 +24,7 @@ type StatsMap = HashMap<(Pubkey, Id), PostStats>;
 
 // --- Helpers ---
 
-fn render_post(post: &Post, display_name: Option<&str>, stats: Option<&PostStats>) -> maud::Markup {
+fn render_post(post: &Post, display_name: Option<&str>, stats: Option<&PostStats>) -> maud::Html {
     let short_key = layout::short_pubkey(&post.author);
 
     html! {
@@ -89,7 +89,7 @@ fn render_post(post: &Post, display_name: Option<&str>, stats: Option<&PostStats
     }
 }
 
-fn render_posts(posts: &[Post], names: &HashMap<Pubkey, String>, stats: &StatsMap) -> maud::Markup {
+fn render_posts(posts: &[Post], names: &HashMap<Pubkey, String>, stats: &StatsMap) -> maud::Html {
     html! {
         @for post in posts {
             (render_post(

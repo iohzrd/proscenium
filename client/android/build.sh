@@ -6,7 +6,7 @@
 # The ABIs default to arm64-v8a and x86_64 (the emulator). Needs the Android SDK with an
 # NDK ($ANDROID_HOME, or ~/Android/Sdk; the newest NDK unless $ANDROID_NDK_HOME is set),
 # the matching Rust targets (`rustup target add aarch64-linux-android x86_64-linux-android`)
-# and a JDK 17 to 25 for the Gradle wrapper, which downloads Gradle 9.6.1 (checked by
+# and a JDK 17 to 27 for the Gradle wrapper, which downloads Gradle 9.9.4 (checked by
 # SHA-256) on first use. The APK is written to android/app/build/outputs/apk/<profile>/.
 set -euo pipefail
 

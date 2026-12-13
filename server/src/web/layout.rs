@@ -1,8 +1,8 @@
 use crate::content::{Token, tokenize};
-use maud::{DOCTYPE, Markup, PreEscaped, html};
+use maud::{DOCTYPE, Html, html};
 use protocol::Pubkey;
 
-pub fn page(title: &str, server_name: &str, content: Markup) -> Markup {
+pub fn page(title: &str, server_name: &str, content: Html) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -10,7 +10,7 @@ pub fn page(title: &str, server_name: &str, content: Markup) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " - " (server_name) }
-                style { (PreEscaped(CSS)) }
+                style { (Html::from_already_escaped_const(CSS)) }
             }
             body {
                 header {
@@ -66,7 +66,7 @@ pub fn short_pubkey(pubkey: &Pubkey) -> String {
 
 /// Render post text: each URL and hashtag token becomes a link, all other text is
 /// emitted as text. Every token is escaped by maud when it is written.
-pub fn render_content(content: &str) -> Markup {
+pub fn render_content(content: &str) -> Html {
     html! {
         @for token in tokenize(content) {
             @match token {

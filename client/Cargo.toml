@@ -53,7 +53,7 @@ alhazen-core = { version = "0.7.3", default-features = false, features = [
 
 [target.'cfg(windows)'.dependencies]
 tokio = { workspace = true, features = ["io-util", "net", "time"] }
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"

@@ -149,7 +149,7 @@ The APK is signed with a keystore from the repository's secrets: `ANDROID_KEYSTO
 4. Set environment variables (add to your shell profile):
    ```bash
    export ANDROID_HOME="$HOME/Android/Sdk"
-   # The Gradle wrapper (client/android/gradlew, Gradle 9.6.1) runs on JDK 17 to 25;
+   # The Gradle wrapper (client/android/gradlew, Gradle 9.9.4) runs on JDK 17 to 27;
    # Android Studio bundles one.
    export JAVA_HOME=/opt/android-studio/jbr
    ```
