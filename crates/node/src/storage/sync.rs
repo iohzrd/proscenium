@@ -1,8 +1,8 @@
 use crate::error::AppError;
-use protocol::{Id, MAX_SYNC_TOMBSTONES, MediaAttachment, Post, PostTombstone, Pubkey, Signature};
-use sqlx::Row;
+use protocol::{Id, MAX_SYNC_TOMBSTONES, Post, PostTombstone, Pubkey, Signature};
 
 use super::Storage;
+use super::posts::POST_COLUMNS;
 
 /// Number of rows `apply_post_tombstones` changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -356,8 +356,7 @@ impl Storage {
         }
         let ids_json = serde_json::to_string(ids)?;
         let sql = format!(
-            "SELECT id, author, content, timestamp, media_json, reply_to, reply_to_author, quote_of, quote_of_author, signature
-             FROM posts
+            "SELECT {POST_COLUMNS} FROM posts
              WHERE author=?1 AND id IN (SELECT value FROM json_each(?2)) AND {NOT_DELETED}
              ORDER BY timestamp ASC, id ASC"
         );
@@ -366,24 +365,7 @@ impl Storage {
             .bind(&ids_json)
             .fetch_all(&self.pool)
             .await?;
-        let mut posts = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let media_json: String = row.get(4);
-            let media: Vec<MediaAttachment> = serde_json::from_str(&media_json)?;
-            posts.push(Post {
-                id: row.get(0),
-                author: row.get(1),
-                content: row.get(2),
-                timestamp: row.get::<i64, _>(3) as u64,
-                media,
-                reply_to: row.get(5),
-                reply_to_author: row.get(6),
-                quote_of: row.get(7),
-                quote_of_author: row.get(8),
-                signature: row.get(9),
-            });
-        }
-        Ok(posts)
+        Self::rows_to_posts(&rows)
     }
 
     /// Delete the interactions by `author` whose id is not in `keep_ids`.

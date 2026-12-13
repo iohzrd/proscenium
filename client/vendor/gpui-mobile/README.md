@@ -33,7 +33,9 @@ app. This copy is moved to 0.3.16.
   permissions are back, and a camera of a different kind, see below), `src/target_platform.rs`, `src/frame_demand.rs` (iOS display link), and the
   example app with its Java classes other than those listed below. The deep-link and
   media-session hooks in `jni.rs` that called into the packages are removed; opened URLs
-  go to GPUI instead, see below.
+  go to GPUI instead, see below. The host-driven entry point (`src/android/host.rs`,
+  with `set_host_activity` and the keyboard restore in `jni.rs`) is removed too: the
+  app starts through `android-activity`.
 - **Java.** `java/dev/gpui/mobile` holds the platform's Java half, compiled into the
   app's APK: `GpuiActivity` (without the media session), `GpuiInputActivity`,
   `GpuiPathPicker`, `GpuiPlatformView` with only the `container` view type, the

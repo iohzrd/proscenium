@@ -1,11 +1,11 @@
 // Modified by Proscenium: see the README of the vendored gpui-mobile.
 
-//! Vsync-paced, demand-driven frames for the Android loops.
+//! Vsync-paced, demand-driven frames for the Android loop.
 //!
-//! Both loops — [`jni::run_event_loop`](super::jni::run_event_loop) over
-//! `android-activity` and the [`host`](super::host) render thread — used to
-//! call [`AndroidWindow::request_frame`](super::window::AndroidWindow::request_frame)
-//! on every iteration and pace themselves with a sleep, leaving the frame rate
+//! The loop — [`jni::run_event_loop`](super::jni::run_event_loop) over
+//! `android-activity` — used to call
+//! [`AndroidWindow::request_frame`](super::window::AndroidWindow::request_frame)
+//! on every iteration and pace itself with a sleep, leaving the frame rate
 //! to the swapchain: with `Mailbox` presentation a scrolling window was drawn
 //! as fast as the CPU could lay it out, most of those frames were dropped by
 //! the compositor, and an idle window still cost a wakeup every 500 µs.
@@ -90,8 +90,7 @@ static FRAME_DUE: AtomicBool = AtomicBool::new(false);
 static OFF_THREAD_DEMAND: AtomicBool = AtomicBool::new(false);
 
 /// Installs the pacer on the calling thread, which must own an `ALooper`
-/// (`android-activity`'s native thread, or the host render thread after
-/// `ALooper_prepare`). Idempotent; spawns the vsync thread on first use.
+/// (`android-activity`'s native thread). Idempotent; spawns the vsync thread on first use.
 pub(crate) fn install() {
     // SAFETY: plain query of the calling thread's looper.
     let looper = unsafe { ndk_sys::ALooper_forThread() };

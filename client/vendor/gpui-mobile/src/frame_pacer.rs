@@ -1,7 +1,7 @@
 // Modified by Proscenium: see the README of the vendored gpui-mobile.
 
 //! Frame demand gated to a vsync source, for hosts that run their own loop
-//! (the Android loops in `android::jni` and `android::host`).
+//! (the Android loop in `android::jni`).
 //!
 //! A loop that polls an `ALooper` has no source of its own; it wants to know
 //! *when* to draw. `FramePacer` answers that: demand posts one vsync callback

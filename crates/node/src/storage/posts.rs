@@ -6,7 +6,7 @@ use super::sync::NOT_DELETED;
 use super::{Cursor, Storage, page_limit, sql_timestamp};
 
 /// Column list matching the indexes read by `row_to_post`.
-const POST_COLUMNS: &str = "id, author, content, timestamp, media_json, reply_to, reply_to_author, quote_of, quote_of_author, signature";
+pub(super) const POST_COLUMNS: &str = "id, author, content, timestamp, media_json, reply_to, reply_to_author, quote_of, quote_of_author, signature";
 
 /// Predicate that excludes posts of muted and blocked authors.
 const AUTHOR_NOT_HIDDEN: &str =
@@ -34,7 +34,7 @@ impl Storage {
         })
     }
 
-    fn rows_to_posts(rows: &[sqlx::sqlite::SqliteRow]) -> Result<Vec<Post>, AppError> {
+    pub(super) fn rows_to_posts(rows: &[sqlx::sqlite::SqliteRow]) -> Result<Vec<Post>, AppError> {
         rows.iter().map(Self::row_to_post).collect()
     }
 

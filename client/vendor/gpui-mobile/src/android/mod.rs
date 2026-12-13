@@ -157,7 +157,6 @@ pub mod dispatcher;
 pub mod display;
 pub mod document_picker;
 pub(crate) mod frame_source;
-pub mod host;
 pub mod jni;
 pub mod keyboard;
 pub mod media_player;
