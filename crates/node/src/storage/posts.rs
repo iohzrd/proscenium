@@ -165,17 +165,47 @@ impl Storage {
     /// still exist on their author's devices.
     pub async fn delete_posts_by_author(&self, author: &Pubkey) -> Result<u64, AppError> {
         let mut tx = self.pool.begin().await?;
+        let deleted = Self::delete_posts_by_author_in(&mut tx, author).await?;
+        tx.commit().await?;
+        Ok(deleted)
+    }
+
+    /// As `delete_posts_by_author`, and in the same transaction marks for removal the
+    /// media of those posts that nothing else stored names
+    /// (`mark_unreferenced_media_for_removal`), which the media cleanup then removes.
+    pub async fn delete_posts_and_media_by_author(&self, author: &Pubkey) -> Result<u64, AppError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let media: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT json_extract(media.value, '$.hash')
+             FROM posts, json_each(posts.media_json) AS media WHERE posts.author=?1
+             UNION
+             SELECT json_extract(media.value, '$.poster.hash')
+             FROM posts, json_each(posts.media_json) AS media WHERE posts.author=?1",
+        )
+        .bind(author)
+        .fetch_all(&mut *tx)
+        .await?;
+        let deleted = Self::delete_posts_by_author_in(&mut tx, author).await?;
+        let media: Vec<String> = media.into_iter().flatten().collect();
+        Self::mark_unreferenced_media_for_removal(&mut tx, &media).await?;
+        tx.commit().await?;
+        Ok(deleted)
+    }
+
+    async fn delete_posts_by_author_in(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        author: &Pubkey,
+    ) -> Result<u64, AppError> {
         sqlx::query(
             "DELETE FROM notifications WHERE post_id IN (SELECT id FROM posts WHERE author=?1) OR target_post_id IN (SELECT id FROM posts WHERE author=?1)",
         )
         .bind(author)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         let result = sqlx::query("DELETE FROM posts WHERE author=?1")
             .bind(author)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-        tx.commit().await?;
         Ok(result.rows_affected())
     }
 

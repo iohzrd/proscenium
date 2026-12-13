@@ -353,7 +353,9 @@ plays through a fakesink.
   Follow, or Edit profile, wrap under the name), their public key and node IDs with Copy
   buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that
   opens the conversation (`app::open_conversation`), follow and unfollow (confirmed with
-  `Window::prompt`), mute and block, whom they follow and who follows them (asked of their
+  `Window::prompt`), mute and block (blocking asks first, and offers to also delete the
+  user's posts stored on this device with the media of those posts,
+  `delete_blocked_user_posts`; the user's other devices keep theirs), whom they follow and who follows them (asked of their
   device or a server, `get_remote_follows` / `get_remote_followers`; each list opens on a
   click, or says the user hides it), and their stored posts under a "Posts (n)" heading
   (cards leave out the owner as author, naming only the author of a post they reposted)
@@ -703,7 +705,8 @@ Problems and gaps:
   is tested headlessly against a real node (paging the own posts, an unreachable user,
   following without a known device, clicking an author and the own avatar) and against a
   peer (unfollowing, answering the prompt, muting and blocking take the peer's post out of
-  the feed), but not yet by hand. Direct messages are tested headlessly between two real nodes:
+  the feed; blocking keeps the peer's stored post unless asked to delete it), but not yet
+  by hand. Direct messages are tested headlessly between two real nodes:
   a message typed and sent with Enter is delivered, the peer's read receipt, reply and
   later message arrive, a read receipt goes back only while the window is active, and
   typing signals travel both ways, and a picked picture is sent without text. A message to a user with no known device shows as

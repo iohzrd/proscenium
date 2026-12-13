@@ -7,6 +7,27 @@ fn millis(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
+/// The download time that marks a blob for removal (`mark_unreferenced_media_for_removal`).
+/// It is below every time, so no retention keeps the blob.
+const REMOVE: i64 = -1;
+
+/// Every blob that a stored post, direct message or profile names.
+const NAMED_MEDIA: &str = "SELECT hash FROM (
+    SELECT json_extract(media.value, '$.hash') AS hash
+    FROM posts, json_each(posts.media_json) AS media
+    UNION
+    SELECT json_extract(media.value, '$.poster.hash')
+    FROM posts, json_each(posts.media_json) AS media
+    UNION
+    SELECT json_extract(media.value, '$.hash')
+    FROM dm_messages, json_each(dm_messages.media_json) AS media
+    UNION
+    SELECT json_extract(media.value, '$.poster.hash')
+    FROM dm_messages, json_each(dm_messages.media_json) AS media
+    UNION
+    SELECT avatar_hash FROM profiles
+) WHERE hash IS NOT NULL";
+
 impl Storage {
     /// Record that the blob `hash` is downloaded at `now`, before the download starts, so
     /// that a cleanup running meanwhile keeps it.
@@ -42,6 +63,48 @@ impl Storage {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Mark for removal those of `hashes` that no stored post, direct message or profile
+    /// names: the next cleanup removes them, whatever the retention, unless they are kept
+    /// whatever their age (`referenced_media`, the user's own files). The cleanup runs
+    /// for the marks alone. A later download of a marked blob records its time again, so
+    /// the blob is kept. Returns the number of blobs marked.
+    pub(super) async fn mark_unreferenced_media_for_removal(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        hashes: &[String],
+    ) -> Result<u64, AppError> {
+        if hashes.is_empty() {
+            return Ok(0);
+        }
+        let sql = format!(
+            "INSERT INTO media_downloads (hash, downloaded_at)
+             SELECT value, {REMOVE} FROM json_each(?1) WHERE value NOT IN ({NAMED_MEDIA})
+             ON CONFLICT(hash) DO UPDATE SET downloaded_at = excluded.downloaded_at"
+        );
+        let result = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(serde_json::to_string(hashes)?)
+            .execute(&mut **tx)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
+    /// Whether a blob is marked for removal.
+    pub async fn has_media_to_remove(&self) -> Result<bool, AppError> {
+        let marked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM media_downloads WHERE downloaded_at < 0)",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(marked)
+    }
+
+    /// Forget the removal marks, once a cleanup removed their blobs.
+    pub async fn forget_media_removals(&self) -> Result<u64, AppError> {
+        let result = sqlx::query("DELETE FROM media_downloads WHERE downloaded_at < 0")
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected())
     }
 
     /// The blobs kept whatever their age: the media of the posts of `me` and of

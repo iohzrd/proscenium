@@ -483,23 +483,75 @@ impl ProfileView {
         );
     }
 
-    /// Block or unblock the user. Blocking also unfollows them, as in the node.
-    fn toggle_block(&mut self, cx: &mut Context<Self>) {
+    /// Unblock the user, or block them once the user confirms and chose whether the
+    /// user's posts stored on this device are deleted too.
+    fn toggle_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(moderation) = self.moderation.filter(|_| !self.moderating) else {
             return;
         };
-        let (pubkey, block) = (self.pubkey.clone(), !moderation.blocked);
+        if moderation.blocked {
+            let pubkey = self.pubkey.clone();
+            let change = Node::global(cx)
+                .call(move |state| async move { api::unblock_user(&state, pubkey).await });
+            self.moderate(
+                change,
+                Moderation {
+                    blocked: false,
+                    ..moderation
+                },
+                cx,
+            );
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Block this user?",
+            Some(
+                "Their posts are hidden, and your devices stop exchanging content with \
+                 them. You can also delete their posts and the media of those posts from \
+                 this device.",
+            ),
+            &["Block", "Block and delete posts", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let delete_posts = match answer.await {
+                Ok(0) => false,
+                Ok(1) => true,
+                _ => return,
+            };
+            let _ = this.update(cx, |this, cx| this.block(delete_posts, cx));
+        })
+        .detach();
+    }
+
+    /// Block the user, which also unfollows them, as in the node. With `delete_posts`,
+    /// their posts stored on this device and the media of those posts are deleted too.
+    fn block(&mut self, delete_posts: bool, cx: &mut Context<Self>) {
+        let Some(moderation) = self
+            .moderation
+            .filter(|moderation| !self.moderating && !moderation.blocked)
+        else {
+            return;
+        };
+        let pubkey = self.pubkey.clone();
         let change = Node::global(cx).call(move |state| async move {
-            if block {
-                api::block_user(&state, pubkey).await
-            } else {
-                api::unblock_user(&state, pubkey).await
+            api::block_user(&state, pubkey.clone()).await?;
+            if delete_posts {
+                api::delete_blocked_user_posts(&state, pubkey)
+                    .await
+                    .map_err(|e| {
+                        AppError::Other(format!(
+                            "the user is blocked, but their posts were not deleted: {e}"
+                        ))
+                    })?;
             }
+            Ok(())
         });
         self.moderate(
             change,
             Moderation {
-                blocked: block,
+                blocked: true,
                 ..moderation
             },
             cx,
@@ -824,9 +876,13 @@ impl Render for ProfileView {
                 .small()
                 .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
         });
+        // Everything the user does about this user is in one row: Message, Call and
+        // Follow, then Mute and Block. The row wraps where it is wider than the window.
         let actions = (!self.own).then(|| {
             let following = self.following == Some(true);
+            let muted = self.moderation.is_some_and(|m| m.muted);
             let blocked = self.moderation.is_some_and(|m| m.blocked);
+            let moderation_disabled = self.moderation.is_none() || self.moderating;
             let follow = Button::new("follow")
                 .label(if following { "Unfollow" } else { "Follow" })
                 .small()
@@ -834,8 +890,10 @@ impl Render for ProfileView {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_follow(window, cx)));
             let pubkey = self.pubkey.clone();
             h_flex()
+                .flex_wrap()
                 .gap_2()
                 .flex_shrink_0()
+                .max_w_full()
                 .child(
                     Button::new("profile-message")
                         .label("Message")
@@ -856,28 +914,21 @@ impl Render for ProfileView {
                 } else {
                     follow.primary()
                 })
-        });
-        let moderation = (!self.own).then(|| {
-            let disabled = self.moderation.is_none() || self.moderating;
-            let muted = self.moderation.is_some_and(|m| m.muted);
-            let blocked = self.moderation.is_some_and(|m| m.blocked);
-            h_flex()
-                .gap_2()
                 .child(
                     Button::new("mute")
                         .label(if muted { "Unmute" } else { "Mute" })
-                        .ghost()
-                        .label_at_start(Size::XSmall)
-                        .disabled(disabled)
+                        .outline()
+                        .small()
+                        .disabled(moderation_disabled)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
                 )
                 .child(
                     Button::new("block")
                         .label(if blocked { "Unblock" } else { "Block" })
-                        .ghost()
-                        .xsmall()
-                        .disabled(disabled)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_block(cx))),
+                        .outline()
+                        .small()
+                        .disabled(moderation_disabled)
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_block(window, cx))),
                 )
         });
         let header = v_flex()
@@ -937,7 +988,6 @@ impl Render for ProfileView {
                     .children(edit),
             )
             .when_some(bio, |this, bio| this.child(body("profile-bio", bio, cache)))
-            .children(moderation)
             .children(social)
             .when_some(self.notice.clone(), |this, notice| {
                 this.child(
@@ -1211,7 +1261,7 @@ mod tests {
         };
         let name = bounds("profile-name", cx);
         assert!(name.size.width >= px(100.), "{name:?}");
-        for id in ["profile-message", "profile-call", "follow"] {
+        for id in ["profile-message", "profile-call", "follow", "mute", "block"] {
             let button = bounds(id, cx);
             assert!(button.top() >= name.bottom(), "{id}: {button:?} {name:?}");
             assert!(button.right() <= px(360.), "{id}: {button:?}");
@@ -1219,16 +1269,18 @@ mod tests {
         // A wide window keeps them on one line.
         let (window, view) = open_sized(other.clone(), size(px(900.), px(800.)), cx);
         wait_until(cx, |cx| view.read_with(cx, |view, _| settled(view)));
-        let (name, follow) = cx
+        let (name, follow, block) = cx
             .update_window(window, |_, window, cx| {
                 window.render_frame(cx);
                 (
                     window.find("profile-name").bounds(),
                     window.find("follow").bounds(),
+                    window.find("block").bounds(),
                 )
             })
             .expect("profile window");
         assert!(follow.top() < name.bottom(), "{follow:?} {name:?}");
+        assert_eq!(block.top(), follow.top(), "{block:?} {follow:?}");
     }
 
     #[gpui_kit::test]
@@ -1329,12 +1381,98 @@ mod tests {
         cx.update(app::go_back);
         wait_until(cx, |cx| !in_feed(cx));
 
+        // Blocking asks first, and Cancel leaves the user as they were.
         cx.update(|cx| app::open_profile(peer.pubkey(), cx));
-        moderate(cx, ProfileView::toggle_block);
+        let toggle_block = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                profile.update(cx, |p, cx| p.toggle_block(window, cx));
+            })
+            .expect("app window");
+            cx.run_until_parked();
+        };
+        toggle_block(cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        profile.read_with(cx, |p, _| {
+            assert!(p.moderation.is_some_and(|m| !m.blocked) && !p.moderating);
+        });
+        toggle_block(cx);
+        cx.simulate_prompt_answer("Block");
+        wait_until(cx, |cx| {
+            profile.read_with(cx, |p, _| p.moderation.is_some_and(|m| m.blocked))
+        });
         profile.read_with(cx, |p, _| {
             assert!(p.moderation.is_some_and(|m| m.blocked && !m.muted));
             assert_eq!(p.following, Some(false));
         });
+        // Unblocking does not ask.
+        toggle_block(cx);
+        assert!(!cx.has_pending_prompt());
+        wait_until(cx, |cx| {
+            profile.read_with(cx, |p, _| p.moderation.is_some_and(|m| !m.blocked))
+        });
+    }
+
+    #[gpui_kit::test]
+    fn blocking_deletes_the_users_posts_only_when_asked_to(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let post = peer.run(|state| async move {
+            api::create_post(&state, api::NewPost::text("From Bea")).await
+        });
+        node.befriend(&peer);
+        let bea = peer.pubkey();
+        node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        let stored = |node: &TestNode| {
+            let id = post.id.clone();
+            node.run(move |state| async move { api::get_post(&state, id).await })
+                .is_some()
+        };
+        assert!(stored(&node));
+        // Only the posts of a blocked user can be deleted.
+        let bea = peer.pubkey();
+        let refused = node.run(move |state| async move {
+            Ok(api::delete_blocked_user_posts(&state, bea).await.is_err())
+        });
+        assert!(refused);
+        assert!(stored(&node));
+
+        let (window, app) = app::tests::open(cx, node.take_events());
+        cx.update(|cx| app::open_profile(peer.pubkey(), cx));
+        cx.run_until_parked();
+        let profile = app
+            .read_with(cx, |app, _| app.profile())
+            .expect("profile view");
+        wait_until(cx, |cx| {
+            profile.read_with(cx, |p, _| p.moderation.is_some())
+        });
+        let toggle_block = |cx: &mut TestAppContext, answer: Option<&str>| {
+            cx.update_window(window, |_, window, cx| {
+                profile.update(cx, |p, cx| p.toggle_block(window, cx));
+            })
+            .expect("app window");
+            cx.run_until_parked();
+            if let Some(answer) = answer {
+                cx.simulate_prompt_answer(answer);
+            }
+            let blocked = answer.is_some();
+            wait_until(cx, |cx| {
+                profile.read_with(cx, |p, _| {
+                    !p.moderating && p.moderation.is_some_and(|m| m.blocked == blocked)
+                })
+            });
+        };
+
+        // A block alone hides the posts and keeps them.
+        toggle_block(cx, Some("Block"));
+        assert!(stored(&node));
+        toggle_block(cx, None);
+        toggle_block(cx, Some("Block and delete posts"));
+        assert!(!stored(&node));
     }
 
     #[gpui_kit::test]

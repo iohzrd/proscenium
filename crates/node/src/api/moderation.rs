@@ -1,4 +1,5 @@
 use crate::error::CmdResult;
+use crate::host::AppEvent;
 use crate::state::AppState;
 use protocol::{Id, Pubkey};
 use std::sync::Arc;
@@ -62,6 +63,28 @@ pub async fn block_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> 
         )
         .await?;
     Ok(())
+}
+
+/// Delete from this device the posts of the blocked user `pubkey` that it stores, with
+/// their notifications, and the media of those posts that nothing else stored uses, which
+/// the media cleanup removes within seconds. Returns the number of posts deleted.
+///
+/// The user must be blocked: the posts of a followed user come back with the next sync.
+/// Only this device deletes: the block reaches the user's other devices, the deletion
+/// does not. After an unblock, the posts are fetched again once the user is followed.
+pub async fn delete_blocked_user_posts(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<u64> {
+    if !state.storage.is_blocked(&pubkey).await? {
+        return Err("only the posts of a blocked user can be deleted".into());
+    }
+    let deleted = state
+        .storage
+        .delete_posts_and_media_by_author(&pubkey)
+        .await?;
+    if deleted > 0 {
+        log::info!("[moderation] deleted {deleted} posts of a blocked user");
+        state.host.emit(AppEvent::FeedUpdated);
+    }
+    Ok(deleted)
 }
 
 pub async fn unblock_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {

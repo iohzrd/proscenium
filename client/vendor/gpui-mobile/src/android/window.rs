@@ -113,12 +113,8 @@ fn load_libandroid_symbol(name: &[u8]) -> *mut c_void {
     debug_assert_eq!(name.last().copied(), Some(0));
     static LIBANDROID: OnceLock<usize> = OnceLock::new();
     let handle = *LIBANDROID.get_or_init(|| {
-        let ptr = unsafe {
-            libc::dlopen(
-                c"libandroid.so".as_ptr(),
-                libc::RTLD_NOW | libc::RTLD_LOCAL,
-            )
-        };
+        let ptr =
+            unsafe { libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         ptr as usize
     }) as *mut c_void;
     if !handle.is_null() {

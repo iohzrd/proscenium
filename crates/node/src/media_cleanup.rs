@@ -9,6 +9,10 @@
 //! media of the user's own posts, of bookmarked posts and the user's avatar, and every
 //! blob downloaded within the retention, and lets the sweep remove the rest.
 //!
+//! A blob marked for removal (`Storage::delete_posts_and_media_by_author`: the media of a
+//! blocked user's posts) is removed by a cleanup that runs for the marks alone, within
+//! `TICK`, whatever the retention, unless it is kept for one of those reasons.
+//!
 //! `fetch_blob_bytes` records a download before it starts, so a sweep running meanwhile
 //! keeps the blob. Blobs with no recorded download, such as those downloaded before the
 //! records existed, are recorded as downloaded at the first cleanup that finds them.
@@ -231,7 +235,10 @@ async fn run(
             Request::Sweep { marked, answer } => (marked, answer),
         };
         let now = now_millis();
-        if waiting.is_empty() && !automatic_due(&storage, last_run, now).await {
+        if waiting.is_empty()
+            && !automatic_due(&storage, last_run, now).await
+            && !removals_marked(&storage).await
+        {
             let _ = answer.send((marked, ProtectOutcome::Abort));
             continue;
         }
@@ -254,6 +261,9 @@ async fn run(
                     && let Err(e) = storage.forget_media_downloads_before(cutoff).await
                 {
                     log::warn!("[media] forgetting expired downloads: {e}");
+                }
+                if let Err(e) = storage.forget_media_removals().await {
+                    log::warn!("[media] forgetting the removal marks: {e}");
                 }
                 for reply in waiting.drain(..) {
                     let _ = reply.send(Ok(report));
@@ -282,6 +292,17 @@ async fn automatic_due(storage: &Storage, last_run: Option<u64>, now: u64) -> bo
         Ok(retention) => retention.is_some(),
         Err(e) => {
             log::warn!("[media] reading the retention: {e}");
+            false
+        }
+    }
+}
+
+/// Whether a blob is marked for removal, for which a cleanup runs at once.
+async fn removals_marked(storage: &Storage) -> bool {
+    match storage.has_media_to_remove().await {
+        Ok(marked) => marked,
+        Err(e) => {
+            log::warn!("[media] reading the removal marks: {e}");
             false
         }
     }
@@ -553,6 +574,66 @@ mod tests {
         let report = node.cleanup.clean().await.unwrap();
         assert_eq!(report, MediaCleanupReport::default());
         assert!(node.has(old).await);
+    }
+
+    #[tokio::test]
+    async fn the_media_of_an_authors_deleted_posts_is_removed_without_a_request() {
+        let node = node().await;
+        // Downloads are kept forever, and no cleanup is asked for.
+        set_retention_days(&node.storage, None).await.unwrap();
+        let (blocked, other) = (pk("blocked"), pk("other"));
+        let theirs = node.downloaded("theirs", Some(DAY)).await;
+        node.post(&id("p1"), &blocked, theirs).await;
+        let video = node.downloaded("their video", Some(DAY)).await;
+        let poster = node.downloaded("their poster", None).await;
+        node.video_post(&id("p2"), &blocked, video, poster).await;
+        // A blob that a post of another author names too, one in a bookmarked post of
+        // the author, and one that the user also posted.
+        let shared = node.downloaded("shared", Some(DAY)).await;
+        node.post(&id("p3"), &blocked, shared).await;
+        node.post(&id("o1"), &other, shared).await;
+        let bookmarked = node.downloaded("bookmarked", Some(DAY)).await;
+        node.post(&id("p4"), &blocked, bookmarked).await;
+        node.bookmark(&id("p4"), "active").await;
+        let reposted = node.downloaded("posted by me too", Some(DAY)).await;
+        node.post(&id("p5"), &blocked, reposted).await;
+        node.post(&id("m1"), &node.me.clone(), reposted).await;
+        let unrelated = node.downloaded("unrelated", Some(DAY)).await;
+        node.post(&id("o2"), &other, unrelated).await;
+
+        assert_eq!(
+            node.storage
+                .delete_posts_and_media_by_author(&blocked)
+                .await
+                .unwrap(),
+            5
+        );
+        assert!(node.storage.has_media_to_remove().await.unwrap());
+        // A bookmark keeps no media once its post is gone.
+        node.wait_removed(&[theirs, video, poster, bookmarked])
+            .await;
+        for kept in [shared, reposted, unrelated] {
+            assert!(node.has(kept).await);
+        }
+        assert!(!node.storage.has_media_to_remove().await.unwrap());
+        let authors: Vec<Pubkey> =
+            sqlx::query_scalar("SELECT DISTINCT author FROM posts ORDER BY author")
+                .fetch_all(node.storage.pool())
+                .await
+                .unwrap();
+        let mut expected = vec![node.me.clone(), other];
+        expected.sort_by_key(|author| author.to_string());
+        assert_eq!(authors, expected);
+
+        // Nothing is marked when the author has no posts left.
+        assert_eq!(
+            node.storage
+                .delete_posts_and_media_by_author(&blocked)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(!node.storage.has_media_to_remove().await.unwrap());
     }
 
     #[tokio::test]

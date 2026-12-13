@@ -94,7 +94,7 @@ Keys are stored in the app's private storage. Content is signed with your identi
 - Choose your profile visibility and approve or deny follow requests.
 - Turn sharing of your follow lists, the Mainline DHT and local network discovery on or off in Preferences.
 - Unregister from a discovery server on the Servers page.
-- Block or mute users.
+- Block or mute users. When you block a user, you can also delete their posts and the media of those posts from your device.
 - Remove a linked device in Preferences.
 - Delete the data of a device in Preferences, or uninstall the app to delete everything on that device.
 
