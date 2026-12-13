@@ -1,14 +1,15 @@
 //! `proscenium://` links: a link to a profile, `proscenium://profile/<pubkey>` (or
 //! `user/<pubkey>`) with an optional `transport=<node id>` that the profile follows
-//! through when the node knows no device of the user. Anything else is ignored.
+//! through when the node knows no device of the user, and a link to a post,
+//! `proscenium://post/<author>/<id>`. Anything else is ignored.
 //!
 //! Links reach the app as `Incoming` messages: from the platform (Android intents,
 //! macOS), from the command line, and from a second launch of the app on Linux
 //! (`single_instance`) and Windows (`windows_instance`).
 
-use crate::app::open_profile_link;
+use crate::app::{open_post_link, open_profile_link};
 use gpui_kit::App;
-use protocol::Pubkey;
+use protocol::{Id, Pubkey};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use url::Url;
 
@@ -46,6 +47,26 @@ pub fn parse(link: &str) -> Option<ProfileLink> {
         .find(|(key, _)| key == "transport")
         .and_then(|(_, value)| value.parse().ok());
     Some(ProfileLink { pubkey, transport })
+}
+
+/// The post a link names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostLink {
+    pub author: Pubkey,
+    pub id: Id,
+}
+
+/// The post `link` names, if it is a `proscenium://` post link.
+pub fn parse_post(link: &str) -> Option<PostLink> {
+    let url = Url::parse(link).ok()?;
+    if url.scheme() != SCHEME || url.host_str() != Some("post") {
+        return None;
+    }
+    let (author, id) = url.path().strip_prefix('/')?.split_once('/')?;
+    Some(PostLink {
+        author: author.parse().ok()?,
+        id: id.parse().ok()?,
+    })
 }
 
 /// The profile a scanned code names: as `parse`, but a code whose `transport` is not a
@@ -101,15 +122,17 @@ fn receive(message: Incoming, cx: &mut App) {
     }
 }
 
-/// Show the profile `link` names; other links are ignored.
+/// Show the profile or the post `link` names; other links are ignored.
 fn open(link: &str, cx: &mut App) {
-    match parse(link) {
-        Some(ProfileLink { pubkey, transport }) => open_profile_link(pubkey, transport, cx),
-        None => log::info!("ignoring the link {link}"),
+    if let Some(ProfileLink { pubkey, transport }) = parse(link) {
+        open_profile_link(pubkey, transport, cx);
+    } else if let Some(PostLink { author, id }) = parse_post(link) {
+        open_post_link(author, id, cx);
+    } else {
+        log::info!("ignoring the link {link}");
     }
 }
 
-/// 64 lowercase hexadecimal digits: the text form of a public key or node ID.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +182,10 @@ mod tests {
             assert_eq!(link(&other), None, "{other}");
         }
 
+        // A link to a post is no link to a profile.
+        let id = Id::from_bytes([7; Id::LEN]);
+        assert_eq!(link(&format!("proscenium://post/{a}/{id}")), None);
+
         // A scanned code with a transport that is no node ID is refused.
         assert_eq!(
             parse_scanned(&format!("proscenium://user/{a}?transport={b}")),
@@ -173,6 +200,29 @@ mod tests {
             None
         );
         assert_eq!(parse_scanned("not a link"), None);
+    }
+
+    #[test]
+    fn post_links_are_read() {
+        let (a, id) = (pk("zz"), Id::from_bytes([0xab; Id::LEN]));
+        let post = Some(PostLink {
+            author: a.clone(),
+            id: id.clone(),
+        });
+        assert_eq!(parse_post(&format!("proscenium://post/{a}/{id}")), post);
+        assert_eq!(parse_post(&format!("PROSCENIUM://post/{a}/{id}?x=1")), post);
+        for other in [
+            format!("https://post/{a}/{id}"),
+            format!("proscenium://profile/{a}/{id}"),
+            format!("proscenium://post/{a}"),
+            format!("proscenium://post/{a}/"),
+            format!("proscenium://post/{a}/{id}/more"),
+            format!("proscenium://post/{id}/{a}"),
+            format!("proscenium://post/{a}/{}", id.to_string().to_uppercase()),
+            "proscenium://post/1".to_string(),
+        ] {
+            assert_eq!(parse_post(&other), None, "{other}");
+        }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

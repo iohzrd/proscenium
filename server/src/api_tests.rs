@@ -538,6 +538,28 @@ async fn the_report_form_stores_a_report() {
         .unwrap();
     let post_id = post.id.to_string();
 
+    // The pages carry a preview for where their link is shared, and open in the app.
+    let page = app.get(&format!("/post/{pk}/{post_id}")).await;
+    for meta in [
+        r#"<meta property="og:type" content="article">"#.to_string(),
+        r#"<meta property="og:description" content="hello">"#.to_string(),
+        format!(r#"<meta property="og:url" content="{URL}/post/{pk}/{post_id}">"#),
+        format!(r#"href="proscenium://post/{pk}/{post_id}""#),
+    ] {
+        assert!(page.body.contains(&meta), "{meta}\n{}", page.body);
+    }
+    let page = app.get(&format!("/user/{pk}")).await;
+    let device = user.transport_node_id.to_string();
+    for meta in [
+        r#"<meta property="og:type" content="profile">"#.to_string(),
+        format!(r#"<meta property="og:url" content="{URL}/user/{pk}">"#),
+        format!(r#"href="proscenium://profile/{pk}?transport={device}""#),
+    ] {
+        assert!(page.body.contains(&meta), "{meta}\n{}", page.body);
+    }
+    // Other pages carry none.
+    assert!(!app.get("/").await.body.contains("og:"));
+
     // The post and the profile link to the form, which arrives filled in.
     let link = format!("/report?user={pk}&amp;post={post_id}");
     let page = app.get(&format!("/post/{pk}/{post_id}")).await;

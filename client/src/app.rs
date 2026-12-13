@@ -98,7 +98,13 @@ pub fn open_profile_link(pubkey: Pubkey, transport: Option<Pubkey>, cx: &mut App
 
 /// Show the post `id` with its replies.
 pub fn open_thread(id: Id, cx: &mut App) {
-    navigate(cx, move |app, cx| app.show_thread(id, cx));
+    navigate(cx, move |app, cx| app.show_thread(id, None, cx));
+}
+
+/// Show the post `id` of `author` from a link. A post that is not stored is asked for
+/// from its author's device.
+pub fn open_post_link(author: Pubkey, id: Id, cx: &mut App) {
+    navigate(cx, move |app, cx| app.show_thread(id, Some(author), cx));
 }
 
 /// The user published `post`: show it in the feed and in every profile and thread it
@@ -505,12 +511,14 @@ impl AppView {
         self.go(Page::Profile(profile), cx);
     }
 
-    fn show_thread(&mut self, id: Id, cx: &mut Context<Self>) {
+    /// Show the post `id`. With `author`, a post that is not stored is asked for from
+    /// that user's device.
+    fn show_thread(&mut self, id: Id, author: Option<Pubkey>, cx: &mut Context<Self>) {
         if matches!(&self.page, Page::Thread(t) if t.read(cx).id() == id) {
             return;
         }
         let cache = self.cache.clone();
-        let thread = cx.new(|cx| ThreadView::new(id, cache, cx));
+        let thread = cx.new(|cx| ThreadView::new(id, author, cache, cx));
         self.go(Page::Thread(thread), cx);
     }
 

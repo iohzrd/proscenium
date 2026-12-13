@@ -25,6 +25,16 @@ type StatsMap = HashMap<(Pubkey, Id), PostStats>;
 
 // --- Helpers ---
 
+/// The bar that offers to open `preview`'s subject in the app.
+fn open_in_app(preview: &layout::Preview, what: &str) -> maud::Html {
+    html! {
+        div.open-in-app {
+            span { "Have Proscenium? Open this " (what) " there to reply or follow." }
+            a.btn href=(preview.app_link) { "Open in app" }
+        }
+    }
+}
+
 fn render_post(post: &Post, display_name: Option<&str>, stats: Option<&PostStats>) -> maud::Html {
     let short_key = layout::short_pubkey(&post.author);
 
@@ -194,6 +204,33 @@ async fn user_page(
     let display = display_name.unwrap_or("Anonymous");
     let is_public = user.visibility == "public";
 
+    // The link names a device of the user, through which the app can follow them.
+    let devices = state
+        .storage
+        .get_device_node_ids(&user.pubkey)
+        .await
+        .map_err(internal_error)?
+        .unwrap_or_default();
+    let app_link = match devices.first() {
+        Some(device) => format!("proscenium://profile/{}?transport={device}", user.pubkey),
+        None => format!("proscenium://profile/{}", user.pubkey),
+    };
+    let bio = user.bio.as_deref().unwrap_or_default();
+    let preview = layout::Preview {
+        kind: "profile",
+        title: format!("{display} ({})", layout::short_pubkey(&user.pubkey)),
+        description: if bio.trim().is_empty() {
+            format!("{display} on Proscenium, a peer-to-peer social network.")
+        } else {
+            layout::preview_description(bio)
+        },
+        url: layout::absolute_url(
+            &state.config.server.public_url,
+            &format!("/user/{}", user.pubkey),
+        ),
+        app_link,
+    };
+
     let content = html! {
         div.profile-header {
             h1.profile-name { (display) }
@@ -209,6 +246,7 @@ async fn user_page(
                 a.report-link href=(report_href(&user.pubkey, None)) rel="nofollow" { "Report" }
             }
         }
+        (open_in_app(&preview, "profile"))
         @if !is_public {
             p.empty { "This user's posts are not publicly visible." }
         } @else if posts.is_empty() {
@@ -228,7 +266,7 @@ async fn user_page(
     };
 
     Ok(Html(
-        layout::page(&format!("{display}'s profile"), server_name, content).into_string(),
+        layout::page_with_preview(server_name, &preview, content).into_string(),
     ))
 }
 
@@ -253,8 +291,27 @@ async fn post_page(
     let server_name = &state.config.server.name;
     let display_name = names.get(&post.author).map_or("Anonymous", String::as_str);
 
+    let description = if !post.content.trim().is_empty() {
+        layout::preview_description(&post.content)
+    } else if post.quote_of.is_some() {
+        format!("A repost by {display_name} on Proscenium.")
+    } else {
+        format!("A post by {display_name} on Proscenium.")
+    };
+    let preview = layout::Preview {
+        kind: "article",
+        title: format!("Post by {display_name}"),
+        description,
+        url: layout::absolute_url(
+            &state.config.server.public_url,
+            &format!("/post/{}/{}", post.author, post.id),
+        ),
+        app_link: format!("proscenium://post/{}/{}", post.author, post.id),
+    };
+
     let content = html! {
         (render_posts(posts, &names, &stats))
+        (open_in_app(&preview, "post"))
         div.post-meta {
             span { "Posted " (layout::format_time(post.timestamp)) }
             a.report-link href=(report_href(&post.author, Some(&post.id))) rel="nofollow" {
@@ -264,7 +321,7 @@ async fn post_page(
     };
 
     Ok(Html(
-        layout::page(&format!("Post by {display_name}"), server_name, content).into_string(),
+        layout::page_with_preview(server_name, &preview, content).into_string(),
     ))
 }
 

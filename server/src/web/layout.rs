@@ -2,7 +2,62 @@ use crate::content::{Token, tokenize};
 use maud::{DOCTYPE, Html, html};
 use protocol::Pubkey;
 
+/// What a link to a page shows where it is shared (Open Graph), and the link that opens
+/// the page's subject in the app.
+pub struct Preview {
+    /// `article` for a post, `profile` for a user.
+    pub kind: &'static str,
+    pub title: String,
+    pub description: String,
+    /// The page's address on this server, with `server.public_url`.
+    pub url: String,
+    /// The `proscenium://` link to the page's subject.
+    pub app_link: String,
+}
+
+/// The longest description of a preview, in characters.
+const PREVIEW_DESCRIPTION_CHARS: usize = 200;
+
+/// `text` as the description of a preview: runs of whitespace become one space, and a
+/// text longer than `PREVIEW_DESCRIPTION_CHARS` characters ends in an ellipsis.
+pub fn preview_description(text: &str) -> String {
+    let mut words = text.split_whitespace();
+    let mut out = String::new();
+    let mut chars = 0;
+    for word in words.by_ref() {
+        let separator = usize::from(!out.is_empty());
+        let length = word.chars().count();
+        if chars + separator + length > PREVIEW_DESCRIPTION_CHARS {
+            if out.is_empty() {
+                out.extend(word.chars().take(PREVIEW_DESCRIPTION_CHARS));
+            }
+            out.push('\u{2026}');
+            return out;
+        }
+        if separator == 1 {
+            out.push(' ');
+        }
+        out.push_str(word);
+        chars += separator + length;
+    }
+    out
+}
+
+/// The address of `path` on the server whose `server.public_url` is `public_url`.
+pub fn absolute_url(public_url: &str, path: &str) -> String {
+    format!("{}{path}", public_url.trim_end_matches('/'))
+}
+
 pub fn page(title: &str, server_name: &str, content: Html) -> Html {
+    render_page(title, server_name, None, content)
+}
+
+/// A page whose link shows `preview` where it is shared.
+pub fn page_with_preview(server_name: &str, preview: &Preview, content: Html) -> Html {
+    render_page(&preview.title, server_name, Some(preview), content)
+}
+
+fn render_page(title: &str, server_name: &str, preview: Option<&Preview>, content: Html) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -10,6 +65,16 @@ pub fn page(title: &str, server_name: &str, content: Html) -> Html {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " - " (server_name) }
+                @if let Some(preview) = preview {
+                    meta name="description" content=(preview.description);
+                    link rel="canonical" href=(preview.url);
+                    meta property="og:type" content=(preview.kind);
+                    meta property="og:site_name" content=(server_name);
+                    meta property="og:title" content=(preview.title);
+                    meta property="og:description" content=(preview.description);
+                    meta property="og:url" content=(preview.url);
+                    meta name="twitter:card" content="summary";
+                }
                 style { (Html::from_already_escaped_const(CSS)) }
             }
             body {
@@ -243,6 +308,20 @@ footer {
     margin-top: 0.75rem;
 }
 .form-note { color: var(--text-dim); font-size: 0.9rem; margin: 0.75rem 0; }
+.open-in-app {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-card);
+    padding: 0.75rem 1rem;
+    margin: 1rem 0;
+    color: var(--text-dim);
+    font-size: 0.9rem;
+}
 .report-link { color: var(--text-faint); }
 .report-link:hover { color: var(--text-dim); }
 
@@ -442,6 +521,46 @@ mod tests {
     #[test]
     fn newlines_are_kept_as_text() {
         assert_eq!(render("a\nb"), "a\nb");
+    }
+
+    #[test]
+    fn preview_descriptions_are_one_line_and_cut_between_words() {
+        assert_eq!(preview_description("  a\n\nb\tc  "), "a b c");
+        assert_eq!(preview_description(""), "");
+        let exact = ["word"; 40].join(" ");
+        assert_eq!(exact.chars().count(), 199);
+        assert_eq!(preview_description(&exact), exact);
+        let longer = format!("{exact} more");
+        assert_eq!(preview_description(&longer), format!("{exact}\u{2026}"));
+        // One word longer than the limit is cut inside the word, on a character.
+        let word = "\u{e9}".repeat(300);
+        let cut = preview_description(&word);
+        assert_eq!(cut.chars().count(), 201);
+        assert!(cut.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn absolute_urls_join_the_public_url_and_the_path() {
+        assert_eq!(absolute_url("https://a.test/", "/x"), "https://a.test/x");
+        assert_eq!(absolute_url("https://a.test", "/x"), "https://a.test/x");
+    }
+
+    #[test]
+    fn a_preview_is_escaped_in_the_head() {
+        let preview = Preview {
+            kind: "article",
+            title: "\"><script>".to_string(),
+            description: "a \"quoted\" <b>".to_string(),
+            url: "https://a.test/post/1".to_string(),
+            app_link: String::new(),
+        };
+        let page = page_with_preview("Server", &preview, html! {}).into_string();
+        assert!(page.contains(r#"<meta property="og:type" content="article">"#));
+        assert!(page.contains(
+            r#"<meta property="og:description" content="a &quot;quoted&quot; &lt;b&gt;">"#
+        ));
+        assert!(page.contains(r#"<meta property="og:url" content="https://a.test/post/1">"#));
+        assert!(!page.contains("<script>"));
     }
 
     #[test]

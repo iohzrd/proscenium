@@ -1,5 +1,5 @@
 use crate::align::AlignLabel;
-use crate::app::go_back;
+use crate::app::{go_back, open_profile};
 use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::composer::{ComposeTarget, Composer, ComposerEvent};
@@ -11,7 +11,7 @@ use gpui_kit::{
     Subscription, Window, div,
 };
 use node::api;
-use protocol::{Id, Post};
+use protocol::{Id, Post, Pubkey};
 
 const PAGE_SIZE: usize = 50;
 /// Most replies one refresh reads again.
@@ -21,6 +21,12 @@ const REFRESH_MAX: usize = 200;
 /// time.
 pub struct ThreadView {
     id: Id,
+    /// The post's author, if the view was opened from a link: a post that is not stored
+    /// is asked for from their device, once.
+    author: Option<Pubkey>,
+    /// Whether the author's device is being asked.
+    asking: bool,
+    asked: bool,
     cache: Entity<Cache>,
     /// The post, then its replies.
     posts: PostList,
@@ -36,10 +42,18 @@ pub struct ThreadView {
 }
 
 impl ThreadView {
-    pub fn new(id: Id, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        id: Id,
+        author: Option<Pubkey>,
+        cache: Entity<Cache>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let posts = PostList::new(cache.clone(), cx).thread(id.clone());
         let mut this = Self {
             id,
+            author,
+            asking: false,
+            asked: false,
             _subscriptions: vec![cx.observe(&cache, |_, _, cx| cx.notify())],
             cache,
             posts,
@@ -78,11 +92,38 @@ impl ThreadView {
                         load_related(added, &this.cache, cx);
                         this.load_more(cx);
                     }
-                    Ok(None) => this.found = Some(false),
+                    Ok(None) => {
+                        this.found = Some(false);
+                        this.ask_author(cx);
+                    }
                     Err(e) => {
                         log::warn!("loading a post: {e}");
                         this.found = Some(false);
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Ask the author's device for their posts, once, then look for the post again. The
+    /// device sends the author's newest posts, so an old post may still be missing.
+    fn ask_author(&mut self, cx: &mut Context<Self>) {
+        let Some(author) = self.author.clone().filter(|_| !self.asked) else {
+            return;
+        };
+        self.asked = true;
+        self.asking = true;
+        let sync = Node::global(cx)
+            .call(move |state| async move { api::sync_posts(&state, author).await });
+        cx.spawn(async move |this, cx| {
+            let result = sync.await;
+            let _ = this.update(cx, |this, cx| {
+                this.asking = false;
+                match result {
+                    Ok(_) => this.load_post(cx),
+                    Err(e) => log::info!("asking for the post {}: {e}", this.id),
                 }
                 cx.notify();
             });
@@ -250,16 +291,29 @@ impl Render for ThreadView {
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Post"));
         let body = match self.found {
             Some(true) => self.posts.element(cx),
+            Some(false) if self.asking => div()
+                .p_4()
+                .text_color(theme.muted_foreground)
+                .child("Asking the author's device for the post...")
+                .into_any_element(),
             Some(false) => v_flex()
                 .p_4()
-                .gap_1()
+                .gap_2()
+                .items_start()
                 .text_color(theme.muted_foreground)
                 .child("This post is not stored on this device.")
-                .child(
-                    div()
-                        .text_sm()
-                        .child("It may not have been synced yet. Try its author's profile."),
-                )
+                .child(div().text_sm().child(if self.asked {
+                    "The author's device did not send it: the device could not be reached, \
+                     the post is older than the posts it sends, or the post was deleted."
+                } else {
+                    "It may not have been synced yet. Try its author's profile."
+                }))
+                .children(self.author.clone().map(|author| {
+                    Button::new("thread-author")
+                        .label("Author's profile")
+                        .outline()
+                        .on_click(move |_, _, cx| open_profile(author.clone(), cx))
+                }))
                 .into_any_element(),
             None => div()
                 .p_4()
@@ -275,7 +329,7 @@ impl Render for ThreadView {
 mod tests {
     use super::*;
     use crate::app::tests::{click, open, shows};
-    use crate::app::{go_back, open_thread};
+    use crate::app::{go_back, open_post_link, open_thread};
     use crate::post_list::PostListOwner;
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
@@ -472,5 +526,48 @@ mod tests {
                 t.read_with(cx, |t, _| t.found == Some(true) && t.posts.len() == 1)
             })
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_linked_post_is_asked_for_from_its_authors_device(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let post = peer.run(|state| async move {
+            api::create_post(&state, api::NewPost::text("From Bea")).await
+        });
+        node.befriend(&peer);
+        let (window, app) = open(cx, node.take_events());
+        let thread = |cx: &mut TestAppContext| app.read_with(cx, |app, _| app.thread());
+        let shown = |cx: &mut TestAppContext| {
+            thread(cx).is_some_and(|thread| {
+                thread.read_with(cx, |thread, _| {
+                    thread.posts.posts().iter().any(|p| p.content == "From Bea")
+                })
+            })
+        };
+
+        let (author, id) = (post.author.clone(), post.id.clone());
+        cx.update(|cx| open_post_link(author, id, cx));
+        wait_until(cx, shown);
+
+        // A post the author's device does not send: the page says so and leads to the
+        // author's profile.
+        cx.update(go_back);
+        let missing = protocol::Id::from_bytes([9; protocol::Id::LEN]);
+        let author = post.author.clone();
+        cx.update(|cx| open_post_link(author, missing, cx));
+        wait_until(cx, |cx| shows(window, "thread-author", cx));
+        let asked = thread(cx)
+            .expect("a thread is shown")
+            .read_with(cx, |thread, _| (thread.asked, thread.asking, thread.found));
+        assert_eq!(asked, (true, false, Some(false)));
+        click(window, "thread-author", cx);
+        let profile = app.read_with(cx, |app, cx| {
+            app.profile().map(|p| p.read(cx).pubkey().clone())
+        });
+        assert_eq!(profile, Some(post.author.clone()));
     }
 }

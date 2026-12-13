@@ -175,7 +175,7 @@ adb logcat -s proscenium
 
 - Network change detection does not work natively on Android with iroh -- the app polls `endpoint.network_change()` every 30 seconds to keep connectivity alive
 - QR code scanning reads camera frames (Camera2); the CAMERA permission is asked on the first scan, and without a camera a link code can still be pasted
-- Deep links use the `proscenium://` scheme
+- Deep links use the `proscenium://` scheme: `profile/<pubkey>` and `post/<author>/<id>`
 - App data, which holds the master and transport keys, is excluded from cloud backup and device-to-device transfer (`android:allowBackup="false"` and `res/xml/data_extraction_rules.xml`)
 - The application ID is `com.proscenium.app`
 
@@ -256,7 +256,7 @@ Builds the binary, stops unless the host's glibc provides the versions the binar
 - `GET /api/v1/posts/search?q=` -- Full-text post search
 - `GET /api/v1/posts/{author}/{id}/interactions` -- Interactions of one post
 - `POST /api/v1/reports` -- Report a user or a post to the operator (`target`, optional `post`, `reason`, optional `details` and `contact`; 429 at the hourly limit)
-- HTML pages: `/`, `/users`, `/user/{pubkey}`, `/post/{author}/{id}`, `/trending`, `/report`, `/terms`, `/privacy`, `/child-safety`, `/data-deletion`
+- HTML pages: `/`, `/users`, `/user/{pubkey}`, `/post/{author}/{id}`, `/trending`, `/report`, `/terms`, `/privacy`, `/child-safety`, `/data-deletion`. The post and user pages carry Open Graph tags, so a shared link shows the author and the text, and an "Open in app" link (`proscenium://post/...`, `proscenium://profile/...?transport=<the user's first device>`).
 
 Signed requests are rejected if the timestamp is more than 5 minutes from the server clock or not greater than the last accepted timestamp of that user.
 

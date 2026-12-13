@@ -277,7 +277,11 @@ plays through a fakesink.
   Android it asks for `POST_NOTIFICATIONS` at startup.
 - `links.rs`: `proscenium://` links: a link to a profile (`profile/<pubkey>` or
   `user/<pubkey>`) opens it, and its `transport` node ID is what the profile follows
-  through when the node knows no device of the user. Links arrive from GPUI's
+  through when the node knows no device of the user. A link to a post
+  (`post/<author>/<id>`) opens the post with its replies; a post that is not stored is
+  asked for from its author's device once, which sends the author's newest posts, and a
+  post that still is not there leaves a page that leads to the author's profile. The
+  discovery server's post and profile pages offer these links as "Open in app". Links arrive from GPUI's
   `on_open_urls` (Android intents through the fork, and macOS), from the command line, and
   from a second launch.
 - `single_instance.rs` (Linux): one running client per user. The first launch owns
