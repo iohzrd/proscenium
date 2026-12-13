@@ -9,9 +9,10 @@
 //! media of the user's own posts, of bookmarked posts and the user's avatar, and every
 //! blob downloaded within the retention, and lets the sweep remove the rest.
 //!
-//! A blob marked for removal (`Storage::delete_posts_and_media_by_author`: the media of a
-//! blocked user's posts) is removed by a cleanup that runs for the marks alone, within
-//! `TICK`, whatever the retention, unless it is kept for one of those reasons.
+//! A blob marked for removal (`Storage::delete_posts_by_author`: the media of the posts of
+//! an unfollowed or blocked user, or of one whose profile was only viewed; and a blocked
+//! user's avatar) is removed by a cleanup that runs for the marks alone, within `TICK`,
+//! whatever the retention, unless it is kept for one of those reasons.
 //!
 //! `fetch_blob_bytes` records a download before it starts, so a sweep running meanwhile
 //! keeps the blob. Blobs with no recorded download, such as those downloaded before the
@@ -581,6 +582,7 @@ mod tests {
         let node = node().await;
         // Downloads are kept forever, and no cleanup is asked for.
         set_retention_days(&node.storage, None).await.unwrap();
+        // The author is not blocked: an unfollow deletes posts this way too.
         let (blocked, other) = (pk("blocked"), pk("other"));
         let theirs = node.downloaded("theirs", Some(DAY)).await;
         node.post(&id("p1"), &blocked, theirs).await;
@@ -602,10 +604,7 @@ mod tests {
         node.post(&id("o2"), &other, unrelated).await;
 
         assert_eq!(
-            node.storage
-                .delete_posts_and_media_by_author(&blocked)
-                .await
-                .unwrap(),
+            node.storage.delete_posts_by_author(&blocked).await.unwrap(),
             5
         );
         assert!(node.storage.has_media_to_remove().await.unwrap());
@@ -627,13 +626,83 @@ mod tests {
 
         // Nothing is marked when the author has no posts left.
         assert_eq!(
-            node.storage
-                .delete_posts_and_media_by_author(&blocked)
-                .await
-                .unwrap(),
+            node.storage.delete_posts_by_author(&blocked).await.unwrap(),
             0
         );
         assert!(!node.storage.has_media_to_remove().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_blocked_users_content_is_deleted_with_their_avatar() {
+        let node = node().await;
+        set_retention_days(&node.storage, None).await.unwrap();
+        let (blocked, twin, other) = (pk("blocked"), pk("twin"), pk("other"));
+        let profile = async |pubkey: &Pubkey, avatar: Hash| {
+            sqlx::query("INSERT INTO profiles (pubkey, display_name, bio, avatar_hash) VALUES (?1, '', '', ?2)")
+                .bind(pubkey)
+                .bind(blob_hash(avatar))
+                .execute(node.storage.pool())
+                .await
+                .unwrap();
+        };
+        let interaction = async |author: &Pubkey, target: &Id| {
+            sqlx::query(
+                "INSERT INTO interactions (id, author, kind, target_post_id, target_author, timestamp)
+                 VALUES (?1, ?2, 'like', ?3, ?4, 1)",
+            )
+            .bind(id("like"))
+            .bind(author)
+            .bind(target)
+            .bind(&node.me)
+            .execute(node.storage.pool())
+            .await
+            .unwrap();
+        };
+        let interactions = async || -> Vec<Pubkey> {
+            sqlx::query_scalar("SELECT author FROM interactions ORDER BY author")
+                .fetch_all(node.storage.pool())
+                .await
+                .unwrap()
+        };
+
+        let avatar = node.downloaded("their avatar", Some(DAY)).await;
+        profile(&blocked, avatar).await;
+        let in_post = node.downloaded("in their post", Some(DAY)).await;
+        node.post(&id("p1"), &blocked, in_post).await;
+        interaction(&blocked, &id("mine")).await;
+        interaction(&other, &id("mine")).await;
+        let others_avatar = node.downloaded("another avatar", Some(DAY)).await;
+        profile(&other, others_avatar).await;
+        node.storage.block_user(&blocked).await.unwrap();
+
+        assert_eq!(
+            node.storage
+                .delete_blocked_user_content(&blocked)
+                .await
+                .unwrap(),
+            1
+        );
+        node.wait_removed(&[avatar, in_post]).await;
+        assert!(node.has(others_avatar).await);
+        assert_eq!(interactions().await, std::slice::from_ref(&other));
+
+        // An avatar that another user's profile names too is kept.
+        let common = node.downloaded("a common avatar", Some(DAY)).await;
+        let gone = node.downloaded("gone", Some(DAY)).await;
+        sqlx::query("UPDATE profiles SET avatar_hash=?2 WHERE pubkey=?1")
+            .bind(&blocked)
+            .bind(blob_hash(common))
+            .execute(node.storage.pool())
+            .await
+            .unwrap();
+        profile(&twin, common).await;
+        node.post(&id("p2"), &blocked, gone).await;
+        node.storage
+            .delete_blocked_user_content(&blocked)
+            .await
+            .unwrap();
+        node.wait_removed(&[gone]).await;
+        assert!(node.has(common).await);
     }
 
     #[tokio::test]

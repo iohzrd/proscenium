@@ -403,7 +403,7 @@ impl DiscoverView {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Unfollow this user?",
-            Some("Their posts will be deleted from your device."),
+            Some("Their posts and the media of those posts will be deleted from your device."),
             &["Unfollow", "Cancel"],
             cx,
         );

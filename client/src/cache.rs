@@ -55,6 +55,10 @@ pub enum PostAction {
 pub struct Cache {
     profiles: HashMap<Pubkey, Profile>,
     requested_profiles: HashSet<Pubkey>,
+    /// The blocked users among the profiles loaded: their avatars are neither loaded nor
+    /// shown, so that one deleted with their content (`api::delete_blocked_user_content`)
+    /// is not downloaded again.
+    blocked: HashSet<Pubkey>,
     /// Keyed by blob ticket.
     media: HashMap<String, Media>,
     pictures: Entity<Pictures>,
@@ -91,6 +95,7 @@ impl Cache {
         Self {
             profiles: HashMap::new(),
             requested_profiles: HashSet::new(),
+            blocked: HashSet::new(),
             media: HashMap::new(),
             pictures: cx.new(Pictures::new),
             engagement: HashMap::new(),
@@ -122,7 +127,12 @@ impl Cache {
         self.profiles.get(pubkey)
     }
 
+    /// The avatar of `pubkey` once it is loaded; none for a blocked user, who is shown
+    /// with initials.
     pub fn avatar(&self, pubkey: &Pubkey) -> Option<ImageSource> {
+        if self.blocked.contains(pubkey) {
+            return None;
+        }
         let ticket = self.profiles.get(pubkey)?.avatar_ticket.as_ref()?;
         self.picture(ticket, Fit::Avatar)
     }
@@ -472,7 +482,7 @@ impl Cache {
     }
 
     /// Load the stored profiles of `pubkeys` that were not requested before, and their
-    /// avatars.
+    /// avatars, except those of blocked users.
     pub fn load_profiles(
         &mut self,
         pubkeys: impl IntoIterator<Item = Pubkey>,
@@ -495,9 +505,12 @@ impl Cache {
                 } else {
                     api::get_remote_profile(&state, pubkey.clone()).await
                 };
+                let blocked = pubkey != own
+                    && api::is_blocked(&state, pubkey.clone())
+                        .await
+                        .unwrap_or(false);
                 match profile {
-                    Ok(Some(profile)) => found.push((pubkey, profile)),
-                    Ok(None) => {}
+                    Ok(profile) => found.push((pubkey, profile, blocked)),
                     Err(e) => log::warn!("profile of {}: {e}", short_id(&pubkey)),
                 }
             }
@@ -506,17 +519,29 @@ impl Cache {
         cx.spawn(async move |this, cx| {
             let Ok(found) = lookup.await else { return };
             let _ = this.update(cx, |this, cx| {
-                for (pubkey, profile) in found {
-                    this.insert_profile(pubkey, profile, cx);
+                for (pubkey, profile, blocked) in found {
+                    let changed = if blocked {
+                        this.blocked.insert(pubkey.clone())
+                    } else {
+                        this.blocked.remove(&pubkey)
+                    };
+                    match profile {
+                        Some(profile) => this.insert_profile(pubkey, profile, cx),
+                        None if changed => cx.notify(),
+                        None => {}
+                    }
                 }
             });
         })
         .detach();
     }
 
-    /// Store the profile of `pubkey` and start loading its avatar.
+    /// Store the profile of `pubkey` and start loading its avatar, unless the user is
+    /// blocked.
     pub fn insert_profile(&mut self, pubkey: Pubkey, profile: Profile, cx: &mut Context<Self>) {
-        if let Some(ticket) = &profile.avatar_ticket {
+        if let Some(ticket) = &profile.avatar_ticket
+            && !self.blocked.contains(&pubkey)
+        {
             self.load_image(ticket.clone(), None, cx);
         }
         self.requested_profiles.insert(pubkey.clone());
@@ -524,7 +549,8 @@ impl Cache {
         cx.notify();
     }
 
-    /// Load the profile of `pubkey` again, after it changed.
+    /// Load the profile of `pubkey` again, after it changed or the user was blocked or
+    /// unblocked.
     pub fn reload_profile(&mut self, pubkey: Pubkey, cx: &mut Context<Self>) {
         self.requested_profiles.remove(&pubkey);
         self.load_profiles([pubkey], cx);

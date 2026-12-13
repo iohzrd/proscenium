@@ -202,9 +202,10 @@ plays through a fakesink.
   follows through the device the code names, checked against that key; Followers, with
   their online state; and Requests, with Approve and Deny and the resolved ones under a
   collapsible "Resolved (n)". Muted and blocked users are listed under every tab in
-  collapsible sections with Unmute and Unblock. The lists are read again each time the
-  page is shown, since follows, mutes and blocks also change on profiles, and the
-  followers and requests on their node events.
+  collapsible sections with Unmute and Unblock; a blocked user also has Delete posts,
+  which deletes what this device stores of them once confirmed. The lists are read
+  again each time the page is shown, since follows, mutes and blocks also change on
+  profiles, and the followers and requests on their node events.
 - `discover.rs`: the Discover page for the discovery servers the user added: a chip per
   server when there are several, a search input, and Users (with Follow through the device
   the server names, checked against the key it lists, and Following, which unfollows once
@@ -353,9 +354,11 @@ plays through a fakesink.
   Follow, or Edit profile, wrap under the name), their public key and node IDs with Copy
   buttons (`App::write_to_clipboard`) and a QR button (`qr.rs`), a Message button that
   opens the conversation (`app::open_conversation`), follow and unfollow (confirmed with
-  `Window::prompt`), mute and block (blocking asks first, and offers to also delete the
-  user's posts stored on this device with the media of those posts,
-  `delete_blocked_user_posts`; the user's other devices keep theirs), whom they follow and who follows them (asked of their
+  `Window::prompt`), mute and block in the same row (blocking asks first, and offers to also delete
+  what this device stores of the user: their posts with the media of those posts, their
+  interactions and their avatar, `delete_blocked_user_content`; the user's other devices
+  keep theirs; a blocked user is shown with initials, as the cache neither loads nor
+  shows their avatar), whom they follow and who follows them (asked of their
   device or a server, `get_remote_follows` / `get_remote_followers`; each list opens on a
   click, or says the user hides it), and their stored posts under a "Posts (n)" heading
   (cards leave out the owner as author, naming only the author of a post they reposted)

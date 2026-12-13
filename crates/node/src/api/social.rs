@@ -158,7 +158,7 @@ pub async fn follow_user(
 }
 
 /// Unfollow `pubkey`: mark the follow as removed, close the gossip subscription, and
-/// delete the stored posts of `pubkey`.
+/// delete the stored posts of `pubkey` with their media (`delete_posts_by_author`).
 ///
 /// Fails for the local user's own pubkey. Posts are deleted only if an active follow
 /// existed, so the function cannot be used to delete posts of an arbitrary author.

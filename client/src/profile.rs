@@ -508,8 +508,8 @@ impl ProfileView {
             "Block this user?",
             Some(
                 "Their posts are hidden, and your devices stop exchanging content with \
-                 them. You can also delete their posts and the media of those posts from \
-                 this device.",
+                 them. You can also delete from this device their posts, the media of \
+                 those posts, their likes and their profile picture.",
             ),
             &["Block", "Block and delete posts", "Cancel"],
             cx,
@@ -526,7 +526,7 @@ impl ProfileView {
     }
 
     /// Block the user, which also unfollows them, as in the node. With `delete_posts`,
-    /// their posts stored on this device and the media of those posts are deleted too.
+    /// what this device stores of them is deleted too (`api::delete_blocked_user_content`).
     fn block(&mut self, delete_posts: bool, cx: &mut Context<Self>) {
         let Some(moderation) = self
             .moderation
@@ -538,7 +538,7 @@ impl ProfileView {
         let change = Node::global(cx).call(move |state| async move {
             api::block_user(&state, pubkey.clone()).await?;
             if delete_posts {
-                api::delete_blocked_user_posts(&state, pubkey)
+                api::delete_blocked_user_content(&state, pubkey)
                     .await
                     .map_err(|e| {
                         AppError::Other(format!(
@@ -573,9 +573,17 @@ impl ProfileView {
                 this.moderating = false;
                 match result {
                     Ok(()) => {
+                        let blocked_changed =
+                            this.moderation.is_none_or(|m| m.blocked != after.blocked);
                         this.moderation = Some(after);
                         if after.blocked {
                             this.following = Some(false);
+                        }
+                        if blocked_changed {
+                            // A blocked user is shown without their avatar.
+                            let pubkey = this.pubkey.clone();
+                            this.cache
+                                .update(cx, |cache, cx| cache.reload_profile(pubkey, cx));
                         }
                         // The feed leaves muted and blocked users out.
                         reload_feed(cx);
@@ -788,7 +796,7 @@ impl ProfileView {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Unfollow this user?",
-            Some("Their posts will be deleted from your device."),
+            Some("Their posts and the media of those posts will be deleted from your device."),
             &["Unfollow", "Cancel"],
             cx,
         );
@@ -1420,7 +1428,20 @@ mod tests {
         let mut node = TestNode::start(cx);
         let peer = TestNode::start_peer();
         node.set_profile("Tess");
-        peer.set_profile("Bea");
+        let dir = tempfile::tempdir().unwrap();
+        let picture = crate::test_node::png_file(dir.path());
+        peer.run(move |state| async move {
+            let avatar = api::add_blob_from_file(&state, &picture).await?;
+            api::save_my_profile(
+                &state,
+                "Bea".into(),
+                String::new(),
+                Some(avatar.hash),
+                Some(avatar.ticket),
+                "public".into(),
+            )
+            .await
+        });
         let post = peer.run(|state| async move {
             api::create_post(&state, api::NewPost::text("From Bea")).await
         });
@@ -1432,11 +1453,16 @@ mod tests {
             node.run(move |state| async move { api::get_post(&state, id).await })
                 .is_some()
         };
+        // The blobs the node stores: only Bea's avatar, once it is downloaded.
+        let blobs = |node: &TestNode| {
+            node.run(|state| async move { api::get_media_usage(&state).await })
+                .files
+        };
         assert!(stored(&node));
-        // Only the posts of a blocked user can be deleted.
+        // Only the content of a blocked user can be deleted.
         let bea = peer.pubkey();
         let refused = node.run(move |state| async move {
-            Ok(api::delete_blocked_user_posts(&state, bea).await.is_err())
+            Ok(api::delete_blocked_user_content(&state, bea).await.is_err())
         });
         assert!(refused);
         assert!(stored(&node));
@@ -1450,6 +1476,12 @@ mod tests {
         wait_until(cx, |cx| {
             profile.read_with(cx, |p, _| p.moderation.is_some())
         });
+        let bea = peer.pubkey();
+        let has_avatar = |cx: &mut TestAppContext| {
+            profile.read_with(cx, |p, cx| p.cache.read(cx).avatar(&bea).is_some())
+        };
+        wait_until(cx, |cx| has_avatar(cx));
+        assert_eq!(blobs(&node), 1);
         let toggle_block = |cx: &mut TestAppContext, answer: Option<&str>| {
             cx.update_window(window, |_, window, cx| {
                 profile.update(cx, |p, cx| p.toggle_block(window, cx));
@@ -1467,12 +1499,18 @@ mod tests {
             });
         };
 
-        // A block alone hides the posts and keeps them.
+        // A block alone hides the posts and the avatar, and keeps them.
         toggle_block(cx, Some("Block"));
+        wait_until(cx, |cx| !has_avatar(cx));
         assert!(stored(&node));
         toggle_block(cx, None);
+        wait_until(cx, |cx| has_avatar(cx));
+        assert_eq!(blobs(&node), 1);
+        // Asked to, it deletes the posts, and the media cleanup removes the avatar.
         toggle_block(cx, Some("Block and delete posts"));
         assert!(!stored(&node));
+        wait_until(cx, |cx| !has_avatar(cx));
+        wait_until(cx, |_| blobs(&node) == 0);
     }
 
     #[gpui_kit::test]

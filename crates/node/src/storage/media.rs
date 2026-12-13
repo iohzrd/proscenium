@@ -11,7 +11,8 @@ fn millis(value: u64) -> i64 {
 /// It is below every time, so no retention keeps the blob.
 const REMOVE: i64 = -1;
 
-/// Every blob that a stored post, direct message or profile names.
+/// Every blob that a stored post, direct message or profile names. The avatar of a
+/// blocked user is left out: it is not shown.
 const NAMED_MEDIA: &str = "SELECT hash FROM (
     SELECT json_extract(media.value, '$.hash') AS hash
     FROM posts, json_each(posts.media_json) AS media
@@ -26,6 +27,7 @@ const NAMED_MEDIA: &str = "SELECT hash FROM (
     FROM dm_messages, json_each(dm_messages.media_json) AS media
     UNION
     SELECT avatar_hash FROM profiles
+    WHERE pubkey NOT IN (SELECT pubkey FROM moderation WHERE kind='block' AND state='active')
 ) WHERE hash IS NOT NULL";
 
 impl Storage {

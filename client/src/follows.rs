@@ -438,7 +438,7 @@ impl FollowsView {
         let answer = window.prompt(
             PromptLevel::Warning,
             "Unfollow this user?",
-            Some("Their posts will be deleted from your device."),
+            Some("Their posts and the media of those posts will be deleted from your device."),
             &["Unfollow", "Cancel"],
             cx,
         );
@@ -496,6 +496,7 @@ impl FollowsView {
     /// Unmute or unblock `pubkey`; their posts return to the feed.
     fn lift(&mut self, pubkey: Pubkey, section: Section, cx: &mut Context<Self>) {
         self.notice = None;
+        let unblocked = pubkey.clone();
         let lift = Node::global(cx).call(move |state| async move {
             match section {
                 Section::Blocked => api::unblock_user(&state, pubkey).await,
@@ -508,11 +509,52 @@ impl FollowsView {
                 match result {
                     Ok(()) => {
                         match section {
-                            Section::Blocked => this.load_blocked(cx),
+                            Section::Blocked => {
+                                this.load_blocked(cx);
+                                // The avatar of an unblocked user is shown again.
+                                this.cache
+                                    .update(cx, |cache, cx| cache.reload_profile(unblocked, cx));
+                            }
                             _ => this.load_muted(cx),
                         }
                         reload_feed(cx);
                     }
+                    Err(e) => this.show(format!("Error: {e}"), true),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Delete what this device stores of the blocked user `pubkey`, once the user
+    /// confirms.
+    fn delete_content(&mut self, pubkey: Pubkey, window: &mut Window, cx: &mut Context<Self>) {
+        self.notice = None;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Delete this user's posts?",
+            Some(
+                "Their posts, the media of those posts, their likes and their profile \
+                 picture are deleted from this device.",
+            ),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        let node = Node::global(cx);
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let result =
+                node.call(move |state| async move {
+                    api::delete_blocked_user_content(&state, pubkey).await
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(1) => this.show("Deleted 1 post".to_string(), false),
+                    Ok(posts) => this.show(format!("Deleted {posts} posts"), false),
                     Err(e) => this.show(format!("Error: {e}"), true),
                 }
                 cx.notify();
@@ -798,7 +840,8 @@ impl FollowsView {
         )
     }
 
-    /// The muted or blocked users, with a button that lifts it.
+    /// The muted or blocked users, with a button that lifts it; a blocked user also has
+    /// one that deletes what this device stores of them.
     fn moderated(&self, section: Section, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (pubkeys, title, action) = match section {
             Section::Blocked => (&self.blocked, "Blocked", "Unblock"),
@@ -817,7 +860,22 @@ impl FollowsView {
                 .outline()
                 .on_click(cx.listener(move |this, _, _, cx| this.lift(target.clone(), section, cx)))
                 .into_any_element();
-                self.person(section.key(), pubkey, None, vec![button], cx)
+                let mut actions = Vec::new();
+                if section == Section::Blocked {
+                    let target = pubkey.clone();
+                    actions.push(
+                        Button::new(SharedString::from(format!("delete-posts-{pubkey}")))
+                            .label("Delete posts")
+                            .small()
+                            .outline()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.delete_content(target.clone(), window, cx)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                actions.push(button);
+                self.person(section.key(), pubkey, None, actions, cx)
             })
             .collect();
         self.section(section, title, rows, cx)
@@ -982,6 +1040,51 @@ mod tests {
         cx.simulate_prompt_answer("Unfollow");
         wait_until(cx, |cx| !shows(window, &format!("following-{bea}"), cx));
         assert!(view.read_with(cx, |view, _| view.follows().is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn a_blocked_users_posts_are_deleted_from_the_blocked_list(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        let post = peer.run(|state| async move {
+            api::create_post(&state, api::NewPost::text("From Bea")).await
+        });
+        node.befriend(&peer);
+        let bea = peer.pubkey();
+        let (synced, blocked) = (bea.clone(), bea.clone());
+        node.run(move |state| async move { api::sync_posts(&state, synced).await });
+        node.run(move |state| async move { api::block_user(&state, blocked).await });
+        let stored = |node: &TestNode| {
+            let id = post.id.clone();
+            node.run(move |state| async move { api::get_post(&state, id).await })
+                .is_some()
+        };
+        assert!(stored(&node));
+
+        let (window, app) = open(cx, node.take_events());
+        let view = app.read_with(cx, |app, _| app.follows().clone());
+        click(window, "nav-follows", cx);
+        wait_until(cx, |cx| shows(window, "toggle-blocked", cx));
+        click(window, "toggle-blocked", cx);
+        cx.run_until_parked();
+
+        // Cancel deletes nothing.
+        click(window, &format!("delete-posts-{bea}"), cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(stored(&node));
+        click(window, &format!("delete-posts-{bea}"), cx);
+        cx.simulate_prompt_answer("Delete");
+        assert_eq!(notice(&view, cx), "Deleted 1 post");
+        assert!(!stored(&node));
+        // The user stays blocked until Unblock.
+        assert!(shows(window, &format!("blocked-{bea}"), cx));
+        click(window, &format!("unblock-{bea}"), cx);
+        wait_until(cx, |cx| !shows(window, "toggle-blocked", cx));
     }
 
     #[gpui_kit::test]

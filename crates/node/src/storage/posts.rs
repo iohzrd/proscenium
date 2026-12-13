@@ -159,22 +159,24 @@ impl Storage {
     }
 
     /// Delete every stored post of `author` and the notifications that refer to those
-    /// posts, in one transaction. Returns the number of posts deleted.
+    /// posts, and mark for removal the media of those posts that nothing else stored
+    /// names (`mark_unreferenced_media_for_removal`), which the media cleanup then
+    /// removes, in one transaction. Returns the number of posts deleted.
     ///
     /// Interactions and bookmarks are kept: this removes the local copies of posts that
     /// still exist on their author's devices.
     pub async fn delete_posts_by_author(&self, author: &Pubkey) -> Result<u64, AppError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let deleted = Self::delete_posts_by_author_in(&mut tx, author).await?;
         tx.commit().await?;
         Ok(deleted)
     }
 
-    /// As `delete_posts_by_author`, and in the same transaction marks for removal the
-    /// media of those posts that nothing else stored names
-    /// (`mark_unreferenced_media_for_removal`), which the media cleanup then removes.
-    pub async fn delete_posts_and_media_by_author(&self, author: &Pubkey) -> Result<u64, AppError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+    /// `delete_posts_by_author` within `tx`.
+    pub(super) async fn delete_posts_by_author_in(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        author: &Pubkey,
+    ) -> Result<u64, AppError> {
         let media: Vec<Option<String>> = sqlx::query_scalar(
             "SELECT json_extract(media.value, '$.hash')
              FROM posts, json_each(posts.media_json) AS media WHERE posts.author=?1
@@ -183,19 +185,8 @@ impl Storage {
              FROM posts, json_each(posts.media_json) AS media WHERE posts.author=?1",
         )
         .bind(author)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
-        let deleted = Self::delete_posts_by_author_in(&mut tx, author).await?;
-        let media: Vec<String> = media.into_iter().flatten().collect();
-        Self::mark_unreferenced_media_for_removal(&mut tx, &media).await?;
-        tx.commit().await?;
-        Ok(deleted)
-    }
-
-    async fn delete_posts_by_author_in(
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        author: &Pubkey,
-    ) -> Result<u64, AppError> {
         sqlx::query(
             "DELETE FROM notifications WHERE post_id IN (SELECT id FROM posts WHERE author=?1) OR target_post_id IN (SELECT id FROM posts WHERE author=?1)",
         )
@@ -206,6 +197,8 @@ impl Storage {
             .bind(author)
             .execute(&mut **tx)
             .await?;
+        let media: Vec<String> = media.into_iter().flatten().collect();
+        Self::mark_unreferenced_media_for_removal(tx, &media).await?;
         Ok(result.rows_affected())
     }
 
