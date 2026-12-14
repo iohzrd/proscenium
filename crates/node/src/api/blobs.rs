@@ -43,7 +43,7 @@ fn check_blob_size(size: u64) -> Result<(), AppError> {
 
 /// Parse a ticket for a single raw blob. Hash sequences (collections) are rejected: their
 /// total size is not bounded by the size of the root blob.
-fn parse_ticket(s: &str) -> Result<BlobTicket, AppError> {
+pub(super) fn parse_ticket(s: &str) -> Result<BlobTicket, AppError> {
     if s.len() > MAX_BLOB_TICKET_LEN {
         return Err("blob ticket is too long".into());
     }

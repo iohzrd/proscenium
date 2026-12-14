@@ -519,15 +519,16 @@ pub fn load_related(posts: &[Post], cache: &Entity<Cache>, cx: &mut App) {
         pubkeys.extend(post.reply_to_author.clone());
         pubkeys.extend(post.quote_of_author.clone());
         pubkeys.extend(mentions(&post.content).into_iter().map(|m| m.pubkey));
-        images.extend(auto_loaded_pictures(&post.media));
+        images.extend(
+            auto_loaded_pictures(&post.media)
+                .map(|(ticket, max_size)| (post.author.clone(), ticket, max_size)),
+        );
     }
     cache.update(cx, |cache, cx| {
         cache.load_profiles(pubkeys, cx);
         cache.load_engagement(ids, cx);
         cache.load_posts(related, cx);
-        for (ticket, max_size) in images {
-            cache.load_image(ticket, Some(max_size), cx);
-        }
+        cache.load_pictures(images, cx);
     });
 }
 

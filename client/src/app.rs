@@ -168,6 +168,15 @@ pub fn reload_reporting(cx: &mut App) {
     });
 }
 
+/// Ask again for the pictures the user's setting held back (`Cache::load_pictures`),
+/// after the setting changed.
+pub fn load_held_pictures(cx: &mut App) {
+    navigate(cx, |app, cx| {
+        app.cache
+            .update(cx, |cache, cx| cache.load_held_pictures(cx))
+    });
+}
+
 /// Load the home feed again from its newest page, after posts left it.
 pub fn reload_feed(cx: &mut App) {
     navigate(cx, |app, cx| {

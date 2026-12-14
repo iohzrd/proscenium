@@ -13,6 +13,9 @@ pub const UI_SCALE: &str = "ui_scale";
 pub const TERMS_ACCEPTED: &str = "terms_accepted";
 /// Days a downloaded blob is kept; "0" keeps it forever (`media_cleanup`).
 pub const MEDIA_RETENTION_DAYS: &str = "media_retention_days";
+/// Whose pictures are downloaded without the user asking: "always" (also when absent),
+/// "follows" or "never" (`api::MediaAutoLoad`).
+pub const MEDIA_AUTO_LOAD: &str = "media_auto_load";
 /// When the media cleanup last ran, in Unix ms.
 pub const MEDIA_CLEANUP_AT: &str = "media_cleanup_at";
 /// "1" lets the node relay the mixed stream of the stages it speaks in to listeners the

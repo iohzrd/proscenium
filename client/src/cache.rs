@@ -76,6 +76,9 @@ pub struct Cache {
     blocked: HashSet<Pubkey>,
     /// Keyed by blob ticket.
     media: HashMap<String, Media>,
+    /// The pictures the user's setting keeps from loading without a click
+    /// (`load_pictures`), by blob ticket: who attached each and the most bytes it may have.
+    held: HashMap<String, (Pubkey, u64)>,
     pictures: Entity<Pictures>,
     /// Keyed by post id.
     engagement: HashMap<Id, Engagement>,
@@ -117,6 +120,7 @@ impl Cache {
             requested_profiles: HashSet::new(),
             blocked: HashSet::new(),
             media: HashMap::new(),
+            held: HashMap::new(),
             pictures: cx.new(Pictures::new),
             engagement: HashMap::new(),
             acting: HashSet::new(),
@@ -336,10 +340,11 @@ impl Cache {
             let _ = this.update(cx, |this, cx| {
                 this.load_profiles(found.iter().map(|p| p.author.clone()), cx);
                 this.load_engagement(found.iter().map(|p| p.id.clone()), cx);
-                for (ticket, max_size) in found.iter().flat_map(|p| auto_loaded_pictures(&p.media))
-                {
-                    this.load_image(ticket, Some(max_size), cx);
-                }
+                let pictures = found.iter().flat_map(|post| {
+                    auto_loaded_pictures(&post.media)
+                        .map(|(ticket, max_size)| (post.author.clone(), ticket, max_size))
+                });
+                this.load_pictures(pictures.collect(), cx);
                 for post in found {
                     this.posts
                         .insert(post.id.clone(), Stored::Found(Box::new(post)));
@@ -664,6 +669,66 @@ impl Cache {
         self.load_profiles([pubkey], cx);
     }
 
+    /// Whether the user's setting keeps the picture `ticket` from loading without a click.
+    pub fn is_held(&self, ticket: &str) -> bool {
+        self.held.contains_key(ticket)
+    }
+
+    /// Load `pictures`, which load without the user asking (`auto_loaded_pictures`): for
+    /// each, who attached it, its blob's ticket and the most bytes it may have. The node
+    /// says which of them the user's setting lets load (`api::media_auto_loaded`); the
+    /// others are held until the user asks for them.
+    pub fn load_pictures(&mut self, pictures: Vec<(Pubkey, String, u64)>, cx: &mut Context<Self>) {
+        let pictures: Vec<_> = pictures
+            .into_iter()
+            .filter(|(_, ticket, _)| {
+                !matches!(
+                    self.media.get(ticket),
+                    Some(Media::Loading | Media::Ready(..))
+                )
+            })
+            .collect();
+        if pictures.is_empty() {
+            return;
+        }
+        let asked: Vec<_> = pictures
+            .iter()
+            .map(|(author, ticket, _)| (author.clone(), ticket.clone()))
+            .collect();
+        let decide = Node::global(cx)
+            .call(move |state| async move { api::media_auto_loaded(&state, asked).await });
+        cx.spawn(async move |this, cx| {
+            let loaded = match decide.await {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    log::warn!("reading whether pictures load by themselves: {e}");
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                for ((author, ticket, max_size), load) in pictures.into_iter().zip(loaded) {
+                    if load {
+                        this.held.remove(&ticket);
+                        this.load_image(ticket, Some(max_size), cx);
+                    } else {
+                        this.held.insert(ticket, (author, max_size));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Ask again for the pictures held, after the user changed the setting.
+    pub fn load_held_pictures(&mut self, cx: &mut Context<Self>) {
+        let held = std::mem::take(&mut self.held);
+        let pictures = held
+            .into_iter()
+            .map(|(ticket, (author, max_size))| (author, ticket, max_size));
+        self.load_pictures(pictures.collect(), cx);
+    }
+
     /// Fetch the image blob named by `ticket` into the blob store and read the size of its
     /// picture, unless it is loaded or loading. `max_size` is passed to
     /// `api::fetch_blob_bytes`: `None` for a download the user asked for.
@@ -674,6 +739,7 @@ impl Cache {
         ) {
             return;
         }
+        self.held.remove(&ticket);
         self.media.insert(ticket.clone(), Media::Loading);
         let fetch_ticket = ticket.clone();
         let fetch = Node::global(cx).call(move |state| async move {
@@ -754,6 +820,87 @@ mod tests {
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::{AppContext, TestAppContext};
     use protocol::test_util::*;
+
+    /// Pictures of others load by themselves as the setting allows: always, from the users
+    /// the user follows, or never. The user's own, and those the device holds, always do,
+    /// and a held one loads when asked for.
+    #[gpui_kit::test]
+    fn pictures_load_by_themselves_as_the_setting_allows(cx: &mut TestAppContext) {
+        use crate::util::AUTO_FETCH_MAX_BYTES;
+        use node::api::MediaAutoLoad;
+
+        let node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        node.introduce(&peer);
+        let dir = tempfile::tempdir().unwrap();
+        // The ticket of a picture of one shade that `node` holds.
+        let picture = |node: &TestNode, shade: u8| {
+            let path = dir.path().join(format!("{shade}.png"));
+            let mut png = Vec::new();
+            let mut encoder = png::Encoder::new(&mut png, 3, 2);
+            encoder.set_color(png::ColorType::Rgb);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[shade; 18]).unwrap();
+            drop(writer);
+            std::fs::write(&path, png).unwrap();
+            node.run(move |state| async move { api::add_blob_from_file(&state, &path).await })
+                .ticket
+        };
+        let (first, second, own) = (picture(&peer, 1), picture(&peer, 2), picture(&node, 3));
+        let (bea, tess) = (peer.pubkey(), node.pubkey());
+        let choose = |choice: MediaAutoLoad| {
+            node.run(move |state| async move { api::set_media_auto_load(&state, choice).await })
+        };
+        let ask =
+            |cx: &mut TestAppContext, cache: &Entity<Cache>, author: &Pubkey, ticket: &str| {
+                let picture = (author.clone(), ticket.to_string(), AUTO_FETCH_MAX_BYTES);
+                cache.update(cx, |cache, cx| cache.load_pictures(vec![picture], cx));
+            };
+        let ready = |cx: &mut TestAppContext, cache: &Entity<Cache>, ticket: &str| {
+            cache.read_with(cx, |c, _| matches!(c.media(ticket), Some(Media::Ready(_))))
+        };
+        let held = |cx: &mut TestAppContext, cache: &Entity<Cache>, ticket: &str| {
+            cache.read_with(cx, |c, _| c.is_held(ticket) && c.media(ticket).is_none())
+        };
+
+        // Never: another user's picture waits, the user's own shows.
+        choose(MediaAutoLoad::Never);
+        let cache = cx.new(Cache::new);
+        ask(cx, &cache, &bea, &first);
+        ask(cx, &cache, &tess, &own);
+        wait_until(cx, |cx| held(cx, &cache, &first) && ready(cx, &cache, &own));
+
+        // From people I follow: it waits until the user follows its author.
+        choose(MediaAutoLoad::Follows);
+        cache.update(cx, |cache, cx| cache.load_held_pictures(cx));
+        wait_until(cx, |cx| held(cx, &cache, &first));
+        let (node_id, pubkey) = (peer.node_id(), bea.clone());
+        node.run(move |state| async move { api::follow_user(&state, node_id, Some(pubkey)).await });
+        cache.update(cx, |cache, cx| cache.load_held_pictures(cx));
+        wait_until(cx, |cx| ready(cx, &cache, &first));
+
+        // Never again: the picture the device now holds shows, another one waits, and
+        // loads when the user asks for it.
+        choose(MediaAutoLoad::Never);
+        let fresh = cx.new(Cache::new);
+        ask(cx, &fresh, &bea, &first);
+        ask(cx, &fresh, &bea, &second);
+        wait_until(cx, |cx| {
+            ready(cx, &fresh, &first) && held(cx, &fresh, &second)
+        });
+        let ticket = second.clone();
+        fresh.update(cx, |cache, cx| cache.load_image(ticket, None, cx));
+        wait_until(cx, |cx| ready(cx, &fresh, &second));
+        assert!(!fresh.read_with(cx, |cache, _| cache.is_held(&second)));
+
+        // Always: nothing waits.
+        choose(MediaAutoLoad::Always);
+        let third = picture(&peer, 4);
+        ask(cx, &fresh, &bea, &third);
+        wait_until(cx, |cx| ready(cx, &fresh, &third));
+    }
 
     #[gpui_kit::test]
     fn a_post_not_stored_is_missing_until_it_arrives(cx: &mut TestAppContext) {

@@ -548,13 +548,13 @@ impl MessagesView {
     fn load_images(&self, messages: &[StoredMessage], cx: &mut Context<Self>) {
         let images: Vec<_> = messages
             .iter()
-            .flat_map(|m| auto_loaded_pictures(&m.media))
+            .flat_map(|m| {
+                auto_loaded_pictures(&m.media)
+                    .map(|(ticket, max_size)| (m.from_pubkey.clone(), ticket, max_size))
+            })
             .collect();
-        self.cache.update(cx, |cache, cx| {
-            for (ticket, max_size) in images {
-                cache.load_image(ticket, Some(max_size), cx);
-            }
-        });
+        self.cache
+            .update(cx, |cache, cx| cache.load_pictures(images, cx));
     }
 
     fn render_message(&self, ix: usize, view: &Entity<Self>, cx: &App) -> AnyElement {

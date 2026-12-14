@@ -655,7 +655,13 @@ pub fn attachment_view(
             }
             Some(Media::Loading) => Some("Loading image...".into()),
             Some(Media::Failed(error)) => Some(error.clone()),
-            None if attachment.size <= AUTO_FETCH_MAX_BYTES => Some("Loading image...".into()),
+            // Not asked for yet: it loads by itself unless it is large or the user's
+            // setting holds it, and then waits for Load.
+            None if attachment.size <= AUTO_FETCH_MAX_BYTES
+                && !cache.read(cx).is_held(&attachment.ticket) =>
+            {
+                Some("Loading image...".into())
+            }
             None => None,
         }
     } else {

@@ -123,6 +123,13 @@ const RETENTIONS: [(Option<u32>, &str); 5] = [
     (None, "Forever"),
 ];
 
+/// The choices of whose pictures load without a click, with their labels.
+const AUTO_LOADS: [(api::MediaAutoLoad, &str); 3] = [
+    (api::MediaAutoLoad::Always, "Always"),
+    (api::MediaAutoLoad::Follows, "From people I follow"),
+    (api::MediaAutoLoad::Never, "Never"),
+];
+
 /// The element id of the retention choice `days`.
 fn retention_id(days: Option<u32>) -> SharedString {
     match days {
@@ -136,6 +143,8 @@ fn retention_id(days: Option<u32>) -> SharedString {
 struct MediaStorage {
     /// The stored retention, once read.
     retention: Option<Option<u32>>,
+    /// Whose pictures load without a click, once read.
+    auto_load: Option<api::MediaAutoLoad>,
     saving: bool,
     usage: Option<api::MediaUsage>,
     cleaning: bool,
@@ -671,15 +680,17 @@ impl PreferencesView {
     fn load_media(&mut self, cx: &mut Context<Self>) {
         let fetch = Node::global(cx).call(|state| async move {
             let retention = api::get_media_retention_days(&state).await?;
+            let auto_load = api::get_media_auto_load(&state).await?;
             let usage = api::get_media_usage(&state).await?;
-            Ok((retention, usage))
+            Ok((retention, auto_load, usage))
         });
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((retention, usage)) => {
+                    Ok((retention, auto_load, usage)) => {
                         this.media.retention = Some(retention);
+                        this.media.auto_load = Some(auto_load);
                         this.media.usage = Some(usage);
                     }
                     Err(e) => {
@@ -707,6 +718,34 @@ impl PreferencesView {
                 this.media.saving = false;
                 match result {
                     Ok(()) => this.media.retention = Some(days),
+                    Err(e) => this.media.error = Some(format!("Error: {e}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Choose whose pictures load without a click. The pictures held so far are asked for
+    /// again, so that a wider choice shows them.
+    fn choose_auto_load(&mut self, choice: api::MediaAutoLoad, cx: &mut Context<Self>) {
+        if self.media.saving || self.media.auto_load.is_none_or(|stored| stored == choice) {
+            return;
+        }
+        self.media.saving = true;
+        self.media.error = None;
+        let set = Node::global(cx)
+            .call(move |state| async move { api::set_media_auto_load(&state, choice).await });
+        cx.spawn(async move |this, cx| {
+            let result = set.await;
+            let _ = this.update(cx, |this, cx| {
+                this.media.saving = false;
+                match result {
+                    Ok(()) => {
+                        this.media.auto_load = Some(choice);
+                        crate::app::load_held_pictures(cx);
+                    }
                     Err(e) => this.media.error = Some(format!("Error: {e}").into()),
                 }
                 cx.notify();
@@ -1077,6 +1116,18 @@ impl PreferencesView {
             };
             button.on_click(cx.listener(move |this, _, _, cx| this.choose_retention(days, cx)))
         });
+        let auto_loads = AUTO_LOADS.into_iter().map(|(choice, label)| {
+            let button = Button::new(SharedString::from(format!("auto-load-{}", choice.as_str())))
+                .label(label)
+                .small()
+                .disabled(media.auto_load.is_none() || media.saving);
+            let button = if media.auto_load == Some(choice) {
+                button.primary()
+            } else {
+                button.ghost()
+            };
+            button.on_click(cx.listener(move |this, _, _, cx| this.choose_auto_load(choice, cx)))
+        });
         let usage = match media.usage {
             Some(usage) => format!(
                 "Media on this device: {} {}, {}.",
@@ -1087,6 +1138,19 @@ impl PreferencesView {
             None => "Media on this device: ...".to_string(),
         };
         Self::section("Storage", cx)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Load pictures automatically"),
+            )
+            .child(h_flex().gap_1().flex_wrap().children(auto_loads))
+            .child(div().text_sm().text_color(muted).child(
+                "Loading a picture connects this device to a device of its author, which \
+                 learns this device's address and that the post was shown here. A picture \
+                 that is held back has a Load button. Profile pictures and pictures this \
+                 device already holds are always shown.",
+            ))
             .child(div().text_sm().text_color(muted).child(
                 "Pictures and videos of other people are downloaded when shown and kept \
                  forever, or removed once they are older than the time chosen here; shown \
@@ -1643,7 +1707,8 @@ mod tests {
     }
 
     /// The retention of downloaded media is chosen from a week to forever and stored by
-    /// the node; a cleanup asked for shows what it removed.
+    /// the node, as is whose pictures load by themselves; a cleanup asked for shows what
+    /// it removed.
     #[gpui_kit::test]
     fn downloaded_media_is_kept_for_the_chosen_time_and_cleaned_up_on_request(
         cx: &mut TestAppContext,
@@ -1674,6 +1739,26 @@ mod tests {
             let stored =
                 node.run(|state| async move { api::get_media_retention_days(&state).await });
             assert_eq!(stored, days);
+        }
+
+        // Whose pictures load by themselves: everyone's unless chosen otherwise.
+        use api::MediaAutoLoad;
+        assert_eq!(
+            view.read_with(cx, |view, _| view.media.auto_load),
+            Some(MediaAutoLoad::Always)
+        );
+        for (choice, id) in [
+            (MediaAutoLoad::Follows, "auto-load-follows"),
+            (MediaAutoLoad::Never, "auto-load-never"),
+            (MediaAutoLoad::Always, "auto-load-always"),
+        ] {
+            reveal(window, "preferences-page", id, cx);
+            click(window, id, cx);
+            wait_until(cx, |cx| {
+                view.read_with(cx, |view, _| view.media.auto_load == Some(choice))
+            });
+            let stored = node.run(|state| async move { api::get_media_auto_load(&state).await });
+            assert_eq!(stored, choice);
         }
 
         reveal(window, "preferences-page", "clean-up-media", cx);

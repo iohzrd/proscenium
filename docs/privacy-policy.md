@@ -33,7 +33,7 @@ Your profile visibility controls who receives your content:
 
 The lists of accounts you follow and of your followers are shared with the users who can receive your posts, unless you turn sharing off in Preferences. The list of your linked devices (their network identifiers) is signed with your identity and shared with other users so that they can connect to your devices.
 
-Media files (images and other attachments, also those of Listed or Private posts and of direct messages) are served by your device to any device that requests them by their content identifier, which is part of the post or message.
+Media files (images and other attachments, also those of Listed or Private posts and of direct messages) are served by your device to any device that requests them by their content identifier, which is part of the post or message. When your device loads a picture or another file of someone else, it connects to a device of its author, which receives your IP address and learns that your device asked for the file. Pictures load without a tap unless you choose otherwise in Preferences.
 
 When none of your devices is reachable and your profile is Public, devices of your followers can send your Public profile, posts and post deletions to other users who follow you. Your device does the same for Public users you follow, if your own profile is Public and you share your follow list.
 
@@ -97,6 +97,7 @@ Keys are stored in the app's private storage. Content is signed with your identi
 
 - Choose your profile visibility and approve or deny follow requests.
 - Turn sharing of your follow lists, the Mainline DHT and local network discovery on or off in Preferences.
+- Choose in Preferences whether pictures load by themselves: always, only those of people you follow, or never. A picture that is held back loads when you tap Load. Profile pictures and pictures your device already holds are always shown.
 - Unregister from a discovery server on the Servers page.
 - Block or mute users. When you block a user, or later from the list of blocked users, you can also delete from your device their posts, the media of those posts, their likes and their profile picture. Unfollowing a user deletes their posts and the media of those posts from your device.
 - Remove a linked device in Preferences.

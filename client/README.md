@@ -233,8 +233,10 @@ plays through a fakesink.
   button to the devices page, the privacy switches (mDNS discovery, DHT discovery, sharing
   whom one follows and who follows one, relaying stages, and keeping the posts that their
   authors delete, which is off until the user turns it on), the accent color, the interface size, the audio
-  input and output device, how long downloaded media is kept (a week, a month, three
-  months, a year or forever) with the media stored and "Clean up now", the recovery
+  input and output device, whose pictures load without a click (always, from the users
+  the user follows, or never: `api::MediaAutoLoad`; changing it asks again for the
+  pictures held, `Cache::load_held_pictures`), how long downloaded media is kept (a week,
+  a month, three months, a year or forever) with the media stored and "Clean up now", the recovery
   phrase, Quit, the terms of use and privacy policy, and "Delete all data". The audio devices are listed only once "Choose devices" is
   pressed, since listing them opens each one (cpal's `supported_input_configs` opens the
   PCM). On Android the page also has the output choice (`audio_route.rs`), listed once
