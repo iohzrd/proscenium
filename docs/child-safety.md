@@ -19,6 +19,7 @@ The same rules are part of the Terms of Use, which every user accepts before usi
 
 ## How to report
 
+- In the Android app: Report on the post or on the user's profile.
 - On the web: the report form of the discovery server, at /report. Every post and profile page of the server links to it.
 - By email: [CONTACT EMAIL]. Include the public key of the user and, for a post, a link to the post.
 

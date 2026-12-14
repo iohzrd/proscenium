@@ -5,9 +5,10 @@ use crate::storage::Storage;
 use crate::types::ServerEntry;
 use protocol::{
     Id, Post, PostSearchResponse, PostsResponse, ProfileUpdateRequest, Pubkey,
-    REGISTRATION_ACTION_UNREGISTER, RegistrationPayload, RegistrationRequest, ServerInfo,
-    ServerUser, TrendingResponse, UserListResponse, UserSearchResponse, Visibility, now_millis,
-    sign_profile_update, sign_registration, truncate_chars, validate_post, verify_post_signature,
+    REGISTRATION_ACTION_UNREGISTER, RegistrationPayload, RegistrationRequest, ReportReason,
+    ReportRequest, ServerInfo, ServerUser, TrendingResponse, UserListResponse, UserSearchResponse,
+    Visibility, now_millis, sign_profile_update, sign_registration, truncate_chars, validate_post,
+    verify_post_signature,
 };
 use reqwest::Url;
 use serde::de::DeserializeOwned;
@@ -242,6 +243,51 @@ pub async fn set_link_server(state: &Arc<AppState>, url: Option<String>) -> CmdR
         None => String::new(),
     };
     state.storage.set_preference(LINK_SERVER, &url).await
+}
+
+/// The server of the server list that receives the reports the user sends: the one chosen
+/// for links (`set_link_server`), or else the first of the list. `None` while the list is
+/// empty.
+pub async fn report_server(state: &Arc<AppState>) -> CmdResult<Option<ServerEntry>> {
+    let mut servers = state.storage.get_servers().await?;
+    let chosen = get_link_server(state).await?;
+    let position = chosen
+        .and_then(|url| servers.iter().position(|server| server.url == url))
+        .unwrap_or(0);
+    Ok((position < servers.len()).then(|| servers.swap_remove(position)))
+}
+
+/// Report the user `target`, or with `post` that post of theirs, to the operator of the
+/// discovery server at `url` for `reason`. The report is not signed and names neither
+/// this device nor its user; the server sees the address the request comes from. `url`
+/// need not be in the server list.
+pub async fn send_report(
+    state: &Arc<AppState>,
+    url: String,
+    target: Pubkey,
+    post: Option<Id>,
+    reason: ReportReason,
+) -> CmdResult<()> {
+    let url = normalize_server_url(&url)?;
+    let request = ReportRequest {
+        target,
+        post,
+        reason,
+    };
+    let resp = state
+        .http_client
+        .post(format!("{url}/api/v1/reports"))
+        .json(&request)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "the report was not accepted: {}",
+            describe_failure(resp).await
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Most servers asked whether they show a page.

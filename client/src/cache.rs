@@ -88,6 +88,8 @@ pub struct Cache {
     engagement_reload: Option<Task<()>>,
     /// Pubkeys offered for mentions in every composer: follows and followers.
     mention_users: Vec<Pubkey>,
+    /// Whether posts and users can be reported (`reload_reporting`).
+    reporting: bool,
     /// Quoted, reposted and replied-to posts by id.
     posts: HashMap<Id, Stored>,
     /// Video and audio players by blob ticket.
@@ -122,6 +124,7 @@ impl Cache {
             _link_copy: None,
             engagement_reload: None,
             mention_users: Vec::new(),
+            reporting: false,
             posts: HashMap::new(),
             #[cfg(not(target_os = "ios"))]
             players: HashMap::new(),
@@ -347,6 +350,41 @@ impl Cache {
                     }
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Whether Report is offered on posts and users: in the builds for Android and iOS,
+    /// whose stores ask for it (`report::ON_THIS_PLATFORM`). A report goes to a discovery
+    /// server, so it is not offered while the user's own profile is Private and no server
+    /// is added: that user has kept away from servers.
+    pub fn can_report(&self) -> bool {
+        crate::report::ON_THIS_PLATFORM && self.reporting
+    }
+
+    /// Work out `can_report` again, after the own profile or the server list changed.
+    pub fn reload_reporting(&mut self, cx: &mut Context<Self>) {
+        let read = Node::global(cx).call(|state| async move {
+            let Some(profile) = api::get_my_profile(&state).await? else {
+                return Ok(false);
+            };
+            let servers = api::list_servers(&state).await?;
+            Ok(profile.visibility != protocol::Visibility::Private || !servers.is_empty())
+        });
+        cx.spawn(async move |this, cx| {
+            let reporting = match read.await {
+                Ok(reporting) => reporting,
+                Err(e) => {
+                    log::warn!("reading whether reports are offered: {e}");
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.reporting != reporting {
+                    this.reporting = reporting;
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -618,6 +656,10 @@ impl Cache {
     /// Load the profile of `pubkey` again, after it changed or the user was blocked or
     /// unblocked.
     pub fn reload_profile(&mut self, pubkey: Pubkey, cx: &mut Context<Self>) {
+        if pubkey == *Node::global(cx).pubkey() {
+            // The own profile's visibility decides with the servers whether Report shows.
+            self.reload_reporting(cx);
+        }
         self.requested_profiles.remove(&pubkey);
         self.load_profiles([pubkey], cx);
     }

@@ -41,6 +41,7 @@ mod profile_editor;
 mod prompt;
 mod qr;
 mod recovery;
+mod report;
 mod scale;
 mod scanner;
 #[cfg(target_os = "linux")]

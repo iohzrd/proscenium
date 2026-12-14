@@ -131,6 +131,9 @@ impl ServersView {
                     Ok((servers, link_server)) => {
                         this.servers = dedupe(servers, |s| &s.url);
                         this.link_server = link_server;
+                        // Whether a server is added decides with the profile's
+                        // visibility whether Report shows.
+                        crate::app::reload_reporting(cx);
                     }
                     Err(e) => this.show(format!("Failed to load servers: {e}"), true),
                 }

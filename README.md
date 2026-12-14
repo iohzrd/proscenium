@@ -66,6 +66,7 @@ All data is persisted in a local SQLite database. The app works offline and sync
 - Notifications feed (replies, likes, reposts, new followers)
 - Bookmark state on posts (private, copied between the user's devices; there is no list view yet)
 - Links to posts and profiles: Copy link gives the address of the page on a discovery server that shows it, which opens in any browser and offers "Open in app", or else a `proscenium://` link. With more than one server, the user can choose on the Servers page which one the links name first
+- Report on the posts and profiles of others, in the Android and iOS builds (the desktop builds leave it to the server's web form): a reason is sent, with the user's key and the post's id, to the discovery server chosen for links, else the first added, else `https://discovery.identia.app`; the dialog then offers to block the user. Not offered while the own profile is Private and no server is added
 - First-run onboarding flow
 - Inline reply context showing parent post preview
 - Image lightbox for fullscreen viewing
@@ -223,7 +224,7 @@ A file is served only while a stored post or the profile of an active registrati
 
 The server shows the documents of `docs/` as pages: `/terms`, `/privacy`, `/child-safety` and `/data-deletion`, with `server.contact` in place of `[CONTACT EMAIL]`. The documents are written for discovery.identia.app; an operator of another server replaces them with their own before building.
 
-Anyone can report a user or a post at `/report`, which every post and profile page links to, or with `POST /api/v1/reports`. A report is not signed and names no reporter beyond the contact address the reporter chooses to give. The server stores at most `max_reports_per_hour` reports within an hour from everyone together; it does not see client addresses, so a limit per address belongs in the reverse proxy. The operator reads and acts on reports with commands of the same binary, which work on the database of the data directory and exit, also while the server runs:
+Anyone can report a user or a post at `/report`, which every post and profile page links to, or with `POST /api/v1/reports`, which Report in the Android app uses. A report is the user's public key, the post's id and a reason: it is not signed, names no reporter and carries no text. The server stores at most `max_reports_per_hour` reports within an hour from everyone together; it does not see client addresses, so a limit per address belongs in the reverse proxy. The operator reads and acts on reports with commands of the same binary, which work on the database of the data directory and exit, also while the server runs:
 
 ```bash
 proscenium-server --config config.toml reports            # open reports; --all includes resolved ones
@@ -267,7 +268,7 @@ Builds the binary, uploads it to a temporary directory on the host, verifies its
 - `GET /api/v1/users/{pubkey}/devices` -- Transport NodeIds of a registered user (404 without an active registration)
 - `GET /api/v1/posts/search?q=` -- Full-text post search
 - `GET /api/v1/posts/{author}/{id}/interactions` -- Interactions of one post
-- `POST /api/v1/reports` -- Report a user or a post to the operator (`target`, optional `post`, `reason`, optional `details` and `contact`; 429 at the hourly limit)
+- `POST /api/v1/reports` -- Report a user or a post to the operator (`target`, optional `post`, `reason`; 429 at the hourly limit)
 - `GET /media/{hash}` -- A fetched picture, video or sound (byte ranges supported; 404 unless a stored post or an active profile names it)
 - HTML pages: `/`, `/users`, `/user/{pubkey}`, `/post/{author}/{id}`, `/trending`, `/report`, `/terms`, `/privacy`, `/child-safety`, `/data-deletion`. The post and user pages carry Open Graph tags, so a shared link shows the author, the text and the post's first picture or the avatar, and an "Open in app" link (`proscenium://post/...`, `proscenium://profile/...?transport=<the user's first device>`).
 

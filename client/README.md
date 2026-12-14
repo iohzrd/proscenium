@@ -144,8 +144,8 @@ plays through a fakesink.
   shows an arrow that turns with the pull (half the finger's travel, at most 120 px) and
   refreshes, with a haptic impact, when released past 80 px. Clicking an author opens
   their profile; clicking a post's age or a quoted post opens its thread. Below each post:
-  Like, Reply with the reply count, Repost, Quote, Bookmark and Copy link, and Delete on
-  the user's own posts. Copy link (`Cache::copy_link`) copies the address of the post's
+  Like, Reply with the reply count, Repost, Quote, Bookmark and Copy link, Report on the
+  posts of others (`report.rs`, Android and iOS only), and Delete on the user's own posts. Copy link (`Cache::copy_link`) copies the address of the post's
   page on a discovery server that shows it ("Link copied"), which anyone can open, or
   else the `proscenium://post` link ("App link copied"): for the user's own post a server
   they are registered with as Public is named without asking, for another author the
@@ -242,6 +242,14 @@ plays through a fakesink.
   (`Frontend::confirm`, a `Window::prompt`). The recovery phrase is shown once the node's
   confirmation is accepted, in a dialog that alone holds the words; while the phrase is
   not backed up the page says so and the dialog offers to verify it.
+- `report.rs`: the dialog that reports a post or a user to a discovery server
+  (`api::send_report`): a reason out of `ReportReason::ALL` and nothing else, sent to the
+  server chosen for links, else the first added, else the server the setup offers
+  (`api::report_server`). Once sent, the dialog offers Block and Block and delete posts.
+  Report is offered only in the builds for Android and iOS, whose stores ask for it
+  (`report::ON_THIS_PLATFORM`; the tests run it on desktop), and not while the own
+  profile is Private and no server is added (`Cache::can_report`, worked out again when
+  the profile or the server list changes).
 - `recovery.rs`: the recovery phrase parts shared with the welcome page: the numbered
   word grid and the check that asks for three words at random positions (`rand`),
   ignoring spaces and case, and marks the phrase as backed up once the node finds them
@@ -369,7 +377,7 @@ plays through a fakesink.
   `proscenium://profile` link with the user's first device (`api::web_link_to_profile`,
   as Copy link on a post), a Message button that
   opens the conversation (`app::open_conversation`), follow and unfollow (confirmed with
-  `Window::prompt`), mute and block in the same row (blocking asks first, and offers to also delete
+  `Window::prompt`), mute, block and Report (`report.rs`) in the same row (blocking asks first, and offers to also delete
   what this device stores of the user: their posts with the media of those posts, their
   interactions and their avatar, `delete_blocked_user_content`; the user's other devices
   keep theirs; a blocked user is shown with initials, as the cache neither loads nor

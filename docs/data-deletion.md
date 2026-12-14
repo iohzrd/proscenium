@@ -29,4 +29,4 @@ Content you published was sent to the devices of the people who could see it. Wh
 
 ## Reports
 
-If you sent a report through the report form, we keep it, with the contact address you chose to give, until the report is handled and for as long as we need it as a record of what we did. Write to [CONTACT EMAIL] to have the contact address removed from a report.
+A report you sent, from the Android app or through the report form, holds the reported user's public key, the id of the reported post and the reason, and nothing about you, so there is nothing of yours in it to delete. We keep reports until they are handled and for as long as we need them as a record of what we did.

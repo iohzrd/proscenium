@@ -160,6 +160,14 @@ pub fn close_scanner(cx: &mut App) {
     });
 }
 
+/// Work out again whether Report is offered (`Cache::can_report`), after the server list
+/// changed.
+pub fn reload_reporting(cx: &mut App) {
+    navigate(cx, |app, cx| {
+        app.cache.update(cx, |cache, cx| cache.reload_reporting(cx))
+    });
+}
+
 /// Load the home feed again from its newest page, after posts left it.
 pub fn reload_feed(cx: &mut App) {
     navigate(cx, |app, cx| {
@@ -408,6 +416,8 @@ impl AppView {
             _events: events,
         };
         this.load_mention_users(cx);
+        this.cache
+            .update(cx, |cache, cx| cache.reload_reporting(cx));
         this.load_accent(cx);
         this.load_terms(cx);
         this.load_welcome(window, cx);
@@ -431,6 +441,8 @@ impl AppView {
                     this.welcome = None;
                     this.feed.update(cx, |feed, cx| feed.refresh(cx));
                     this.load_mention_users(cx);
+                    this.cache
+                        .update(cx, |cache, cx| cache.reload_reporting(cx));
                     cx.notify();
                 });
                 this.welcome = Some((welcome, subscription));

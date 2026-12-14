@@ -379,7 +379,8 @@ fn quoted_post(card: &Id, post: &Post, cache: &Cache, cx: &App) -> impl IntoElem
 /// its counts are loaded, and Delete for the list entry `entry` if it is the user's own.
 /// Like, Repost and Bookmark do the opposite of the current state (Like or Unlike); Reply
 /// and Quote run `composing`; Copy link copies the address of the post's page on a
-/// discovery server that shows it, or else the link that opens the post in the app. A post
+/// discovery server that shows it, or else the link that opens the post in the app; Report,
+/// on the posts of others while `Cache::can_report`, opens the report dialog. A post
 /// kept after its author deleted it has only the number of replies, Bookmark and Remove:
 /// nobody else has it to like, answer, repost or open. Actions
 /// that do not fit on one line continue on the next.
@@ -510,6 +511,30 @@ fn post_actions(
                     }),
             )
         })
+        .when(
+            !deleted && data.can_report() && post.author != *Node::global(cx).pubkey(),
+            |row| {
+                let (id, author, cache) = (post.id.clone(), post.author.clone(), cache.clone());
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("report-{card}")))
+                        .test_support()
+                        .cursor_pointer()
+                        .hover(|this| this.text_color(theme.danger))
+                        .child("Report")
+                        .on_click(move |_, window, cx| {
+                            crate::report::open(
+                                author.clone(),
+                                Some(id.clone()),
+                                cache.clone(),
+                                |_| {},
+                                window,
+                                cx,
+                            )
+                        }),
+                )
+            },
+        )
         .when(deleted, |row| {
             let (id, cache) = (post.id.clone(), cache.clone());
             row.child(

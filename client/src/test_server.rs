@@ -119,7 +119,7 @@ pub fn user(pubkey: &Pubkey, name: &str, node_id: Option<&Pubkey>) -> serde_json
 
 /// A discovery server named `name` that lists `users` (a user search finds the first),
 /// has `posts` (a post search finds them all), trends #rust and accepts every
-/// registration.
+/// registration and report.
 pub fn discovery(
     name: &str,
     users: Vec<serde_json::Value>,
@@ -175,6 +175,8 @@ pub fn discovery_with_pages(
             })
         } else if path.starts_with("/api/v1/register") {
             json!({})
+        } else if path.starts_with("/api/v1/reports") {
+            json!({ "message": "report received" })
         } else {
             return (404, "{}".into());
         };

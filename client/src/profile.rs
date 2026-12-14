@@ -513,6 +513,25 @@ impl ProfileView {
         );
     }
 
+    /// Open the dialog that reports the user to a discovery server. If the user is blocked
+    /// from it, the buttons follow.
+    fn report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        crate::report::open(
+            self.pubkey.clone(),
+            None,
+            self.cache.clone(),
+            move |cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.following = Some(false);
+                    this.load_moderation(cx);
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
     /// Unblock the user, or block them once the user confirms and chose whether the
     /// user's posts stored on this device are deleted too.
     fn toggle_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -968,6 +987,15 @@ impl Render for ProfileView {
                         .disabled(moderation_disabled)
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_block(window, cx))),
                 )
+                .when(cache.can_report(), |row| {
+                    row.child(
+                        Button::new("report-user")
+                            .label("Report")
+                            .outline()
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| this.report(window, cx))),
+                    )
+                })
         });
         let header = v_flex()
             .gap_3()
