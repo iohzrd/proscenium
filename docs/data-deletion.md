@@ -7,7 +7,8 @@ Proscenium has no central account. Your identity is a key pair on your devices, 
 ## On your devices
 
 - Delete one post: use Delete on the post. Your other devices and the devices that have the post are asked to delete it too.
-- Delete the content of a device: Preferences, "Delete all data". This deletes the posts, messages, follows, downloaded media and settings stored on that device. It keeps your identity (recovery phrase and keys), your profile and the list of your devices, and your other devices copy your follows, messages and posts back at their next sync.
+- Delete the content of a device: Preferences, "Delete all data". With several accounts on the device, this applies to the account in use. This deletes the posts, messages, follows, downloaded media and settings stored on that device. It keeps your identity (recovery phrase and keys), your profile and the list of your devices, and your other devices copy your follows, messages and posts back at their next sync.
+- Delete one account of a device that holds several: Preferences, Accounts. Switch to another account, then use Remove on the one to delete. This deletes its identity keys and everything it stored on that device.
 - Delete everything, with the identity: on Android, uninstall the app, which deletes all it stored. On a computer, remove the app and delete its data folder, `com.proscenium.app`, in `~/.local/share` on Linux, `~/Library/Application Support` on macOS and `%APPDATA%` on Windows.
 
 Your recovery phrase is the only copy of your identity outside your devices. Once every device is erased and the phrase is discarded, the identity cannot be restored.

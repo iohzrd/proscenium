@@ -1,8 +1,8 @@
-//! The Android entry point: gpui-mobile supplies the platform, and the node keeps its
-//! data in the app's internal storage.
+//! The Android entry point: gpui-mobile supplies the platform, and the accounts keep
+//! their data in the app's internal storage.
 
 use crate::{
-    LOG_FILTER, RuntimeSlot, assets, forward_opened_urls, launch, links, open_node, scanner,
+    LOG_FILTER, RuntimeSlot, assets, forward_opened_urls, launch, links, open_account, scanner,
 };
 use android_activity::AndroidApp;
 use gpui_kit::{Application, WindowOptions};
@@ -27,8 +27,8 @@ fn android_main(app: AndroidApp) {
         log::error!("the app has no internal data path");
         return;
     };
-    let opening = match open_node(data_dir) {
-        Ok(opening) => opening,
+    let (accounts, opening) = match open_account(data_dir) {
+        Ok(opened) => opened,
         Err(e) => {
             log::error!("the node failed to start: {e}");
             return;
@@ -50,6 +50,7 @@ fn android_main(app: AndroidApp) {
         move |cx| {
             cx.set_global(scanner::Camera::android());
             launch(
+                accounts,
                 opening,
                 runtime,
                 incoming_receiver,

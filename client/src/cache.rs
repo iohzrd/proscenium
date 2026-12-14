@@ -653,6 +653,8 @@ impl Cache {
         {
             self.load_image(ticket.clone(), None, cx);
         }
+        // The list of accounts shows the own profile's name while another account runs.
+        crate::accounts::describe_active(&pubkey, &profile.display_name, cx);
         self.requested_profiles.insert(pubkey.clone());
         self.profiles.insert(pubkey, profile);
         cx.notify();

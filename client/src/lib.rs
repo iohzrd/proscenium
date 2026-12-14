@@ -5,6 +5,7 @@
 //! supplies the platform and `android_main` starts it.
 
 mod accent;
+mod accounts;
 mod activity;
 mod align;
 #[cfg(target_os = "android")]
@@ -154,10 +155,19 @@ fn forward_opened_urls(application: &Application, incoming: UnboundedSender<Inco
     });
 }
 
+/// The accounts of the app's data directory `root`, and the node of the account in use
+/// (`accounts`).
+fn open_account(root: PathBuf) -> Result<(accounts::Accounts, Opening), Error> {
+    let accounts = accounts::Accounts::load(root);
+    let opening = open_node(accounts.active_dir())?;
+    Ok((accounts, opening))
+}
+
 /// Sets the app up and opens its window, then acts on what reaches it from `incoming`.
 /// On an outdated database the window first offers to start fresh, and shows the app once
 /// the node started on an empty database.
 fn launch(
+    accounts: accounts::Accounts,
     opening: Opening,
     runtime: RuntimeSlot,
     incoming: UnboundedReceiver<Incoming>,
@@ -165,6 +175,7 @@ fn launch(
     cx: &mut App,
 ) {
     gpui_kit::init(cx);
+    cx.set_global(accounts);
     Theme::change(ThemeMode::Dark, None, cx);
     #[cfg(target_os = "linux")]
     name_ui_font(cx);
@@ -302,7 +313,8 @@ fn return_large_frees_to_the_system() {
 }
 
 /// Runs the desktop app. The data directory is `$PROSCENIUM_DATA_DIR`, or
-/// `com.proscenium.app` in the platform data directory. With the platform's data
+/// `com.proscenium.app` in the platform data directory; the account in use keeps its
+/// data there or in a directory below it (`accounts`). With the platform's data
 /// directory, a launch while the app runs hands its arguments to the running app and
 /// exits (`single_instance` on Linux, `windows_instance` on Windows), and on Linux the
 /// app registers itself as the handler of `proscenium://` links (`scheme`; on Windows
@@ -367,7 +379,7 @@ pub fn run() -> Result<(), Error> {
             .unwrap_or_else(|| PathBuf::from("."))
             .join(APP_ID),
     };
-    let opening = open_node(data_dir)?;
+    let (accounts, opening) = open_account(data_dir)?;
     let runtime = RuntimeSlot::default();
 
     let application = gpui_kit::application().with_assets(assets::AppAssets);
@@ -394,7 +406,7 @@ pub fn run() -> Result<(), Error> {
                 app_id: Some(APP_ID.into()),
                 ..Default::default()
             };
-            launch(opening, runtime, incoming_receiver, options, cx);
+            launch(accounts, opening, runtime, incoming_receiver, options, cx);
         }
     });
     drop(runtime.take());

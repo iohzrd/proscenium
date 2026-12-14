@@ -2,6 +2,7 @@
 //! introduces the identity, shows the recovery phrase and checks that it was written
 //! down, recovers another identity from its phrase, and sets up the profile.
 
+use crate::accounts::{self, Accounts};
 use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::profile_editor::{EditorEvent, ProfileEditor};
@@ -377,7 +378,35 @@ impl WelcomeView {
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.go(Step::Recovery, cx))),
             )
+            .children(self.other_accounts(cx))
             .into_any_element()
+    }
+
+    /// The way back from an account added by mistake: a button for each other account
+    /// on this device, which opens it.
+    fn other_accounts(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(accounts) = cx.try_global::<Accounts>() else {
+            return Vec::new();
+        };
+        accounts
+            .list()
+            .iter()
+            .filter(|account| account.id != accounts.active())
+            .map(|account| {
+                let id = account.id.clone();
+                Button::new(SharedString::from(format!("welcome-switch-{id}")))
+                    .label(format!("Switch to {}", account.label()))
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(e) = accounts::switch_to(&id, cx) {
+                            this.error =
+                                Some(format!("The account could not be opened: {e}").into());
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     fn phrase(&self, words: &[String], revealed: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -792,6 +821,32 @@ mod tests {
         click(window, "welcome-continue", cx);
         wait_until(cx, |cx| shows(window, "get-started", cx));
         assert!(!shows(window, "reveal-phrase", cx));
+    }
+
+    #[gpui_kit::test]
+    fn another_account_is_opened_from_the_welcome_page(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let server = discovery("Commons", Vec::new(), Vec::new());
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = dir.path().to_path_buf();
+        // A named first account, and a new one in use.
+        let mut accounts = Accounts::load(root.clone());
+        accounts.describe(Some("Tess"), "aa11");
+        accounts.add().expect("a second account");
+        cx.update(|cx| cx.set_global(accounts));
+        let restarted = Rc::new(Cell::new(false));
+        let _restart = cx.update(|cx| {
+            let restarted = restarted.clone();
+            cx.on_app_restart(move |_| restarted.set(true))
+        });
+        let (window, _, _) = open_welcome(cx, &mut node, &server);
+
+        assert!(!shows(window, "welcome-switch-2", cx));
+        click(window, "welcome-switch-main", cx);
+        assert!(restarted.get());
+        assert_eq!(Accounts::load(root.clone()).active(), "main");
+        assert_eq!(Accounts::load(root.clone()).active_dir(), root);
     }
 
     #[gpui_kit::test]

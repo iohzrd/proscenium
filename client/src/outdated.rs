@@ -172,6 +172,7 @@ mod tests {
         let (_incoming, incoming_receiver) = links::channel();
         cx.update(|cx| {
             launch(
+                crate::accounts::Accounts::load(dir.path().to_path_buf()),
                 Opening::OutdatedDatabase(dir.path().to_path_buf()),
                 runtime.clone(),
                 incoming_receiver,

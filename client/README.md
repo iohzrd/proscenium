@@ -25,8 +25,14 @@ and Windows they play through alhazen-core, with the system's decoders (VideoToo
 Foundation) and pure-Rust ones (AV1, VP9, VP8, Opus, Vorbis, FLAC, AAC, MP3): nothing has
 to be installed to run, and building needs `nasm` on x86-64 for the AV1 decoder.
 
-The node's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.app` under
-the platform data directory.
+The app's data lives in `$PROSCENIUM_DATA_DIR`, or else in `com.proscenium.app` under
+the platform data directory. A device can hold several accounts (`accounts.rs`): each is
+an identity with a data directory of its own that the node opens, the first one the data
+directory itself and each further one a numbered directory in `accounts` below it. The
+file `accounts.json` lists them, with the name and public key each had when it last ran,
+and names the one the app opens. One account runs at a time: adding an account or
+switching to one writes that file and restarts the app (on Android through the vendored
+gpui-mobile, which asks the system for the launch activity again and exits).
 
 On Linux and Windows, with the platform data directory, the client runs once per user: a
 second launch hands its arguments to the running client (over the session bus on Linux, a
@@ -229,7 +235,10 @@ plays through a fakesink.
   links" (`api::set_link_server`): the links the user copies then name that server's pages
   before those of the others, and the list marks it "Used for links". Answers for a server no longer shown are dropped.
 - `preferences.rs`: the Preferences page: the device's Node ID and the public key with
-  Copy buttons, a summary of the discovery servers with a button to the Servers page, a
+  Copy buttons, the accounts on the device (the one in use, and for each other one
+  Switch and Remove, which asks first and deletes the account's directory; "Add account"
+  opens a new one at the welcome page, whose first step offers the other accounts as the
+  way back), a summary of the discovery servers with a button to the Servers page, a
   button to the devices page, the privacy switches (mDNS discovery, DHT discovery, sharing
   whom one follows and who follows one, relaying stages, and keeping the posts that their
   authors delete, which is off until the user turns it on), the accent color, the interface size, the audio

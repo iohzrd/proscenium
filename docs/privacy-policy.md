@@ -21,7 +21,9 @@ The app stores the following in its private storage on your device:
 - content received from other users;
 - settings and diagnostic logs.
 
-This data is excluded from Android cloud backups and device-to-device transfers. Uninstalling the app deletes it from the device. "Delete all data" in Preferences deletes it from the device except your identity (recovery phrase and keys), your profile, the settings for sharing your follow lists, the list of your devices, and the diagnostic logs; your other devices then copy your follows, messages and posts back at the next device sync. Data already sent to other devices or servers is not deleted from them.
+You can add more accounts in Preferences. Each account is a separate identity whose data is stored separately in the same private storage, and the app keeps a list of the accounts with the name and the public key of each. One account runs at a time. The accounts of one device connect from the same IP address, so a device or a server that sees two of them can tell that they may belong together.
+
+This data is excluded from Android cloud backups and device-to-device transfers. Uninstalling the app deletes it from the device. "Delete all data" in Preferences deletes the data of the account in use from the device except your identity (recovery phrase and keys), your profile, the settings for sharing your follow lists, the list of your devices, and the diagnostic logs; your other devices then copy your follows, messages and posts back at the next device sync. Data already sent to other devices or servers is not deleted from them.
 
 ## Data you publish
 
