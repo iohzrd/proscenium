@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use maud::html;
-use protocol::{Id, MAX_REPORT_CONTACT, MAX_REPORT_DETAILS, Pubkey, ReportReason, ReportRequest};
+use protocol::{Id, Pubkey, ReportReason, ReportRequest};
 use serde::Deserialize;
 
 /// The largest body of a sent form, in bytes: the fields at their longest are percent-
@@ -27,10 +27,6 @@ struct ReportForm {
     post: String,
     #[serde(default)]
     reason: String,
-    #[serde(default)]
-    details: String,
-    #[serde(default)]
-    contact: String,
     /// A field no person sees. A form that arrives with it filled in was filled in by a
     /// program and is not stored.
     #[serde(default)]
@@ -57,8 +53,6 @@ impl ReportForm {
             target,
             post,
             reason,
-            details: self.details.clone(),
-            contact: self.contact.clone(),
         })
     }
 }
@@ -85,13 +79,6 @@ fn form_page(state: &AppState, form: &ReportForm, error: Option<&str>) -> Html<S
                     }
                 }
             }
-            label for="details" { "Details (optional)" }
-            textarea #details name="details" rows="5" maxlength=(MAX_REPORT_DETAILS) {
-                (form.details)
-            }
-            label for="contact" { "How we can reach you (optional)" }
-            input #contact name="contact" type="text" maxlength=(MAX_REPORT_CONTACT)
-                value=(form.contact) autocomplete="email";
             div.form-extra aria-hidden="true" {
                 label for="website" { "Leave this field empty" }
                 input #website name="website" type="text" tabindex="-1" autocomplete="off";
@@ -100,8 +87,8 @@ fn form_page(state: &AppState, form: &ReportForm, error: Option<&str>) -> Html<S
         }
         p.form-note {
             "The report goes to the operator of this server, who can remove a user or a post \
-             from this server. It does not reach the reported user. Do not attach or paste \
-             illegal material; the public key and the post are enough to find it. See the "
+             from this server. It does not reach the reported user and names no reporter. \
+             See the "
             a href="/child-safety" { "child safety standards" }
             " and the "
             a href="/privacy" { "privacy policy" }
@@ -145,7 +132,6 @@ async fn send_form(
         Ok(_) => Redirect::to(SENT).into_response(),
         Err(error) => {
             let text = match error {
-                ReportError::TooLong => "The details or the contact address are too long.",
                 ReportError::TooMany => {
                     "Too many reports arrived within the last hour. Try again later, or write \
                      to the contact address in the child safety standards."

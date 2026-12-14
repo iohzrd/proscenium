@@ -78,8 +78,7 @@ pub async fn run(storage: &Storage, data_dir: &Path, command: Command) -> anyhow
     Ok(out)
 }
 
-/// One report as lines of text. What the reporter wrote is printed in quotes with its
-/// control characters escaped, so that a report cannot write to the terminal.
+/// One report as lines of text.
 fn write_report(out: &mut String, report: &StoredReport) {
     let state = match report.resolved_at {
         Some(at) => format!("resolved {}", utc(at)),
@@ -97,12 +96,6 @@ fn write_report(out: &mut String, report: &StoredReport) {
     if let Some(post) = &report.target_post_id {
         let _ = writeln!(out, "    post     {post}");
         let _ = writeln!(out, "    page     /post/{}/{post}", report.target_pubkey);
-    }
-    if !report.details.is_empty() {
-        let _ = writeln!(out, "    details  {:?}", report.details);
-    }
-    if !report.contact.is_empty() {
-        let _ = writeln!(out, "    contact  {:?}", report.contact);
     }
 }
 
@@ -202,8 +195,6 @@ mod tests {
             target: user.master_pubkey.clone(),
             post: Some(post.id.clone()),
             reason: ReportReason::Spam,
-            details: "line one\n\u{1b}[2Jline two".to_string(),
-            contact: "me@reporter.test".to_string(),
         };
         let id = storage
             .insert_report(&report, "web", 10)
@@ -217,15 +208,6 @@ mod tests {
         assert!(listed.contains(&format!("#{id}  ")), "{listed}");
         assert!(listed.contains("spam  via web  open"), "{listed}");
         assert!(listed.contains(&format!("/post/{}/{}", user.master_pubkey, post.id)));
-        assert!(
-            listed.contains(r#"details  "line one\n\u{1b}[2Jline two""#),
-            "{listed}"
-        );
-        assert!(!listed.contains('\u{1b}'));
-        assert!(
-            listed.contains(r#"contact  "me@reporter.test""#),
-            "{listed}"
-        );
 
         let removed = run_in(
             &storage,
@@ -275,8 +257,6 @@ mod tests {
             target: TestUser::new(1).master_pubkey,
             post: None,
             reason: ReportReason::Other,
-            details: String::new(),
-            contact: String::new(),
         };
         assert!(
             storage

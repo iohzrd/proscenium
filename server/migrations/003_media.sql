@@ -29,16 +29,6 @@ BEGIN
     DELETE FROM post_media WHERE author = old.author AND post_id = old.id;
 END;
 
-INSERT OR IGNORE INTO post_media (author, post_id, hash)
-SELECT p.author, p.id, json_extract(a.value, '$.hash')
-FROM posts p, json_each(p.media_json) AS a
-WHERE p.media_json IS NOT NULL AND json_extract(a.value, '$.hash') IS NOT NULL;
-
-INSERT OR IGNORE INTO post_media (author, post_id, hash)
-SELECT p.author, p.id, json_extract(a.value, '$.poster.hash')
-FROM posts p, json_each(p.media_json) AS a
-WHERE p.media_json IS NOT NULL AND json_extract(a.value, '$.poster.hash') IS NOT NULL;
-
 -- A blob the server fetches or has fetched. A row exists only while a stored post or the
 -- profile of an active registration names its hash (`Storage::take_unreferenced_media`).
 CREATE TABLE media (

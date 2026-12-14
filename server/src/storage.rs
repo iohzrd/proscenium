@@ -352,40 +352,12 @@ const PRUNE_BATCH: i64 = 1_000;
 
 impl Storage {
     const MIGRATIONS: &'static [(&'static str, &'static str)] = &[
-        ("001_initial", include_str!("../migrations/001_initial.sql")),
+        ("001_schema", include_str!("../migrations/001_schema.sql")),
         (
-            "002_protocol_v2",
-            include_str!("../migrations/002_protocol_v2.sql"),
+            "002_moderation",
+            include_str!("../migrations/002_moderation.sql"),
         ),
-        (
-            "003_interaction_tombstones",
-            include_str!("../migrations/003_interaction_tombstones.sql"),
-        ),
-        (
-            "004_signature_tiebreak",
-            include_str!("../migrations/004_signature_tiebreak.sql"),
-        ),
-        (
-            "005_last_synced_at",
-            include_str!("../migrations/005_last_synced_at.sql"),
-        ),
-        (
-            "006_registration_expiry",
-            include_str!("../migrations/006_registration_expiry.sql"),
-        ),
-        (
-            "007_protocol_v3",
-            include_str!("../migrations/007_protocol_v3.sql"),
-        ),
-        (
-            "008_protocol_v4_posts",
-            include_str!("../migrations/008_protocol_v4_posts.sql"),
-        ),
-        (
-            "009_moderation",
-            include_str!("../migrations/009_moderation.sql"),
-        ),
-        ("010_media", include_str!("../migrations/010_media.sql")),
+        ("003_media", include_str!("../migrations/003_media.sql")),
     ];
 
     pub async fn open(path: &Path) -> anyhow::Result<Self> {
@@ -426,6 +398,21 @@ impl Storage {
         )
         .execute(pool)
         .await?;
+
+        // A database written before the migrations were regrouped holds other names, and
+        // its tables exist already.
+        let applied: Vec<String> = sqlx::query_scalar("SELECT name FROM schema_migrations")
+            .fetch_all(pool)
+            .await?;
+        if let Some(unknown) = applied
+            .iter()
+            .find(|name| !Self::MIGRATIONS.iter().any(|(known, _)| known == name))
+        {
+            anyhow::bail!(
+                "the database was written by another version of the server (migration \
+                 {unknown}); delete the server.db files of the data directory and start again"
+            );
+        }
 
         for (name, sql) in Self::MIGRATIONS {
             let already_applied: bool =

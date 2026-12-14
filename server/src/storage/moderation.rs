@@ -12,8 +12,6 @@ pub struct StoredReport {
     pub target_pubkey: Pubkey,
     pub target_post_id: Option<Id>,
     pub reason: String,
-    pub details: String,
-    pub contact: String,
     /// `web` or `api`.
     pub source: String,
     pub resolved_at: Option<i64>,
@@ -42,16 +40,14 @@ impl Storage {
         }
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO reports
-                (created_at, target_pubkey, target_post_id, reason, details, contact, source)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                (created_at, target_pubkey, target_post_id, reason, source)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              RETURNING id",
         )
         .bind(to_i64(now))
         .bind(&report.target)
         .bind(&report.post)
         .bind(report.reason.as_str())
-        .bind(&report.details)
-        .bind(&report.contact)
         .bind(source)
         .fetch_one(&mut *tx)
         .await?;
@@ -63,8 +59,7 @@ impl Storage {
     /// first.
     pub async fn list_reports(&self, resolved_too: bool) -> anyhow::Result<Vec<StoredReport>> {
         let reports = sqlx::query_as(
-            "SELECT id, created_at, target_pubkey, target_post_id, reason, details, contact,
-                    source, resolved_at
+            "SELECT id, created_at, target_pubkey, target_post_id, reason, source, resolved_at
              FROM reports WHERE ?1 OR resolved_at IS NULL ORDER BY created_at, id",
         )
         .bind(resolved_too)

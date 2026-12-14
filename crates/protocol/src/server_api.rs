@@ -182,11 +182,6 @@ impl std::str::FromStr for ReportReason {
     }
 }
 
-/// The longest `details` of a report, in bytes.
-pub const MAX_REPORT_DETAILS: usize = 2000;
-/// The longest `contact` of a report, in bytes.
-pub const MAX_REPORT_CONTACT: usize = 200;
-
 /// `POST /api/v1/reports`: a report of a user, or of one post of theirs, to the operator
 /// of the server. It is not signed: anyone may report.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,11 +192,4 @@ pub struct ReportRequest {
     #[serde(default)]
     pub post: Option<Id>,
     pub reason: ReportReason,
-    /// What the reporter adds, at most `MAX_REPORT_DETAILS` bytes.
-    #[serde(default)]
-    pub details: String,
-    /// An address at which the operator may reach the reporter, if they leave one; at most
-    /// `MAX_REPORT_CONTACT` bytes.
-    #[serde(default)]
-    pub contact: String,
 }

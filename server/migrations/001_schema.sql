@@ -1,22 +1,10 @@
--- Protocol version 2: the author's master key signs all content, signed bytes carry a
--- `proscenium/<type>/2` tag and post ids are derived from post content. Rows stored
--- under version 1 cannot be verified or matched by id, so every table is dropped and
--- created again.
+-- Registrations, the posts and interactions of Public users, the full-text index of the
+-- posts and the trending tags.
 
-DROP TRIGGER IF EXISTS posts_ai;
-DROP TRIGGER IF EXISTS posts_ad;
-DROP TABLE IF EXISTS posts_fts;
-DROP TABLE IF EXISTS interactions;
-DROP TABLE IF EXISTS posts;
-DROP TABLE IF EXISTS sync_state;
-DROP TABLE IF EXISTS trending_hashtags;
-DROP TABLE IF EXISTS peer_device_announcements;
-DROP TABLE IF EXISTS peer_delegations;
-DROP TABLE IF EXISTS registrations;
-
--- One row per master pubkey that ever registered. A row is never deleted:
--- unregistration sets is_active = 0 and clears every column except the pubkey, the
--- timestamps and the three replay/downgrade floors at the end of the table.
+-- One row per master pubkey that registered. Unregistration sets is_active = 0 and clears
+-- every column except the pubkey, the timestamps and the three replay/downgrade floors
+-- (last_request_timestamp, profile_updated_at, announcement_version); the row is deleted
+-- once it has been inactive for long enough (`Storage::prune_inactive_registrations`).
 CREATE TABLE registrations (
     pubkey TEXT PRIMARY KEY,
     registered_at INTEGER NOT NULL,
@@ -41,7 +29,24 @@ CREATE TABLE registrations (
     -- `updated_at` of the newest accepted profile.
     profile_updated_at INTEGER NOT NULL DEFAULT 0,
     -- `version` of the newest accepted device announcement.
-    announcement_version INTEGER NOT NULL DEFAULT 0
+    announcement_version INTEGER NOT NULL DEFAULT 0,
+    -- Signatures of the stored profile and device list. Between two profiles with the same
+    -- `updated_at`, or two device lists with the same version, the one with the greater
+    -- signature string is stored, so the stored row does not depend on arrival order. NULL
+    -- while none is stored.
+    profile_signature TEXT,
+    announcement_signature TEXT,
+    -- Time in milliseconds of the last sync that completed with a device of the user; 0 if
+    -- none completed during the current registration. Syncs of a user with 0 wait for the
+    -- smaller pool of sync permits.
+    last_synced_at INTEGER NOT NULL DEFAULT 0,
+    -- Server time in milliseconds of the last accepted signed request or completed sync of
+    -- the registration. An active registration without either for
+    -- `limits.registration_expiry_days` is deactivated.
+    last_active_at INTEGER NOT NULL DEFAULT 0,
+    -- 1 if the registration was deactivated for inactivity: a profile update for it is then
+    -- answered 410, so the client registers again. 0 otherwise.
+    expired INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX idx_registrations_active ON registrations(is_active, last_seen DESC);
@@ -93,6 +98,16 @@ CREATE INDEX idx_interactions_target ON interactions(target_author, target_post_
 CREATE INDEX idx_interactions_author ON interactions(author, timestamp DESC);
 CREATE INDEX idx_interactions_timestamp ON interactions(timestamp);
 
+-- Signed deletions of interactions. An interaction with a stored deletion is not
+-- inserted again.
+CREATE TABLE interaction_tombstones (
+    author TEXT NOT NULL REFERENCES registrations(pubkey),
+    id TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL,
+    PRIMARY KEY (author, id)
+) WITHOUT ROWID;
+
+-- The full-text index of the posts, kept by the two triggers below.
 CREATE VIRTUAL TABLE posts_fts USING fts5(
     content,
     content=posts,

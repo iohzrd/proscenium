@@ -1,5 +1,6 @@
 -- Reports of users and posts, from the report form and `POST /api/v1/reports`, and the
--- users the operator removed.
+-- users the operator removed. A report holds nothing the reporter wrote and nothing about
+-- the reporter.
 
 CREATE TABLE reports (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -10,9 +11,6 @@ CREATE TABLE reports (
     target_post_id TEXT,
     -- A `protocol::ReportReason`.
     reason TEXT NOT NULL,
-    details TEXT NOT NULL,
-    -- An address the reporter chose to leave; empty if none.
-    contact TEXT NOT NULL,
     -- 'web' (the report form) or 'api'.
     source TEXT NOT NULL,
     -- Set once the operator handled the report.

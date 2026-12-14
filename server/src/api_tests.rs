@@ -596,31 +596,20 @@ async fn the_report_form_stores_a_report() {
         ("user", pk.as_str()),
         ("post", post_id.as_str()),
         ("reason", ""),
-        ("details", "typed <before>"),
     ];
     let reply = app.send_form("/report", &fields).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert!(reply.body.contains("Choose a reason."), "{}", reply.body);
-    assert!(
-        reply.body.contains("typed &lt;before&gt;"),
-        "{}",
-        reply.body
-    );
+    assert!(reply.body.contains(&format!("value=\"{post_id}\"")));
     let reply = app
         .send_form("/report", &[("user", "nobody"), ("reason", "spam")])
         .await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert!(reply.body.contains("public key of the user is not valid"));
-    let long = "x".repeat(protocol::MAX_REPORT_DETAILS + 1);
-    let fields = [
-        ("user", pk.as_str()),
-        ("reason", "spam"),
-        ("details", &long),
-    ];
-    let reply = app.send_form("/report", &fields).await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert!(reply.body.contains("too long"), "{}", reply.body);
     assert!(app.storage.list_reports(true).await.unwrap().is_empty());
+    // The form asks for no text and no address.
+    assert!(!form.body.contains("<textarea"));
+    assert!(!form.body.contains("name=\"contact\""));
 
     // A form filled in by a program, and one sent by another site's page, store nothing.
     let fields = [
@@ -642,8 +631,6 @@ async fn the_report_form_stores_a_report() {
         ("user", pk.as_str()),
         ("post", post_id.as_str()),
         ("reason", "harassment"),
-        ("details", "  what happened \n"),
-        ("contact", "me@reporter.test"),
     ];
     let reply = app.send_form("/report", &fields).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
@@ -658,8 +645,6 @@ async fn the_report_form_stores_a_report() {
     assert_eq!(report.target_pubkey, user.master_pubkey);
     assert_eq!(report.target_post_id.as_ref(), Some(&post.id));
     assert_eq!(report.reason, "harassment");
-    assert_eq!(report.details, "what happened");
-    assert_eq!(report.contact, "me@reporter.test");
     assert_eq!(report.source, "web");
 
     app.shutdown().await;
@@ -684,13 +669,6 @@ async fn the_reports_api_stores_reports_up_to_the_hourly_limit() {
     let unknown = serde_json::json!({ "target": target, "reason": "boring" });
     let reply = app.send_json(Method::POST, REPORTS, &unknown).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let long = serde_json::json!({
-        "target": target,
-        "reason": "spam",
-        "contact": "x".repeat(protocol::MAX_REPORT_CONTACT + 1),
-    });
-    let reply = app.send_json(Method::POST, REPORTS, &long).await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
     let huge = serde_json::json!({
         "target": target,
         "reason": "spam",
@@ -708,17 +686,13 @@ async fn the_reports_api_stores_reports_up_to_the_hourly_limit() {
         "{}",
         reply.body
     );
-    // The form answers the same way and keeps what was typed.
+    // The form answers the same way and keeps what was filled in.
     let pk = target.to_string();
-    let fields = [
-        ("user", pk.as_str()),
-        ("reason", "spam"),
-        ("details", "kept"),
-    ];
+    let fields = [("user", pk.as_str()), ("reason", "spam")];
     let reply = app.send_form("/report", &fields).await;
     assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(reply.body.contains("Too many reports"), "{}", reply.body);
-    assert!(reply.body.contains("kept"));
+    assert!(reply.body.contains(&format!("value=\"{pk}\"")));
 
     let reports = app.storage.list_reports(false).await.unwrap();
     assert_eq!(reports.len(), 2);

@@ -1628,71 +1628,14 @@ async fn inactive_registrations_are_pruned_by_deactivation_time() {
 }
 
 #[tokio::test]
-async fn version_1_database_is_replaced_by_the_version_2_schema() {
-    let options = SqliteConnectOptions::new()
-        .in_memory(true)
-        .foreign_keys(true);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
+async fn a_database_of_another_server_version_is_refused() {
+    let storage = storage().await;
+    sqlx::query("INSERT INTO schema_migrations (name, applied_at) VALUES ('009_moderation', 1)")
+        .execute(&storage.pool)
         .await
         .unwrap();
-
-    // A database written by the version 1 server: schema of 001 without the
-    // schema_migrations table, with rows in every table.
-    sqlx::raw_sql(include_str!("../../migrations/001_initial.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(
-        "INSERT INTO registrations (pubkey, registered_at, last_seen) VALUES ('a', 1, 1);
-         INSERT INTO posts (id, author, content, timestamp, indexed_at) VALUES ('p', 'a', 'old words', 1, 1);
-         INSERT INTO interactions (id, author, kind, target_post_id, target_author, timestamp, indexed_at)
-            VALUES ('i', 'a', 'Like', 'p', 'a', 1, 1);
-         INSERT INTO sync_state (pubkey, last_synced_at) VALUES ('a', 1);
-         INSERT INTO peer_delegations (master_pubkey, signing_pubkey, delegation_json, cached_at)
-            VALUES ('a', 's', '{}', 1);
-         INSERT INTO peer_device_announcements (master_pubkey, announcement_json, cached_at)
-            VALUES ('a', '{}', 1);
-         INSERT INTO trending_hashtags VALUES ('t', 1, 1, 1, 1.0, 1);",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    Storage::run_migrations(&pool).await.unwrap();
-    let storage = Storage { pool };
-
-    for table in ["registrations", "posts", "interactions", "post_tombstones"] {
-        let sql = format!("SELECT COUNT(*) FROM {table}");
-        let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .fetch_one(&storage.pool)
-            .await
-            .unwrap();
-        assert_eq!(rows, 0, "{table}");
-    }
-    let removed: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master
-         WHERE name IN ('sync_state', 'peer_delegations', 'peer_device_announcements')",
-    )
-    .fetch_one(&storage.pool)
-    .await
-    .unwrap();
-    assert_eq!(removed, 0);
-    assert!(storage.get_trending_hashtags(10).await.unwrap().is_empty());
-    let (found, _) = storage.search_posts("\"old\"", 10, 0).await.unwrap();
-    assert!(found.is_empty());
-
-    // The new schema is usable.
-    let user = TestUser::new(1);
-    register(&storage, &user, 1_000, Visibility::Public)
-        .await
-        .unwrap();
-    let stored = storage
-        .insert_posts(&user.master_pubkey, &[user.post("new words", 100)], 100)
-        .await
-        .unwrap();
-    assert_eq!(stored.stored, 1);
+    let error = Storage::run_migrations(&storage.pool).await.unwrap_err();
+    assert!(error.to_string().contains("009_moderation"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
