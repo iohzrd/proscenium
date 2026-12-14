@@ -2572,6 +2572,78 @@ async fn follow_request_denied_stays_denied_until_expiry() {
 }
 
 #[tokio::test]
+async fn an_unblock_ends_the_denial_that_the_block_made() {
+    let s = test_storage().await;
+    let (me, r1) = (pk("me"), pk("r1"));
+    let now = protocol::now_millis();
+    let later = now + 30 * 24 * 60 * 60 * 1000;
+    assert_eq!(
+        s.approve_follower_directly(&me, &r1, now, now, later)
+            .await
+            .unwrap(),
+        DirectApproval::New
+    );
+
+    // A block withdraws the approval; the user stays denied while blocked.
+    s.block_user(&r1).await.unwrap();
+    assert!(s.revoke_follower(&me, &r1, now, later).await.unwrap());
+    assert_eq!(
+        s.approve_follower_directly(&me, &r1, now, now, later)
+            .await
+            .unwrap(),
+        DirectApproval::Denied
+    );
+    assert_eq!(
+        s.record_follow_request(&r1, now, now, later).await.unwrap(),
+        FollowRequestOutcome::Denied
+    );
+
+    // The unblock deletes the denial: the next request is a new one.
+    s.unblock_user(&r1).await.unwrap();
+    assert!(s.get_follow_requests(now).await.unwrap().is_empty());
+    assert_eq!(
+        s.record_follow_request(&r1, now, now, later).await.unwrap(),
+        FollowRequestOutcome::NewPending
+    );
+
+    // A denial that another device still holds returns with device sync and is deleted
+    // again, because it was decided before the unblock.
+    let denial = FollowRequestEntry {
+        pubkey: r1.clone(),
+        timestamp: now,
+        status: "denied".into(),
+        created_at: now,
+        expires_at: later,
+        decided_at: now,
+    };
+    s.merge_follow_requests(&me, std::slice::from_ref(&denial))
+        .await
+        .unwrap();
+    assert_eq!(
+        s.approve_follower_directly(&me, &r1, now, now, later)
+            .await
+            .unwrap(),
+        DirectApproval::New
+    );
+
+    // A denial made after the unblock holds, and so does the denial of a user who was
+    // never blocked.
+    let after = protocol::now_millis() + 1000;
+    assert!(s.revoke_follower(&me, &r1, after, later).await.unwrap());
+    let r2 = pk("r2");
+    s.record_follow_request(&r2, now, now, later).await.unwrap();
+    assert!(s.deny_follow_request(&r2, now).await.unwrap());
+    for requester in [&r1, &r2] {
+        assert_eq!(
+            s.record_follow_request(requester, now, now, later)
+                .await
+                .unwrap(),
+            FollowRequestOutcome::Denied
+        );
+    }
+}
+
+#[tokio::test]
 async fn follow_request_skip_if_approved() {
     let s = test_storage().await;
     s.record_follow_request(&pk("r1"), 1000, 1001, 9999)

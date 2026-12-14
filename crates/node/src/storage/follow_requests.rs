@@ -49,12 +49,34 @@ async fn evict_excess_pending_tx(
     super::peer_identities::delete_unreferenced_identities_tx(tx, &evicted).await
 }
 
+/// Delete the denials that an unblock ended: the denied rows of users who were unblocked
+/// at or after the time of the denial. A block denies the blocked follower
+/// (`revoke_follower`); without this the denial would outlast the unblock until it
+/// expires, and nothing else lifts a denial. The rule reads two tables that device sync
+/// copies, so each device of the user applies it to whatever rows it holds. The cached
+/// identities of the deleted rows are deleted unless something else refers to them.
+pub(super) async fn delete_denials_ended_by_unblock_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> Result<(), AppError> {
+    let ended: Vec<Pubkey> = sqlx::query_scalar(
+        "DELETE FROM follow_requests WHERE status='denied' AND decided_at <= COALESCE(
+             (SELECT last_changed_at FROM moderation
+              WHERE moderation.pubkey=follow_requests.pubkey
+                AND kind='block' AND state='removed'), -1)
+         RETURNING pubkey",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    super::peer_identities::delete_unreferenced_identities_tx(tx, &ended).await
+}
+
 impl Storage {
     /// Record a verified follow request from `pubkey` and return the resulting row state.
     ///
     /// Runs in one write transaction. Pending and denied rows whose `expires_at` is not
-    /// after `now` are deleted first. An approved or denied row is never changed, so a
-    /// denied requester stays denied until the denial expires. With `MAX_PENDING_FOLLOW_REQUESTS` pending rows, the oldest
+    /// after `now` are deleted first, and so are the denials that an unblock ended. An
+    /// approved or denied row is never changed, so a denied requester stays denied until
+    /// the denial expires or the local user unblocks the requester. With `MAX_PENDING_FOLLOW_REQUESTS` pending rows, the oldest
     /// pending row is deleted before the new one is inserted, so requests from generated
     /// identities cannot block new requests. The cached identities of deleted rows are
     /// deleted unless something else refers to them.
@@ -75,6 +97,7 @@ impl Storage {
         .fetch_all(&mut *tx)
         .await?;
         super::peer_identities::delete_unreferenced_identities_tx(&mut tx, &expired).await?;
+        delete_denials_ended_by_unblock_tx(&mut tx).await?;
 
         let existing: Option<String> =
             sqlx::query_scalar("SELECT status FROM follow_requests WHERE pubkey=?1")
@@ -179,7 +202,8 @@ impl Storage {
     /// Store `pubkey` as an approved follower of `me` without a pending step, in one
     /// transaction. Used when a Private user receives a request from a user they follow.
     ///
-    /// Writes nothing and returns `Denied` if an unexpired denied row exists for `pubkey`.
+    /// Writes nothing and returns `Denied` if an unexpired denied row exists for `pubkey`
+    /// that no unblock ended.
     pub async fn approve_follower_directly(
         &self,
         me: &Pubkey,
@@ -189,6 +213,7 @@ impl Storage {
         expires_at: u64,
     ) -> Result<DirectApproval, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        delete_denials_ended_by_unblock_tx(&mut tx).await?;
         let row: Option<(String, i64)> =
             sqlx::query_as("SELECT status, expires_at FROM follow_requests WHERE pubkey=?1")
                 .bind(pubkey)
@@ -292,7 +317,8 @@ impl Storage {
     /// `decided_at` is greater; a pending row is inserted only if no row exists. A merged
     /// approval also records `pubkey` as a follower of `me`, and a merged denial removes
     /// that record. Afterwards only the newest `MAX_PENDING_FOLLOW_REQUESTS` pending rows
-    /// are kept, so rows that one device evicted do not return. Entries with an invalid
+    /// are kept, so rows that one device evicted do not return, and the denials that an
+    /// unblock ended are deleted. Entries with an invalid
     /// pubkey or status, and expired pending or denied entries, are skipped. Returns the
     /// number of rows written.
     pub async fn merge_follow_requests(
@@ -349,6 +375,7 @@ impl Storage {
             }
         }
         evict_excess_pending_tx(&mut tx).await?;
+        delete_denials_ended_by_unblock_tx(&mut tx).await?;
         tx.commit().await?;
         Ok(merged)
     }

@@ -1186,6 +1186,77 @@ mod tests {
         assert!(!shows(window, "scanner", cx));
     }
 
+    /// Two Private users who follow each other; one blocks the other and unblocks them.
+    #[test]
+    fn private_users_follow_each_other_again_after_an_unblock() {
+        let (laptop, phone) = (TestNode::start_peer(), TestNode::start_peer());
+        for (node, name) in [(&laptop, "Laptop"), (&phone, "Phone")] {
+            node.run(move |state| async move {
+                api::save_my_profile(
+                    &state,
+                    name.into(),
+                    String::new(),
+                    None,
+                    None,
+                    "private".into(),
+                )
+                .await
+            });
+        }
+        laptop.introduce(&phone);
+        let follow = |from: &TestNode, to: &TestNode| {
+            let (node_id, pubkey) = (to.node_id(), to.pubkey());
+            let following = from.begin(move |state| async move {
+                api::follow_user(&state, node_id, Some(pubkey)).await
+            });
+            from.finish(following)
+        };
+        let follows = |from: &TestNode, to: &TestNode| {
+            let pubkey = to.pubkey();
+            from.run(|state| async move { api::get_follows(&state).await })
+                .iter()
+                .any(|f| f.pubkey == pubkey)
+        };
+        assert!(matches!(
+            follow(&phone, &laptop),
+            Ok(FollowOutcome::Pending)
+        ));
+        assert!(matches!(
+            follow(&laptop, &phone),
+            Ok(FollowOutcome::Followed)
+        ));
+
+        // The block removes the phone's follow and denies the laptop as a follower.
+        let blocked = laptop.pubkey();
+        phone.run(move |state| async move { api::block_user(&state, blocked).await });
+        assert!(!follows(&phone, &laptop));
+
+        // The unblock ends that denial: both follow again, and a follow that the laptop
+        // makes anew is approved too.
+        let unblocked = laptop.pubkey();
+        phone.run(move |state| async move { api::unblock_user(&state, unblocked).await });
+        assert!(matches!(
+            follow(&phone, &laptop),
+            Ok(FollowOutcome::Followed)
+        ));
+        assert!(matches!(
+            follow(&laptop, &phone),
+            Ok(FollowOutcome::Followed)
+        ));
+        let unfollowed = phone.pubkey();
+        laptop.run(move |state| async move { api::unfollow_user(&state, unfollowed).await });
+        assert!(matches!(
+            follow(&laptop, &phone),
+            Ok(FollowOutcome::Followed)
+        ));
+        let requests = phone.run(|state| async move { api::get_follow_requests(&state).await });
+        let request = requests
+            .iter()
+            .find(|r| r.pubkey == laptop.pubkey())
+            .expect("the laptop's request");
+        assert_eq!(request.status, "approved");
+    }
+
     #[gpui_kit::test]
     fn follow_requests_are_approved_or_denied(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);

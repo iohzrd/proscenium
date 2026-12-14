@@ -51,7 +51,8 @@ pub async fn block_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> 
     }
     state.storage.block_user(&pubkey).await?;
     // A blocked user loses an approval as follower, so it no longer receives Listed or
-    // Private content after an unblock either, until it is approved again.
+    // Private content after an unblock either, until it is approved again. The denial
+    // ends with the unblock, so that it can request again then.
     let now = protocol::now_millis();
     state
         .storage

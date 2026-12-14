@@ -119,15 +119,20 @@ impl Storage {
         Ok(deleted)
     }
 
+    /// Remove the block of `pubkey`. The denial of `pubkey` as a follower, which the block
+    /// made, ends with it: `pubkey` may request to follow again.
     pub async fn unblock_user(&self, pubkey: &Pubkey) -> Result<(), AppError> {
         let now = now_millis() as i64;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
             "UPDATE moderation SET state='removed', last_changed_at=?2 WHERE pubkey=?1 AND kind='block'",
         )
         .bind(pubkey)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        super::follow_requests::delete_denials_ended_by_unblock_tx(&mut tx).await?;
+        tx.commit().await?;
         Ok(())
     }
 
