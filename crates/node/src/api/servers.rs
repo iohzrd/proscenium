@@ -1,4 +1,5 @@
 use crate::error::CmdResult;
+use crate::preferences::LINK_SERVER;
 use crate::state::AppState;
 use crate::storage::Storage;
 use crate::types::ServerEntry;
@@ -209,11 +210,38 @@ pub async fn remove_server(state: &Arc<AppState>, url: String) -> CmdResult<()> 
     {
         state.storage.remove_server(&normalized).await?;
     }
+    // A server no longer in the list is not the one for links either.
+    if get_link_server(state).await?.is_none() {
+        state.storage.set_preference(LINK_SERVER, "").await?;
+    }
     Ok(())
 }
 
 pub async fn list_servers(state: &Arc<AppState>) -> CmdResult<Vec<ServerEntry>> {
     state.storage.get_servers().await
+}
+
+/// The URL of the server the user chose for the links they copy, if it is in the server
+/// list.
+pub async fn get_link_server(state: &Arc<AppState>) -> CmdResult<Option<String>> {
+    let Some(url) = state.storage.get_preference(LINK_SERVER).await? else {
+        return Ok(None);
+    };
+    if url.is_empty() || state.storage.get_server(&url).await?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(url))
+}
+
+/// Choose the server `url` of the server list for the links the user copies, or none
+/// with `None`: `web_link_to_profile` and `web_link_to_post` then name its pages before
+/// those of other servers.
+pub async fn set_link_server(state: &Arc<AppState>, url: Option<String>) -> CmdResult<()> {
+    let url = match url {
+        Some(url) => stored_server_url(&state.storage, &url).await?,
+        None => String::new(),
+    };
+    state.storage.set_preference(LINK_SERVER, &url).await
 }
 
 /// Most servers asked whether they show a page.
@@ -225,9 +253,13 @@ const PAGE_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
 /// sharing with people who may not have the app. `None` if none of the stored servers
 /// does: the user is not registered with any of them.
 ///
-/// For the local user a server they are registered with is named without asking it. For
-/// another user the first `MAX_SERVERS_ASKED` stored servers are asked for the page, which
-/// tells each of them that this device is interested in that user.
+/// The server chosen for links (`set_link_server`) comes first, then the others in the
+/// order of the list. For the local user the first server they are registered with is
+/// named without asking it. For another user the servers are asked for the page, which
+/// tells each server asked that this device is interested in that user: the chosen
+/// server alone, and only if it does not show the page the next ones, at most
+/// `MAX_SERVERS_ASKED` in all. Without a chosen server the first `MAX_SERVERS_ASKED` are
+/// asked at once.
 pub async fn web_link_to_profile(
     state: &Arc<AppState>,
     pubkey: Pubkey,
@@ -248,27 +280,44 @@ pub async fn web_link_to_post(
     web_link(state, &author, &path, &["public"]).await
 }
 
-/// The address of `path`, a page about `subject`, on the first stored server that shows
-/// it. `own_visibilities` are the visibilities of a registration of the local user with
-/// which a server shows the page.
+/// The address of `path`, a page about `subject`, on the first server that shows it, the
+/// server chosen for links before the others. `own_visibilities` are the visibilities of
+/// a registration of the local user with which a server shows the page.
 async fn web_link(
     state: &Arc<AppState>,
     subject: &Pubkey,
     path: &str,
     own_visibilities: &[&str],
 ) -> CmdResult<Option<String>> {
-    let servers = state.storage.get_servers().await?;
+    let mut servers = state.storage.get_servers().await?;
+    let chosen = get_link_server(state).await?;
+    let chosen = chosen.and_then(|url| servers.iter().position(|server| server.url == url));
+    if let Some(position) = chosen {
+        servers[..=position].rotate_right(1);
+    }
     if *subject == state.identity.read().await.master_pubkey {
         let registered = servers.iter().find(|server| {
             server.registered_at.is_some() && own_visibilities.contains(&server.visibility.as_str())
         });
         return Ok(registered.map(|server| page_url(&server.url, path)));
     }
-    // The servers are asked at once; the first in the stored order that shows the page
-    // is named.
+    servers.truncate(MAX_SERVERS_ASKED);
+    let (first, rest) = servers.split_at(usize::from(chosen.is_some()).min(servers.len()));
+    if let Some(url) = first_showing(state, first, path).await {
+        return Ok(Some(url));
+    }
+    Ok(first_showing(state, rest, path).await)
+}
+
+/// Ask `servers` at once whether they show the page at `path`. Returns its address on
+/// the first of them, in their order, that does.
+async fn first_showing(
+    state: &Arc<AppState>,
+    servers: &[ServerEntry],
+    path: &str,
+) -> Option<String> {
     let checks: Vec<_> = servers
         .iter()
-        .take(MAX_SERVERS_ASKED)
         .map(|server| {
             let url = page_url(&server.url, path);
             let request = state.http_client.head(&url).timeout(PAGE_CHECK_TIMEOUT);
@@ -292,7 +341,7 @@ async fn web_link(
             shown = Some(url);
         }
     }
-    Ok(shown)
+    shown
 }
 
 /// The address of `path` on the server at `url`.

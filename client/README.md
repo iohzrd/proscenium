@@ -149,7 +149,8 @@ plays through a fakesink.
   page on a discovery server that shows it ("Link copied"), which anyone can open, or
   else the `proscenium://post` link ("App link copied"): for the user's own post a server
   they are registered with as Public is named without asking, for another author the
-  first three stored servers are asked for the page at once (`api::web_link_to_post`).
+  server chosen for links on the Servers page is asked for the page first and alone, then
+  the next stored servers at once, at most three in all (`api::web_link_to_post`).
   Delete is confirmed with `Window::prompt`, which says that a device may keep its
   copy; a post kept after its author deleted it reads "Deleted by its author" and has
   only its reply count, Bookmark and Remove, which deletes it from this device. The
@@ -224,7 +225,9 @@ plays through a fakesink.
   (`app::open_servers`, keeping the page to go back to): adding a server by URL (with a
   warning for `http://`), removing one (confirmed), and a server's details: its statistics
   (`refresh_server_info`), registration as Public, Listed or Private and unregistration,
-  trending tags and recent posts. Answers for a server no longer shown are dropped.
+  trending tags and recent posts. With more than one server, the details have "Use for
+  links" (`api::set_link_server`): the links the user copies then name that server's pages
+  before those of the others, and the list marks it "Used for links". Answers for a server no longer shown are dropped.
 - `preferences.rs`: the Preferences page: the device's Node ID and the public key with
   Copy buttons, a summary of the discovery servers with a button to the Servers page, a
   button to the devices page, the privacy switches (mDNS discovery, DHT discovery, sharing

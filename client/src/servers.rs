@@ -67,6 +67,8 @@ struct Detail {
 
 pub struct ServersView {
     servers: Vec<ServerEntry>,
+    /// The URL of the server chosen for the links the user copies (`api::set_link_server`).
+    link_server: Option<String>,
     input: Entity<InputState>,
     adding: bool,
     detail: Option<Detail>,
@@ -98,6 +100,7 @@ impl ServersView {
             ];
         Self {
             servers: Vec::new(),
+            link_server: None,
             input,
             adding: false,
             detail: None,
@@ -116,13 +119,43 @@ impl ServersView {
     }
 
     fn load_servers(&mut self, cx: &mut Context<Self>) {
-        let fetch = Node::global(cx).call(|state| async move { api::list_servers(&state).await });
+        let fetch = Node::global(cx).call(|state| async move {
+            let servers = api::list_servers(&state).await?;
+            let link_server = api::get_link_server(&state).await?;
+            node::error::CmdResult::Ok((servers, link_server))
+        });
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(servers) => this.servers = dedupe(servers, |s| &s.url),
+                    Ok((servers, link_server)) => {
+                        this.servers = dedupe(servers, |s| &s.url);
+                        this.link_server = link_server;
+                    }
                     Err(e) => this.show(format!("Failed to load servers: {e}"), true),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Whether the user has a choice of server for links: with one server there is none.
+    fn offers_link_server(&self) -> bool {
+        self.servers.len() > 1
+    }
+
+    /// Choose the server `url` for the links the user copies, or none with `None`.
+    fn set_link_server(&mut self, url: Option<String>, cx: &mut Context<Self>) {
+        let chosen = url.clone();
+        let change = Node::global(cx)
+            .call(move |state| async move { api::set_link_server(&state, chosen).await });
+        cx.spawn(async move |this, cx| {
+            let result = change.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.link_server = url,
+                    Err(e) => this.show(format!("Error: {e}"), true),
                 }
                 cx.notify();
             });
@@ -368,6 +401,9 @@ impl ServersView {
             theme.warning,
             theme.success,
         );
+        let used_for_links = |server: &ServerEntry| {
+            self.offers_link_server() && self.link_server.as_deref() == Some(server.url.as_str())
+        };
         for (ix, server) in self.servers.iter().enumerate() {
             let named = !server.name.is_empty();
             let open = server.url.clone();
@@ -425,6 +461,17 @@ impl ServersView {
                                                     "Registered ({})",
                                                     server.visibility
                                                 )),
+                                        )
+                                    })
+                                    .when(used_for_links(server), |this| {
+                                        this.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "server-links-{ix}"
+                                                )))
+                                                .test_support()
+                                                .text_color(muted)
+                                                .child("Used for links"),
                                         )
                                     }),
                             ),
@@ -545,6 +592,9 @@ impl ServersView {
                     .into_any_element(),
             );
             rows.push(self.registration(detail, server, info, cx));
+        }
+        if server.is_some() && self.offers_link_server() {
+            rows.push(self.link_choice(detail, cx));
         }
         if !detail.trending.is_empty() {
             rows.push(
@@ -710,6 +760,45 @@ impl ServersView {
             .into_any_element()
     }
 
+    /// Whether the links the user copies name the pages of this server before those of the
+    /// others, with a button to change it.
+    fn link_choice(&self, detail: &Detail, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let chosen = self.link_server.as_deref() == Some(detail.url.as_str());
+        let url = detail.url.clone();
+        v_flex()
+            .gap_2()
+            .items_start()
+            .child(
+                Button::new("link-server")
+                    .label(if chosen {
+                        "Stop using for links"
+                    } else {
+                        "Use for links"
+                    })
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_link_server((!chosen).then(|| url.clone()), cx)
+                    })),
+            )
+            .child(
+                div()
+                    .id("link-server-note")
+                    .test_support()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(if chosen {
+                        "The links you copy to posts and profiles lead to this server if it \
+                         shows them, otherwise to another of your servers."
+                    } else {
+                        "Make the links you copy to posts and profiles lead to this server if \
+                         it shows them."
+                    }),
+            )
+            .into_any_element()
+    }
+
     #[cfg(test)]
     pub fn servers(&self) -> &[ServerEntry] {
         &self.servers
@@ -867,6 +956,108 @@ mod tests {
         wait_until(cx, |cx| !shows(window, "server-open-0", cx));
         let stored = node.run(|state| async move { api::list_servers(&state).await });
         assert!(stored.is_empty());
+    }
+
+    /// With two servers that show a post, the link to it names the one chosen for links,
+    /// and only that one is asked.
+    #[gpui_kit::test]
+    fn a_server_is_chosen_for_the_links_copied(cx: &mut TestAppContext) {
+        use crate::test_server::{TestServer, discovery_with_pages};
+
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let bea = protocol::test_util::pk("bea");
+        let id = protocol::Id::from_bytes([7; protocol::Id::LEN]);
+        let path = protocol::links::post_page_path(&bea, &id);
+        let shown = || discovery_with_pages("Server", Vec::new(), Vec::new(), vec![path.clone()]);
+        let (one, other) = (shown(), shown());
+        let add = one.url().to_string();
+        node.run(move |state| async move { api::add_server(&state, add).await });
+        let link = |node: &TestNode| {
+            let (author, id) = (bea.clone(), id.clone());
+            node.run(move |state| async move { api::web_link_to_post(&state, author, id).await })
+        };
+        let asked = |server: &TestServer| {
+            let request = format!("HEAD {path}");
+            server.requests().iter().filter(|r| **r == request).count()
+        };
+
+        let (window, app) = open(cx, node.take_events());
+        let view = app.read_with(cx, |app, _| app.servers().clone());
+        cx.update(crate::app::open_servers);
+        wait_until(cx, |cx| shows(window, "server-open-0", cx));
+        // One server leaves nothing to choose.
+        click(window, "server-open-0", cx);
+        wait_until(cx, |cx| shows(window, "server-stats", cx));
+        assert!(!shows(window, "link-server", cx));
+        click(window, "server-back", cx);
+
+        let add = other.url().to_string();
+        node.run(move |state| async move { api::add_server(&state, add).await });
+        view.update(cx, |view, cx| view.open(cx));
+        wait_until(cx, |cx| shows(window, "server-open-1", cx));
+        // The list is the order in which the servers are asked: its first is named.
+        let listed = view.read_with(cx, |view, _| {
+            view.servers()
+                .iter()
+                .map(|s| s.url.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(link(&node), Some(format!("{}{path}", listed[0])));
+        let (first, second) = if listed[0] == one.url() {
+            (&one, &other)
+        } else {
+            (&other, &one)
+        };
+
+        // Chosen for links, the second server is named, and the first is not asked.
+        click(window, "server-open-1", cx);
+        wait_until(cx, |cx| shows(window, "link-server", cx));
+        click(window, "link-server", cx);
+        let chosen =
+            |cx: &mut TestAppContext| view.read_with(cx, |view, _| view.link_server.clone());
+        wait_until(cx, |cx| chosen(cx).is_some());
+        assert_eq!(chosen(cx).as_deref(), Some(second.url()));
+        let before = asked(first);
+        assert_eq!(link(&node), Some(format!("{}{path}", second.url())));
+        assert_eq!(asked(first), before);
+        click(window, "server-back", cx);
+        assert!(shows(window, "server-links-1", cx));
+        assert!(!shows(window, "server-links-0", cx));
+
+        // So are the user's own posts, once registered with both, without asking.
+        for server in [first, second] {
+            let url = server.url().to_string();
+            node.run(move |state| async move {
+                api::register_with_server(&state, url, "public".to_string()).await
+            });
+        }
+        let tess = node.pubkey();
+        let own = protocol::links::post_page_path(&tess, &id);
+        let own_link = |node: &TestNode| {
+            let (author, id) = (tess.clone(), id.clone());
+            node.run(move |state| async move { api::web_link_to_post(&state, author, id).await })
+        };
+        assert_eq!(own_link(&node), Some(format!("{}{own}", second.url())));
+
+        // The same button takes the choice back.
+        click(window, "server-open-1", cx);
+        wait_until(cx, |cx| shows(window, "link-server", cx));
+        click(window, "link-server", cx);
+        wait_until(cx, |cx| chosen(cx).is_none());
+        assert_eq!(link(&node), Some(format!("{}{path}", first.url())));
+        assert_eq!(own_link(&node), Some(format!("{}{own}", first.url())));
+
+        // A chosen server that is removed is chosen no longer, also if it is added again.
+        click(window, "link-server", cx);
+        wait_until(cx, |cx| chosen(cx).is_some());
+        let url = second.url().to_string();
+        let again = url.clone();
+        node.run(move |state| async move { api::remove_server(&state, url).await });
+        node.run(move |state| async move { api::add_server(&state, again).await });
+        let stored = node.run(|state| async move { api::get_link_server(&state).await });
+        assert_eq!(stored, None);
     }
 
     /// In a phone-width window, a server's numbers, with a version that is a commit's date

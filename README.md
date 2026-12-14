@@ -65,7 +65,7 @@ All data is persisted in a local SQLite database. The app works offline and sync
 - Offline message queuing with automatic retry
 - Notifications feed (replies, likes, reposts, new followers)
 - Bookmark state on posts (private, copied between the user's devices; there is no list view yet)
-- Links to posts and profiles: Copy link gives the address of the page on a discovery server that shows it, which opens in any browser and offers "Open in app", or else a `proscenium://` link
+- Links to posts and profiles: Copy link gives the address of the page on a discovery server that shows it, which opens in any browser and offers "Open in app", or else a `proscenium://` link. With more than one server, the user can choose on the Servers page which one the links name first
 - First-run onboarding flow
 - Inline reply context showing parent post preview
 - Image lightbox for fullscreen viewing

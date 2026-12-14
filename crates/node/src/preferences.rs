@@ -21,6 +21,9 @@ pub const STAGE_RELAY: &str = "stage_relay";
 /// "1" keeps a stored post of another user when its author deletes it
 /// (`Storage::apply_post_tombstones`).
 pub const KEEP_DELETED_POSTS: &str = "keep_deleted_posts";
+/// The URL of the discovery server whose pages the copied links name first
+/// (`api::web_link_to_post`); empty or absent for none.
+pub const LINK_SERVER: &str = "link_server";
 
 /// Whether a stored post of another user stays when its author deletes it. Off by
 /// default, and off when the preference cannot be read.
