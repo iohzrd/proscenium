@@ -176,17 +176,7 @@ async fn wait_for_relay(state: &AppState) {
 
 async fn sync_one(state: Arc<AppState>, pubkey: &Pubkey, label: &str) {
     let mirrors = state.gossip().feed_neighbors(pubkey);
-    match crate::sync::sync_one_peer(
-        &state.endpoint(),
-        &state.storage,
-        &state.identity,
-        pubkey,
-        &state.host,
-        label,
-        &mirrors,
-    )
-    .await
-    {
+    match crate::access::sync_peer(&state, pubkey, label, &mirrors).await {
         Ok(result) => {
             log::info!(
                 "[peer-sync] {label} {}: stored={} remote={:?}",

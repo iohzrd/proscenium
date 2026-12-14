@@ -1,6 +1,7 @@
 use crate::constants::{
-    BATCH_SIZE, MIRROR_PUBLIC_CONFIRMATION_TTL, PEER_CLOSE_WAIT, PEER_RESPONSE_WRITE_TIMEOUT,
-    SYNC_FRAME_TARGET_BYTES, SYNC_MAX_SUMMARY_BYTES, SYNC_STEP_TIMEOUT, SYNC_TOMBSTONE_BATCH,
+    BATCH_SIZE, MIRROR_PUBLIC_CONFIRMATION_TTL, PEER_CLOSE_NOT_AUTHORIZED, PEER_CLOSE_WAIT,
+    PEER_RESPONSE_WRITE_TIMEOUT, SYNC_FRAME_TARGET_BYTES, SYNC_MAX_SUMMARY_BYTES,
+    SYNC_STEP_TIMEOUT, SYNC_TOMBSTONE_BATCH,
 };
 use crate::error::AppError;
 use crate::framing::{read_to_end_timeout, wait_closed, write_all_timeout, write_frame};
@@ -60,13 +61,23 @@ pub async fn handle_sync(
         )
         .await?;
     } else {
-        authorize_requester(
+        match authorize_requester(
             storage,
             &my_pubkey,
             remote_node_id,
             req.announcement.as_ref(),
         )
-        .await?;
+        .await
+        {
+            Ok(()) => {}
+            Err(Refusal::NotAuthorized) => {
+                // The code tells the requester's node why the connection ends, so that
+                // it asks to follow again instead of taking this device for unreachable.
+                conn.close(PEER_CLOSE_NOT_AUTHORIZED.into(), b"not authorized");
+                return Err(reject("not authorized"));
+            }
+            Err(Refusal::Failed(e)) => return Err(e),
+        }
     }
 
     let map_err = |e: AppError| AcceptError::from_err(e);
@@ -317,6 +328,21 @@ fn select_mode(
     }
 }
 
+/// Why `authorize_requester` does not serve a requester.
+enum Refusal {
+    /// The requester is not an approved follower, not a mutual of a Private user, or
+    /// unknown. Its connection is closed with `PEER_CLOSE_NOT_AUTHORIZED`.
+    NotAuthorized,
+    /// The requester is blocked, or a lookup failed. Its connection ends without a code.
+    Failed(AcceptError),
+}
+
+impl From<AcceptError> for Refusal {
+    fn from(error: AcceptError) -> Self {
+        Self::Failed(error)
+    }
+}
+
 /// Return an error unless the NodeId `remote_node_id` is another device of the local user or
 /// the local visibility allows it to sync.
 ///
@@ -324,13 +350,15 @@ fn select_mode(
 /// requester at any visibility. Then Public: anyone. Listed: approved followers.
 /// Private: approved followers that the local user follows.
 /// The list is cached only for an allowed requester, so unknown requesters do not add
-/// rows. A failed device, block, visibility or follower lookup rejects the request.
+/// rows. A failed device, block, visibility or follower lookup rejects the request, as
+/// `Refusal::Failed`; a requester that the visibility does not allow is
+/// `Refusal::NotAuthorized`.
 async fn authorize_requester(
     storage: &Storage,
     my_pubkey: &Pubkey,
     remote_node_id: &Pubkey,
     announcement: Option<&LinkedDevicesAnnouncement>,
-) -> Result<(), AcceptError> {
+) -> Result<(), Refusal> {
     if storage
         .is_other_device(remote_node_id)
         .await
@@ -352,7 +380,7 @@ async fn authorize_requester(
             "[sync-server] rejecting unknown NodeId {} ({visibility} profile)",
             short_id(remote_node_id)
         );
-        return Err(reject("not authorized"));
+        return Err(Refusal::NotAuthorized);
     };
     let allowed = match visibility {
         Visibility::Private => storage.is_mutual(my_pubkey, &remote_pubkey).await,
@@ -364,7 +392,7 @@ async fn authorize_requester(
             "[sync-server] rejecting {} ({visibility} profile)",
             short_id(&remote_pubkey)
         );
-        return Err(reject("not authorized"));
+        return Err(Refusal::NotAuthorized);
     }
     if let Some(a) = presented
         && let Err(e) = storage

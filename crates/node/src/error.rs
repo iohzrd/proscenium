@@ -90,6 +90,13 @@ pub enum AppError {
     )]
     OutdatedDatabase,
 
+    // -- sync --
+    /// A device of the user did not serve the sync: the local user is not an approved
+    /// follower of theirs, or not a mutual of a Private user
+    /// (`PEER_CLOSE_NOT_AUTHORIZED`).
+    #[error("the user's device does not share their content with this account")]
+    NotAuthorized,
+
     // -- ad-hoc / string errors --
     #[error("{0}")]
     Other(String),

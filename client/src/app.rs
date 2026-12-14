@@ -796,6 +796,11 @@ impl AppView {
                 self.follows
                     .update(cx, |follows, cx| follows.load_requests(cx));
             }
+            AppEvent::FollowAccessChanged(pubkey) => {
+                for profile in self.profiles() {
+                    profile.update(cx, |profile, cx| profile.access_changed(&pubkey, cx));
+                }
+            }
             AppEvent::DmSynced { peer, .. } => {
                 self.messages
                     .update(cx, |messages, cx| messages.on_synced(peer, cx));

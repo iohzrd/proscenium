@@ -1,7 +1,8 @@
 use super::orchestration::SyncOneResult;
 use super::processing::FrameIngest;
 use crate::constants::{
-    SYNC_CONNECT_TIMEOUT, SYNC_MAX_FRAME_BYTES, SYNC_MAX_SUMMARY_BYTES, SYNC_STEP_TIMEOUT,
+    PEER_CLOSE_NOT_AUTHORIZED, SYNC_CONNECT_TIMEOUT, SYNC_MAX_FRAME_BYTES, SYNC_MAX_SUMMARY_BYTES,
+    SYNC_STEP_TIMEOUT,
 };
 use crate::error::AppError;
 use crate::framing::{read_frame_limited, read_to_end_timeout, write_all_timeout};
@@ -34,7 +35,8 @@ pub(super) enum SyncSource {
 ///
 /// Frames stored before an error or before `deadline` stay stored; the next sync
 /// continues from there. An error is returned only if no summary was received or the
-/// summary could not be used.
+/// summary could not be used; it is `AppError::NotAuthorized` if a device of the author
+/// answered that it does not serve the local user.
 ///
 /// The device list and stage announcement of the summary are used only from
 /// `SyncSource::Author`: device sync exchanges device lists, and a mirror is not a device
@@ -102,14 +104,22 @@ pub(super) async fn sync_from_peer(
     });
     let request_bytes = protocol::to_wire(&request)?;
 
-    let (mut send, mut recv) = tokio::time::timeout(SYNC_STEP_TIMEOUT, conn.open_bi())
-        .await
-        .map_err(|_| AppError::Other("sync stream open timed out".into()))??;
-    write_all_timeout(&mut send, &request_bytes, SYNC_STEP_TIMEOUT).await?;
-    let summary_bytes =
-        read_to_end_timeout(&mut recv, SYNC_MAX_SUMMARY_BYTES, SYNC_STEP_TIMEOUT).await?;
-    let summary: SyncSummary = protocol::from_wire(&summary_bytes)?;
     let from_author = source == SyncSource::Author;
+    let exchange = async {
+        let (mut send, mut recv) = tokio::time::timeout(SYNC_STEP_TIMEOUT, conn.open_bi())
+            .await
+            .map_err(|_| AppError::Other("sync stream open timed out".into()))??;
+        write_all_timeout(&mut send, &request_bytes, SYNC_STEP_TIMEOUT).await?;
+        read_to_end_timeout(&mut recv, SYNC_MAX_SUMMARY_BYTES, SYNC_STEP_TIMEOUT).await
+    };
+    let summary_bytes = match exchange.await {
+        Ok(bytes) => bytes,
+        // The author's device closed the connection with the code that says it does
+        // not serve this requester (`sync::server::handle_sync`).
+        Err(_) if from_author && not_authorized(&conn) => return Err(AppError::NotAuthorized),
+        Err(e) => return Err(e),
+    };
+    let summary: SyncSummary = protocol::from_wire(&summary_bytes)?;
     // A mirror's post count is not the author's.
     let remote_post_count = from_author.then_some(summary.server_post_count);
 
@@ -239,6 +249,15 @@ pub(super) async fn sync_from_peer(
         posts: ingest.take_new_posts(),
         remote_post_count,
     })
+}
+
+/// Whether the remote closed `conn` with `PEER_CLOSE_NOT_AUTHORIZED`.
+fn not_authorized(conn: &iroh::endpoint::Connection) -> bool {
+    matches!(
+        conn.close_reason(),
+        Some(iroh::endpoint::ConnectionError::ApplicationClosed(close))
+            if close.error_code == PEER_CLOSE_NOT_AUTHORIZED.into()
+    )
 }
 
 /// Open the data stream, send the id list if the mode requires it, and pass every frame

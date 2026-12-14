@@ -30,6 +30,9 @@ pub enum AppEvent {
     NewFollower(Pubkey),
     /// A follow request from this master pubkey was stored.
     FollowRequestReceived(Pubkey),
+    /// What is known about why the posts of this followed user do not arrive changed
+    /// (`api::get_follow_access`).
+    FollowAccessChanged(Pubkey),
     /// A direct message was stored.
     DmReceived {
         from: Pubkey,

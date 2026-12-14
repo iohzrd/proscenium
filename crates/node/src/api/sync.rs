@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 /// Sync the content of `pubkey` now. Returns the newest newly stored posts (at most
 /// `SYNC_RETURNED_POSTS_MAX`, newest first) and the post count the author's device
-/// reported (`None` if a mirror answered).
+/// reported (`None` if a mirror answered). The error is `AppError::NotAuthorized` if the
+/// user's device does not serve the local user; for a followed user the node then asked
+/// to follow again (`get_follow_access`).
 ///
 /// For a user the local user does not follow, only the newest `MAX_VIEWED_AUTHOR_ITEMS`
 /// posts and interactions are kept, and the content of at most `MAX_VIEWED_AUTHORS` such
@@ -33,7 +35,6 @@ pub async fn sync_posts(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<Sync
         }
     }
 
-    let ep = state.endpoint();
     // Mirrors serve only authors they follow; the local user's neighbors on the topic of
     // a user it does not follow are not tracked.
     let mirrors = if viewed {
@@ -41,16 +42,7 @@ pub async fn sync_posts(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<Sync
     } else {
         state.gossip().feed_neighbors(&pubkey)
     };
-    let result = crate::sync::sync_one_peer(
-        &ep,
-        &state.storage,
-        &state.identity,
-        &pubkey,
-        &state.host,
-        "sync",
-        &mirrors,
-    )
-    .await;
+    let result = crate::access::sync_peer(state, &pubkey, "sync", &mirrors).await;
     // A failed sync can have stored content before it failed.
     if viewed {
         state.storage.trim_author_content(&pubkey).await?;

@@ -40,6 +40,14 @@ pub const PEER_REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub const PEER_RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Time a handler waits for the remote to close the connection after the response.
 pub const PEER_CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// Application close code of a peer connection whose sync request is not served because
+/// the requester is not an approved follower, or not a mutual of a Private user. It
+/// tells the requester's node to ask to follow again (`access`). A blocked requester is
+/// not told: its connection ends without this code.
+pub const PEER_CLOSE_NOT_AUTHORIZED: u32 = 2;
+/// Least time between two follow requests that a node sends to one user by itself, after
+/// that user's device did not serve a sync (`access`).
+pub const FOLLOW_AGAIN_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Request body limits per request type.
 pub const PEER_MAX_SMALL_REQUEST_BYTES: usize = 2 * 1024;
 /// A sync request carries the requester's device list.

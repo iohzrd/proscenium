@@ -14,7 +14,7 @@ use gpui_kit::{
     PromptLevel, Rems, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window,
     div, prelude::*, rems,
 };
-use node::api::{self, FollowOutcome};
+use node::api::{self, FollowAccess, FollowOutcome};
 use node::error::{AppError, CmdResult};
 use protocol::{Id, Post, Profile, Pubkey, Signature, Visibility, short_id};
 use std::time::Duration;
@@ -35,6 +35,8 @@ pub struct ProfileView {
     posts: PostList,
     /// Whether the user follows this profile, once known.
     following: Option<bool>,
+    /// Why the posts of this followed user do not arrive, where their device said so.
+    access: Option<FollowAccess>,
     toggling: bool,
     /// Whether the user muted and blocked this profile, once known.
     moderation: Option<Moderation>,
@@ -158,6 +160,7 @@ impl ProfileView {
             cache,
             posts,
             following: None,
+            access: None,
             toggling: false,
             moderation: None,
             moderating: false,
@@ -181,6 +184,7 @@ impl ProfileView {
             editor: None,
         };
         this.load_following(cx);
+        this.load_access(cx);
         this.load_moderation(cx);
         this.load_ids(cx);
         this.load_sync_status(cx);
@@ -444,6 +448,51 @@ impl ProfileView {
             });
         })
         .detach();
+    }
+
+    /// Read why the posts of this user do not arrive (`api::get_follow_access`).
+    fn load_access(&mut self, cx: &mut Context<Self>) {
+        if self.own {
+            return;
+        }
+        let pubkey = self.pubkey.clone();
+        let lookup = Node::global(cx)
+            .call(move |state| async move { api::get_follow_access(&state, pubkey).await });
+        cx.spawn(async move |this, cx| {
+            let result = lookup.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(access) => this.access = access,
+                    Err(e) => log::warn!("loading the follow state: {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The node learned something about why the posts of `pubkey` do not arrive.
+    pub fn access_changed(&mut self, pubkey: &Pubkey, cx: &mut Context<Self>) {
+        if *pubkey == self.pubkey {
+            self.load_access(cx);
+        }
+    }
+
+    /// What `access` means for the user, shown while they follow this profile.
+    fn access_note(access: FollowAccess) -> &'static str {
+        match access {
+            FollowAccess::Pending => {
+                "Your follow request is waiting for their approval. Their posts arrive \
+                 once they approve it."
+            }
+            FollowAccess::Denied => {
+                "They denied your follow request, so their posts do not arrive."
+            }
+            FollowAccess::NotFollowedBack => {
+                "Their profile is Private: their posts arrive once they follow you back."
+            }
+            FollowAccess::Refused => "Their device does not share their posts with you.",
+        }
     }
 
     fn load_moderation(&mut self, cx: &mut Context<Self>) {
@@ -724,7 +773,14 @@ impl ProfileView {
                     Err(e) => {
                         log::info!("syncing posts of {}: {e}", short_id(&this.pubkey));
                         this.exhausted = true;
-                        this.notice = Some("This user's device could not be reached.".into());
+                        // For a followed user the follow state says why (`access_note`).
+                        this.notice = match e {
+                            AppError::NotAuthorized if this.following == Some(true) => None,
+                            AppError::NotAuthorized => Some(
+                                "This user shares their posts with approved followers only.".into(),
+                            ),
+                            _ => Some("This user's device could not be reached.".into()),
+                        };
                     }
                 }
                 cx.notify();
@@ -822,10 +878,9 @@ impl ProfileView {
                             .update(cx, |cache, cx| cache.reload_profile(pubkey, cx));
                     }
                     Ok(FollowOutcome::Pending) => {
+                        // The follow state, which the node set, says that it is pending.
                         this.following = Some(true);
-                        this.notice = Some(
-                            "Follow request sent. Their posts appear once they approve it.".into(),
-                        );
+                        this.load_access(cx);
                     }
                     Ok(FollowOutcome::Denied) => {
                         this.notice = Some("Follow request denied".into());
@@ -1055,6 +1110,19 @@ impl Render for ProfileView {
             )
             .when_some(bio, |this, bio| this.child(body("profile-bio", bio, cache)))
             .children(social)
+            .when_some(
+                self.access.filter(|_| self.following == Some(true)),
+                |this, access| {
+                    this.child(
+                        div()
+                            .id("follow-access")
+                            .test_support()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(Self::access_note(access)),
+                    )
+                },
+            )
             .when_some(self.notice.clone(), |this, notice| {
                 this.child(
                     div()
@@ -1324,6 +1392,74 @@ mod tests {
             let notice = view.notice.as_deref().unwrap_or_default();
             assert!(notice.starts_with("Following failed"), "{notice}");
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_profile_says_why_a_followed_users_posts_do_not_arrive(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let bea = TestNode::start_peer();
+        bea.run(|state| async move {
+            api::save_my_profile(
+                &state,
+                "Bea".into(),
+                String::new(),
+                None,
+                None,
+                "listed".into(),
+            )
+            .await
+        });
+        node.introduce(&bea);
+        let (window, view) = open(bea.pubkey(), cx);
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| settled(view) && view.following.is_some())
+        });
+        assert!(!shows(window, "follow-access", cx));
+
+        // Bea's profile is Listed: the request waits, and the profile says so.
+        view.update(cx, |view, cx| {
+            view.set_transport_hint(bea.node_id());
+            view.follow(cx)
+        });
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| view.access == Some(FollowAccess::Pending))
+        });
+        assert!(shows(window, "follow-access", cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.following, Some(true));
+            assert_eq!(view.notice, None);
+        });
+
+        // Once she denies it, the next sync learns that, and the node's event reaches
+        // the profile.
+        let tess = node.pubkey();
+        assert!(bea.run(move |state| async move { api::deny_follow_request(&state, tess).await }));
+        view.update(cx, |view, cx| view.sync(cx));
+        wait_until(cx, |cx| view.read_with(cx, |view, _| !view.syncing));
+        view.update(cx, |view, cx| view.access_changed(&bea.pubkey(), cx));
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| view.access == Some(FollowAccess::Denied))
+        });
+        assert_eq!(view.read_with(cx, |view, _| view.notice.clone()), None);
+
+        // Unfollowed, her device still refuses, and the profile says whom she shares with.
+        let unfollowed = bea.pubkey();
+        node.run(move |state| async move { api::unfollow_user(&state, unfollowed).await });
+        view.update(cx, |view, cx| {
+            view.following = Some(false);
+            view.access_changed(&bea.pubkey(), cx);
+            view.sync(cx)
+        });
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| !view.syncing && view.access.is_none())
+        });
+        assert!(!shows(window, "follow-access", cx));
+        assert_eq!(
+            view.read_with(cx, |view, _| view.notice.clone()).as_deref(),
+            Some("This user shares their posts with approved followers only.")
+        );
     }
 
     /// In a phone-width window the buttons wrap under the name, which keeps its width.

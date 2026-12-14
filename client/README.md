@@ -388,7 +388,11 @@ plays through a fakesink.
   `proscenium://profile` link with the user's first device (`api::web_link_to_profile`,
   as Copy link on a post), a Message button that
   opens the conversation (`app::open_conversation`), follow and unfollow (confirmed with
-  `Window::prompt`), mute, block and Report (`report.rs`) in the same row (blocking asks first, and offers to also delete
+  `Window::prompt`; while the user follows them and their device does not serve the
+  user, a line says why: the request is pending, was denied, or their Private profile
+  has not followed back, `api::get_follow_access`, read again on
+  `AppEvent::FollowAccessChanged`; a refused sync of a user who is not followed says that
+  they share their posts with approved followers only), mute, block and Report (`report.rs`) in the same row (blocking asks first, and offers to also delete
   what this device stores of the user: their posts with the media of those posts, their
   interactions and their avatar, `delete_blocked_user_content`; the user's other devices
   keep theirs; a blocked user is shown with initials, as the cache neither loads nor

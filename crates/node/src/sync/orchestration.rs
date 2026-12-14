@@ -29,8 +29,10 @@ pub struct SyncOneResult {
 /// NodeId of a stored discovery server (which accepts only gossip): nodes of other users
 /// that follow `pubkey` and serve its posts and post deletions, each for at most
 /// `MIRROR_SYNC_TIMEOUT`. Runs for at most `SYNC_PEER_TIMEOUT` in total (plus one frame
-/// timeout). Returns the result of the first node that answered with a usable summary.
-/// Nothing is requested for a muted or blocked user.
+/// timeout). Returns the result of the first node that answered with a usable summary;
+/// if none did and a device of the user answered that it does not serve the local user,
+/// the error is `AppError::NotAuthorized`. Nothing is requested for a muted or blocked
+/// user.
 pub async fn sync_one_peer(
     endpoint: &Endpoint,
     storage: &Storage,
@@ -62,6 +64,7 @@ pub async fn sync_one_peer(
     let deadline = Instant::now() + SYNC_PEER_TIMEOUT;
     let mut last_err = String::from("no usable transport NodeId");
     let mut tried = 0usize;
+    let mut not_authorized = false;
     for node_id in node_ids.iter().take(MAX_NODE_IDS_TRIED) {
         if Instant::now() >= deadline {
             last_err = "time limit reached".to_string();
@@ -85,6 +88,7 @@ pub async fn sync_one_peer(
             Ok(result) => return Ok(result),
             Err(e) => {
                 log::debug!("[{label}] sync via {} failed: {e}", short_id(node_id));
+                not_authorized |= matches!(e, AppError::NotAuthorized);
                 last_err = e.to_string();
             }
         }
@@ -140,6 +144,9 @@ pub async fn sync_one_peer(
         }
     }
 
+    if not_authorized {
+        return Err(AppError::NotAuthorized);
+    }
     Err(AppError::Other(format!(
         "sync failed for {} (tried {tried} node(s)): {last_err}",
         short_id(pubkey),

@@ -1,3 +1,4 @@
+pub use crate::access::FollowAccess;
 use crate::constants::MAX_NODE_IDS_TRIED;
 use crate::error::CmdResult;
 use crate::state::{AppState, SyncCommand};
@@ -117,14 +118,24 @@ pub async fn follow_user(
             Ok(FollowResponse::Pending) => outcome = FollowOutcome::Pending,
             Ok(FollowResponse::Denied) => {
                 state.storage.unfollow(&my_id, &pubkey).await?;
+                crate::access::forget(state, &pubkey);
                 return Ok(FollowOutcome::Denied);
             }
             Err(e) => {
                 state.storage.unfollow(&my_id, &pubkey).await?;
+                crate::access::forget(state, &pubkey);
                 return Err(e);
             }
         }
     }
+
+    // What a refused sync taught about this user no longer holds; a pending request is
+    // the reason that their posts do not arrive yet.
+    crate::access::set(
+        state,
+        &pubkey,
+        matches!(outcome, FollowOutcome::Pending).then_some(FollowAccess::Pending),
+    );
 
     // The follow stands. For a Private user, following is the condition of a mutual
     // follow: a pending request of the followee is approved now. A Listed user decides
@@ -170,6 +181,7 @@ pub async fn unfollow_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<(
     log::info!("[follow] unfollowing {}...", short_id(&pubkey));
     let was_following = state.storage.unfollow(&my_id, &pubkey).await?;
     state.gossip().unfollow_user(&pubkey).await;
+    crate::access::forget(state, &pubkey);
     if !was_following {
         log::info!("[follow] {} was not followed", short_id(&pubkey));
         return Ok(());
@@ -180,6 +192,17 @@ pub async fn unfollow_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<(
         short_id(&pubkey)
     );
     Ok(())
+}
+
+/// Why the posts of the followed user `pubkey` do not arrive, if a device of theirs did
+/// not serve the local user since the node started: the answer to the follow request the
+/// node then sent by itself (`access`). `None` if their device serves the local user, or
+/// was not reached yet.
+pub async fn get_follow_access(
+    state: &Arc<AppState>,
+    pubkey: Pubkey,
+) -> CmdResult<Option<FollowAccess>> {
+    Ok(state.access.get(&pubkey))
 }
 
 pub async fn get_follows(state: &Arc<AppState>) -> CmdResult<Vec<SocialGraphEntry>> {

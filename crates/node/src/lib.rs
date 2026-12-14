@@ -5,6 +5,7 @@
 //! passes the returned `AppState` to the functions in `api`. Before the process exits it
 //! calls `shutdown`.
 
+mod access;
 mod announcement;
 pub mod api;
 mod audio;

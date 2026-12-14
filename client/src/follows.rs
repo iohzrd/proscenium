@@ -1257,6 +1257,128 @@ mod tests {
         assert_eq!(request.status, "approved");
     }
 
+    /// A followed user's device that does not serve the sync is asked to follow again,
+    /// and the answer says why their posts do not arrive.
+    #[test]
+    fn a_refused_sync_asks_to_follow_again() {
+        use node::api::FollowAccess;
+        use node::error::AppError;
+        let profile = |node: &TestNode, name: &'static str, visibility: &'static str| {
+            node.run(move |state| async move {
+                api::save_my_profile(
+                    &state,
+                    name.into(),
+                    String::new(),
+                    None,
+                    None,
+                    visibility.into(),
+                )
+                .await
+            });
+        };
+        let (laptop, phone, listed) = (
+            TestNode::start_peer(),
+            TestNode::start_peer(),
+            TestNode::start_peer(),
+        );
+        profile(&laptop, "Laptop", "private");
+        profile(&phone, "Phone", "private");
+        profile(&listed, "Listed", "listed");
+        laptop.introduce(&phone);
+        phone.introduce(&listed);
+        let follow = |from: &TestNode, to: &TestNode| {
+            let (node_id, pubkey) = (to.node_id(), to.pubkey());
+            let following = from.begin(move |state| async move {
+                api::follow_user(&state, node_id, Some(pubkey)).await
+            });
+            from.finish(following)
+        };
+        let sync = |from: &TestNode, of: &TestNode| {
+            let pubkey = of.pubkey();
+            let syncing =
+                from.begin(move |state| async move { api::sync_posts(&state, pubkey).await });
+            from.finish(syncing)
+        };
+        let access = |from: &TestNode, of: &TestNode| {
+            let pubkey = of.pubkey();
+            from.run(move |state| async move { api::get_follow_access(&state, pubkey).await })
+        };
+        let post = |node: &TestNode, text: &'static str| {
+            node.run(move |state| async move {
+                api::create_post(&state, api::NewPost::text(text)).await
+            });
+        };
+        assert!(matches!(
+            follow(&phone, &laptop),
+            Ok(FollowOutcome::Pending)
+        ));
+        assert_eq!(access(&phone, &laptop), Some(FollowAccess::Pending));
+        assert!(matches!(
+            follow(&laptop, &phone),
+            Ok(FollowOutcome::Followed)
+        ));
+        assert!(sync(&phone, &laptop).is_ok());
+        assert_eq!(access(&phone, &laptop), None);
+
+        // The phone blocks and unblocks the laptop, and follows it again: the laptop is
+        // no longer approved. Its next sync is refused, so it asks to follow again, is
+        // approved, and receives the post in that same sync.
+        let (blocked, unblocked) = (laptop.pubkey(), laptop.pubkey());
+        phone.run(move |state| async move { api::block_user(&state, blocked).await });
+        phone.run(move |state| async move { api::unblock_user(&state, unblocked).await });
+        assert!(matches!(
+            follow(&phone, &laptop),
+            Ok(FollowOutcome::Followed)
+        ));
+        post(&phone, "after the unblock");
+        let synced = sync(&laptop, &phone).expect("served after asking again");
+        assert_eq!(synced.posts.len(), 1);
+        assert_eq!(access(&laptop, &phone), None);
+
+        // The laptop unfollows the phone. Its Private profile then serves no one who it
+        // does not follow: the phone's request is still approved, and its sync refused.
+        let unfollowed = phone.pubkey();
+        laptop.run(move |state| async move { api::unfollow_user(&state, unfollowed).await });
+        assert!(matches!(
+            sync(&phone, &laptop),
+            Err(AppError::NotAuthorized)
+        ));
+        assert_eq!(access(&phone, &laptop), Some(FollowAccess::NotFollowedBack));
+        // Once the laptop follows back, the next sync is served.
+        assert!(matches!(
+            follow(&laptop, &phone),
+            Ok(FollowOutcome::Followed)
+        ));
+        assert!(sync(&phone, &laptop).is_ok());
+        assert_eq!(access(&phone, &laptop), None);
+
+        // A Listed user who denies the request: the next sync learns it.
+        assert!(matches!(
+            follow(&phone, &listed),
+            Ok(FollowOutcome::Pending)
+        ));
+        assert_eq!(access(&phone, &listed), Some(FollowAccess::Pending));
+        let denied = phone.pubkey();
+        assert!(
+            listed.run(move |state| async move { api::deny_follow_request(&state, denied).await })
+        );
+        assert!(matches!(
+            sync(&phone, &listed),
+            Err(AppError::NotAuthorized)
+        ));
+        assert_eq!(access(&phone, &listed), Some(FollowAccess::Denied));
+
+        // Unfollowing forgets the state; a user who is not followed is not asked.
+        let unfollowed = listed.pubkey();
+        phone.run(move |state| async move { api::unfollow_user(&state, unfollowed).await });
+        assert_eq!(access(&phone, &listed), None);
+        assert!(matches!(
+            sync(&phone, &listed),
+            Err(AppError::NotAuthorized)
+        ));
+        assert_eq!(access(&phone, &listed), None);
+    }
+
     #[gpui_kit::test]
     fn follow_requests_are_approved_or_denied(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
