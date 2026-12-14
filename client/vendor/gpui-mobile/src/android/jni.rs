@@ -241,6 +241,61 @@ pub fn open_url(url: &str) -> Result<(), String> {
     })
 }
 
+/// Asks the system to start the app's launch activity in a new task that replaces the
+/// current one: `startActivity(Intent.makeRestartActivityTask(component))` with the
+/// component of `getLaunchIntentForPackage`. The caller exits the process afterwards;
+/// the system then starts a new one for the activity.
+pub fn relaunch() -> Result<(), String> {
+    with_env(|env| {
+        let activity = activity(env)?;
+        let manager = env.call_method(
+            &activity,
+            jni::jni_str!("getPackageManager"),
+            jni::jni_sig!("()Landroid/content/pm/PackageManager;"),
+            &[],
+        );
+        let manager = checked(env, manager.and_then(|v| v.l()))?;
+        let package = env.call_method(
+            &activity,
+            jni::jni_str!("getPackageName"),
+            jni::jni_sig!("()Ljava/lang/String;"),
+            &[],
+        );
+        let package = checked(env, package.and_then(|v| v.l()))?;
+        let launch = env.call_method(
+            &manager,
+            jni::jni_str!("getLaunchIntentForPackage"),
+            jni::jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
+            &[JValue::Object(&package)],
+        );
+        let launch = checked(env, launch.and_then(|v| v.l()))?;
+        if launch.is_null() {
+            return Err("the app has no launch activity".into());
+        }
+        let component = env.call_method(
+            &launch,
+            jni::jni_str!("getComponent"),
+            jni::jni_sig!("()Landroid/content/ComponentName;"),
+            &[],
+        );
+        let component = checked(env, component.and_then(|v| v.l()))?;
+        let restart = env.call_static_method(
+            jni::jni_str!("android/content/Intent"),
+            jni::jni_str!("makeRestartActivityTask"),
+            jni::jni_sig!("(Landroid/content/ComponentName;)Landroid/content/Intent;"),
+            &[JValue::Object(&component)],
+        );
+        let restart = checked(env, restart.and_then(|v| v.l()))?;
+        let started = env.call_method(
+            &activity,
+            jni::jni_str!("startActivity"),
+            jni::jni_sig!("(Landroid/content/Intent;)V"),
+            &[JValue::Object(&restart)],
+        );
+        checked(env, started).map(drop)
+    })
+}
+
 /// The system `ClipboardManager` (`Context.CLIPBOARD_SERVICE` is "clipboard").
 fn clipboard_manager<'local>(
     env: &mut jni::Env<'local>,
@@ -836,6 +891,7 @@ pub fn run_event_loop(app: &AndroidApp) {
 
         // Check if quit was requested.
         if let Some(platform) = PLATFORM.get() {
+            platform.retry_deferred_quit();
             if platform.should_quit() {
                 log::info!("run_event_loop: platform requested quit");
                 dispose_all_platform_views();

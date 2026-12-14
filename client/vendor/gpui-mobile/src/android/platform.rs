@@ -197,6 +197,10 @@ pub struct AndroidPlatform {
     state: Mutex<AndroidPlatformState>,
     /// Set to `true` when `quit()` is called; the main loop checks this.
     should_quit: AtomicBool,
+    /// A quit was asked for while GPUI could not shut down; the main loop asks again.
+    quit_deferred: AtomicBool,
+    /// The app starts again once the main loop has exited (`restart`).
+    restart_requested: AtomicBool,
 }
 
 /// Check whether a TrueType/OpenType font file contains CBDT (Color Bitmap
@@ -418,6 +422,8 @@ impl AndroidPlatform {
                 preferred_backend: AndroidBackend::Vulkan,
             }),
             should_quit: AtomicBool::new(false),
+            quit_deferred: AtomicBool::new(false),
+            restart_requested: AtomicBool::new(false),
         }
     }
 
@@ -500,6 +506,14 @@ impl AndroidPlatform {
         }
 
         log::info!("AndroidPlatform::run — event loop exited");
+        if self.restart_requested.load(Ordering::SeqCst) {
+            // The quit handlers have run. The system starts a new process for the
+            // activity task this asks for, once this process is gone.
+            if let Err(e) = super::jni::relaunch() {
+                log::error!("AndroidPlatform::restart — starting the app again failed: {e}");
+            }
+            std::process::exit(0);
+        }
     }
 
     /// Take the stored `on_finish_launching` callback, if any.
@@ -513,7 +527,9 @@ impl AndroidPlatform {
     /// Request a graceful quit.
     ///
     /// Sets the `should_quit` flag; the main loop will exit on the next tick.
-    /// Invokes the registered quit callback before returning.
+    /// Invokes the registered quit callback before returning. GPUI's callback refuses
+    /// while its App is borrowed, which it is whenever app code asks to quit; the main
+    /// loop then asks again (`retry_deferred_quit`).
     pub fn quit(&self) {
         log::info!("AndroidPlatform::quit");
         // GPUI may defer shutdown while its App is borrowed. Take the callback
@@ -525,6 +541,16 @@ impl AndroidPlatform {
         }
         if can_quit {
             self.should_quit.store(true, Ordering::SeqCst);
+        } else {
+            self.quit_deferred.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Quit now if an earlier `quit` was refused. Called by the main loop between
+    /// events, when GPUI's App is not borrowed.
+    pub fn retry_deferred_quit(&self) {
+        if self.quit_deferred.swap(false, Ordering::SeqCst) {
+            self.quit();
         }
     }
 
@@ -1041,8 +1067,13 @@ impl Platform for AndroidPlatform {
         AndroidPlatform::quit(self);
     }
 
+    /// Quit, and start the app again in a new process once the main loop has exited
+    /// (`AndroidPlatform::run`). An Android app has no binary path or arguments to
+    /// start with: the system starts its launch activity.
     fn restart(&self, _binary_path: Option<PathBuf>, _arguments: Vec<std::ffi::OsString>) {
-        log::warn!("AndroidPlatform::restart — not supported on Android");
+        log::info!("AndroidPlatform::restart");
+        self.restart_requested.store(true, Ordering::SeqCst);
+        AndroidPlatform::quit(self);
     }
 
     fn activate(&self, _ignoring_other_apps: bool) {
