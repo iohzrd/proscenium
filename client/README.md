@@ -301,7 +301,19 @@ plays through a fakesink.
   unless its conversation is open in the active window; and a mention, "Name mentioned
   you", unless the Activity page is shown in the active window. A newer message from the
   same peer replaces the older one's notification where the platform can (Android). On
-  Android it asks for `POST_NOTIFICATIONS` at startup.
+  Android it asks for `POST_NOTIFICATIONS` at startup, and once that is answered has the
+  background service show its notification again, which Android dropped if it was posted
+  before the user allowed notifications.
+- `background.rs`: receiving while the app is not on screen. Android freezes an app's
+  process seconds after it left the screen, and messages, mentions and posts reach this
+  device only while its node runs. The Android app therefore starts the fork's foreground
+  service (`android::background`, of type `specialUse`) once the node runs, unless
+  "Keep running in the background" in Preferences is off (`api::get_run_in_background`,
+  on by default); Android shows an ongoing notification for it. The process ends with
+  the activity (`android.rs`), so nothing arrives after the app was swiped away from the
+  recent apps or the phone restarted, until the app is opened again. The CPU still
+  sleeps while the screen is off, until data arrives from the network. How to keep
+  running is a `Global` that only the Android app sets; elsewhere there is no setting.
 - `links.rs`: `proscenium://` links: a link to a profile (`profile/<pubkey>` or
   `user/<pubkey>`) opens it, and its `transport` node ID is what the profile follows
   through when the node knows no device of the user. A link to a post

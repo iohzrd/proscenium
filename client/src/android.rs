@@ -2,7 +2,8 @@
 //! their data in the app's internal storage.
 
 use crate::{
-    LOG_FILTER, RuntimeSlot, assets, forward_opened_urls, launch, links, open_account, scanner,
+    LOG_FILTER, RuntimeSlot, assets, background, forward_opened_urls, launch, links, open_account,
+    scanner,
 };
 use android_activity::AndroidApp;
 use gpui_kit::{Application, WindowOptions};
@@ -49,6 +50,7 @@ fn android_main(app: AndroidApp) {
         let runtime = runtime.clone();
         move |cx| {
             cx.set_global(scanner::Camera::android());
+            cx.set_global(background::Background::android());
             launch(
                 accounts,
                 opening,
@@ -60,4 +62,11 @@ fn android_main(app: AndroidApp) {
         }
     });
     drop(runtime.take());
+    // The activity was destroyed or the app quit, and the node stopped with it. GPUI
+    // runs once per process, so an activity created in this process could not start the
+    // app again: the process ends here, and with it the service that kept it running.
+    if let Err(e) = gpui_mobile::android::background::stop() {
+        log::warn!("stopping the background service: {e}");
+    }
+    std::process::exit(0);
 }

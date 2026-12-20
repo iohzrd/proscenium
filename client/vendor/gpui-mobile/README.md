@@ -40,7 +40,8 @@ app. This copy is moved to 0.3.16.
   app's APK: `GpuiActivity` (without the media session), `GpuiInputActivity`,
   `GpuiPathPicker`, `GpuiPlatformView` with only the `container` view type, the
   permission helpers `GpuiPermissions` and `GpuiPermissionActivity`,
-  `GpuiNotifications`, and `GpuiCamera` and `GpuiMediaPlayer`, which are new.
+  `GpuiNotifications`, and `GpuiCamera`, `GpuiMediaPlayer` and `GpuiBackgroundService`,
+  which are new.
 - **Soft keyboard inset.** `GpuiInputActivity` passes `WindowInsets.Type.ime()` from a
   window-insets listener to the native side, which reports it as the window's `ime`
   inset and through `keyboard_height()`. Upstream leaves it at zero, so with
@@ -59,10 +60,19 @@ app. This copy is moved to 0.3.16.
   `GpuiNotifications`, from upstream's `notifications` package (its Android half), cut
   down to that. A notification's GPUI tag is its Android notification tag, so posting
   under the tag of a shown one replaces it. It goes on the channel `default` (named
-  Default) with the system's info icon, and a tap reopens the app; the tap is not
+  Default) with the app's drawable `ic_notification`, or the system's info icon if the
+  app has none, and a tap reopens the app; the tap is not
   reported to `on_system_notification_response`, and action buttons are not shown.
   `request_permission` asks for `POST_NOTIFICATIONS` from Android 13 and resolves to
   granted before it. The app's manifest declares the permission.
+- **Running in the background.** `android::background` starts and stops the foreground
+  service `GpuiBackgroundService`, which is new. The service does no work: while it
+  runs, Android neither freezes nor readily ends the process, so the event loop and the
+  app's threads keep running after the activity left the screen. Its ongoing
+  notification, on the channel `background` at low importance, carries the texts the
+  app passes and reopens the app. The service is not started again after the process
+  died, and stops when the app's task is removed. The app's manifest declares the
+  service with its `foregroundServiceType` and the matching permissions.
 - **Opened URLs.** The data URI of the intent that started the activity, and each one
   `GpuiActivity.onNewIntent` passes to `nativeOnDeepLink` on the UI thread, is queued;
   the event loop hands the queue to GPUI's `on_open_urls` once GPUI registered it.

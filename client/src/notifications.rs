@@ -19,16 +19,16 @@ const BODY_CHARS: usize = 100;
 pub fn init(cx: &mut App) {
     cx.set_app_identity(crate::APP_ID, crate::APP_NAME);
     #[cfg(target_os = "android")]
-    {
-        use gpui_kit::AppContext as _;
-        cx.background_spawn(async {
-            match gpui_mobile::android::notifications::request_permission().await {
-                Ok(status) => log::info!("notification permission: {status:?}"),
-                Err(e) => log::warn!("asking for the notification permission: {e}"),
-            }
-        })
-        .detach();
-    }
+    cx.spawn(async move |cx| {
+        match gpui_mobile::android::notifications::request_permission().await {
+            Ok(status) => log::info!("notification permission: {status:?}"),
+            Err(e) => log::warn!("asking for the notification permission: {e}"),
+        }
+        // Android drops what is posted before the user allows notifications, the
+        // notification of the background service among it: post that one again.
+        cx.update(crate::background::init);
+    })
+    .detach();
 }
 
 /// Notify of `message` from `from`. The text of a stranger's message is not shown

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-13
+Last updated: 2026-12-19
 
 This policy describes the data the Proscenium app processes, where that data is sent, and the choices you have. Proscenium is developed by an individual developer ("we", "us"). Contact: [CONTACT EMAIL].
 
@@ -83,6 +83,7 @@ Discovery servers operated by others follow the policies of their operators.
 - Camera: scans QR codes for linking devices and following users, only while the scanner is open. Images are not stored or sent.
 - Microphone: sends your voice in calls and while you speak in a stage, only during the call or stage.
 - Notifications: the app shows notifications for direct messages and mentions. No push notification service is used.
+- Foreground service: keeps the app connected after you leave it, so that messages, mentions and posts arrive, which other devices send to yours directly. Android shows a notification while it runs. You can turn it off in Preferences ("Keep running in the background").
 - Network access and network state: connects to other devices and detects network changes.
 
 Media you attach is read from the files you select.

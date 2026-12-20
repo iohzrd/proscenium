@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The status bar icon of the app's notifications (GpuiNotifications.smallIcon): the arch
+     and the curtains of assets/icon.svg in one colour, which Android tints. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="1.25"
+        android:scaleY="1.25"
+        android:translateY="16">
+        <path
+            android:pathData="M96,432 V200 A160,128 0 0 1 416,200 V432"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineJoin="round"
+            android:strokeWidth="36" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M114,196 C150,150 206,122 238,116 C214,196 188,300 194,414 L114,414 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M398,196 C362,150 306,122 274,116 C298,196 324,300 318,414 L398,414 Z" />
+    </group>
+</vector>

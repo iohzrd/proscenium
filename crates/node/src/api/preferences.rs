@@ -152,6 +152,23 @@ pub async fn set_stage_relay(state: &Arc<AppState>, enabled: bool) -> CmdResult<
     Ok(())
 }
 
+/// Whether the client keeps the node running while the app is not on screen, where the
+/// system has to be asked for that (Android). On unless the user turned it off.
+pub async fn get_run_in_background(state: &Arc<AppState>) -> CmdResult<bool> {
+    let stored = state
+        .storage
+        .get_preference(preferences::RUN_IN_BACKGROUND)
+        .await?;
+    Ok(stored.is_none_or(|value| value != "0"))
+}
+
+pub async fn set_run_in_background(state: &Arc<AppState>, enabled: bool) -> CmdResult<()> {
+    state
+        .storage
+        .set_bool_preference(preferences::RUN_IN_BACKGROUND, enabled)
+        .await
+}
+
 /// Whether a stored post of another user stays on this device when its author deletes it.
 pub async fn get_keep_deleted_posts(state: &Arc<AppState>) -> CmdResult<bool> {
     Ok(preferences::get_keep_deleted_posts(&state.storage).await)

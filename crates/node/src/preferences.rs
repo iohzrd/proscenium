@@ -24,6 +24,9 @@ pub const STAGE_RELAY: &str = "stage_relay";
 /// "1" keeps a stored post of another user when its author deletes it
 /// (`Storage::apply_post_tombstones`).
 pub const KEEP_DELETED_POSTS: &str = "keep_deleted_posts";
+/// "0" lets the node stop when the app leaves the screen; otherwise, also when absent,
+/// the client keeps it running where the system needs to be asked for that (Android).
+pub const RUN_IN_BACKGROUND: &str = "run_in_background";
 /// The URL of the discovery server whose pages the copied links name first
 /// (`api::web_link_to_post`); empty or absent for none.
 pub const LINK_SERVER: &str = "link_server";

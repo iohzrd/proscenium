@@ -14,6 +14,7 @@ mod app;
 mod assets;
 mod attachments;
 mod audio_route;
+mod background;
 mod bridge;
 mod cache;
 mod call;
@@ -239,6 +240,7 @@ fn install_node(
     scale::apply(scale.unwrap_or(scale::DEFAULT_SCALE), cx);
     cx.set_global(node);
     notifications::init(cx);
+    background::init(cx);
 
     // GPUI gives quit handlers a fraction of a second, and the node may need several
     // seconds to close its connections, so the handler blocks until it is done.

@@ -6,6 +6,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.Context;
 import android.content.Intent;
 
 /**
@@ -18,6 +19,18 @@ public final class GpuiNotifications {
     private static final String CHANNEL_NAME = "Default";
     /** The id every notification is posted with; the tag tells them apart. */
     private static final int ID = 0;
+    /** The name of the app's own drawable for the status bar, if it has one. */
+    private static final String SMALL_ICON = "ic_notification";
+
+    /**
+     * The icon of the app's notifications in the status bar: its drawable
+     * {@code ic_notification}, or a system icon if it has none.
+     */
+    static int smallIcon(Context context) {
+        int icon = context.getResources().getIdentifier(
+                SMALL_ICON, "drawable", context.getPackageName());
+        return icon != 0 ? icon : android.R.drawable.ic_dialog_info;
+    }
 
     /** Post a notification that reopens the app when tapped. */
     public static void show(Activity activity, String tag, String title, String body) {
@@ -34,7 +47,7 @@ public final class GpuiNotifications {
         PendingIntent onTap = PendingIntent.getActivity(activity, 0, open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification notification = new Notification.Builder(activity, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(smallIcon(activity))
                 .setContentTitle(title)
                 .setContentText(body)
                 .setContentIntent(onTap)

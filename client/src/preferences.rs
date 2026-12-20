@@ -1,12 +1,14 @@
 //! The Preferences page: the identity, the discovery servers, the audio devices, the
 //! accent color, the interface size, the privacy settings, how long downloaded media is
-//! kept, the recovery phrase, quitting and deleting all data.
+//! kept, the recovery phrase, running in the background where that is a choice (Android),
+//! quitting and deleting all data.
 
 use crate::accent::{self, ACCENTS};
 use crate::accounts::{self, Account, Accounts};
 use crate::align::AlignLabel;
 use crate::app::{open_devices, open_servers};
 use crate::audio_route::AudioRoute;
+use crate::background;
 use crate::bridge::Node;
 use crate::legal::{Document, open_document};
 use crate::recovery::{Verification, VerificationEvent, word_grid};
@@ -293,6 +295,15 @@ fn list_devices() -> (Vec<Device>, Vec<Device>) {
     )
 }
 
+/// Whether the app keeps running off screen (`background`).
+#[derive(Default)]
+struct KeptRunning {
+    /// The stored choice, once read.
+    stored: Option<bool>,
+    saving: bool,
+    error: Option<SharedString>,
+}
+
 pub struct PreferencesView {
     node_id: Option<Pubkey>,
     servers: Vec<ServerEntry>,
@@ -317,6 +328,7 @@ pub struct PreferencesView {
     /// An account's data is being deleted.
     removing_account: bool,
     media: MediaStorage,
+    background: KeptRunning,
     /// The value last copied, shown as "Copied" for a moment.
     copied: Option<&'static str>,
     _copied_reset: Option<Task<()>>,
@@ -352,6 +364,7 @@ impl PreferencesView {
             account_error: None,
             removing_account: false,
             media: MediaStorage::default(),
+            background: KeptRunning::default(),
             copied: None,
             _copied_reset: None,
         }
@@ -408,6 +421,7 @@ impl PreferencesView {
         })
         .detach();
         self.load_media(cx);
+        self.load_background(cx);
         let fetch = Node::global(cx).call(|state| async move {
             let mut values = Vec::new();
             for privacy in Privacy::ALL {
@@ -440,6 +454,58 @@ impl PreferencesView {
             });
         })
         .detach();
+    }
+
+    /// Read whether the app keeps running off screen, where that is a choice.
+    fn load_background(&mut self, cx: &mut Context<Self>) {
+        if !background::supported(cx) {
+            return;
+        }
+        let fetch =
+            Node::global(cx).call(|state| async move { api::get_run_in_background(&state).await });
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(stored) => this.background.stored = Some(stored),
+                    Err(e) => this.background.error = Some(format!("Error: {e}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Store the other choice of whether the app keeps running off screen, then start or
+    /// stop doing so.
+    fn flip_background(&mut self, cx: &mut Context<Self>) {
+        let Some(stored) = self.background.stored else {
+            return;
+        };
+        if self.background.saving {
+            return;
+        }
+        let next = !stored;
+        self.background.saving = true;
+        self.background.error = None;
+        let set = Node::global(cx)
+            .call(move |state| async move { api::set_run_in_background(&state, next).await });
+        cx.spawn(async move |this, cx| {
+            let result = set.await;
+            let _ = this.update(cx, |this, cx| {
+                this.background.saving = false;
+                let kept = result.map_err(|e| e.to_string()).and_then(|()| {
+                    this.background.stored = Some(next);
+                    background::keep(next, cx)
+                });
+                if let Err(e) = kept {
+                    this.background.error = Some(format!("Error: {e}").into());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn flip(&mut self, privacy: Privacy, cx: &mut Context<Self>) {
@@ -1437,6 +1503,70 @@ impl PreferencesView {
             .into_any_element()
     }
 
+    /// Quitting, and before it what the app receives while it is not on screen: all of
+    /// it on a desktop, and on Android what the user chooses here.
+    fn application(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let section = Self::section("Application", cx);
+        let section = if background::supported(cx) {
+            let kept = &self.background;
+            section
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Keep running in the background"),
+                                )
+                                .child(div().text_sm().text_color(muted).child(
+                                    "Messages, mentions and posts keep arriving after you \
+                                     leave the app, and their notifications appear. The \
+                                     system shows a notification while Proscenium runs this \
+                                     way, and the app uses more battery. Swiping Proscenium \
+                                     away from the recent apps, or restarting the phone, \
+                                     stops it until you open it again.",
+                                )),
+                        )
+                        .child(
+                            Switch::new("run-in-background")
+                                .checked(kept.stored.unwrap_or(true))
+                                .disabled(kept.stored.is_none() || kept.saving)
+                                .on_click(cx.listener(|this, _, _, cx| this.flip_background(cx))),
+                        ),
+                )
+                .when_some(kept.error.clone(), |section, error| {
+                    section.child(
+                        div()
+                            .id("run-in-background-error")
+                            .test_support()
+                            .text_sm()
+                            .text_color(danger)
+                            .child(error),
+                    )
+                })
+        } else {
+            section.child(div().text_sm().text_color(muted).child(
+                "Closing the window quits Proscenium; messages and calls arrive while it runs.",
+            ))
+        };
+        section
+            .child(
+                Button::new("quit-app")
+                    .label("Quit Proscenium")
+                    .small()
+                    .outline()
+                    .on_click(|_, _, cx| cx.quit()),
+            )
+            .into_any_element()
+    }
+
     #[cfg(test)]
     pub fn privacy_value(&self, privacy: Privacy) -> bool {
         self.privacy[&privacy]
@@ -1469,19 +1599,7 @@ impl Render for PreferencesView {
                 self.privacy(cx),
                 self.storage(cx),
                 self.security(cx),
-                Self::section("Application", cx)
-                    .child(div().text_sm().text_color(muted).child(
-                        "Closing the window quits Proscenium; messages and calls arrive while it \
-                     runs.",
-                    ))
-                    .child(
-                        Button::new("quit-app")
-                            .label("Quit Proscenium")
-                            .small()
-                            .outline()
-                            .on_click(|_, _, cx| cx.quit()),
-                    )
-                    .into_any_element(),
+                self.application(cx),
                 Self::section("Terms and Privacy", cx)
                     .child(
                         h_flex()
@@ -1928,6 +2046,43 @@ mod tests {
         wait_until(cx, |cx| shows(window, "own-profile", cx));
         assert_eq!(cx.update(|cx| scale::current(cx)), scale::DEFAULT_SCALE);
         assert!((bounds("copy-pubkey", cx).size.height - button).abs() < px(0.5));
+    }
+
+    /// An app that has to ask the system to keep running off screen has a switch for it,
+    /// on until turned off: flipping it stores the choice and starts or stops running.
+    /// Another app has no such switch.
+    #[gpui_kit::test]
+    fn running_in_the_background_is_turned_off_and_on(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let (window, app) = open(cx, node.take_events());
+        let view = app.read_with(cx, |app, _| app.preferences().clone());
+        click(window, "nav-preferences", cx);
+        wait_until(cx, |cx| view.read_with(cx, |view, _| view.privacy_loaded));
+        reveal(window, "preferences-page", "quit-app", cx);
+        assert!(!shows(window, "run-in-background", cx));
+
+        let asked = crate::background::tests::record(cx);
+        view.update(cx, |view, cx| view.reload(cx));
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| view.background.stored.is_some())
+        });
+        assert_eq!(
+            view.read_with(cx, |view, _| view.background.stored),
+            Some(true)
+        );
+        for kept in [false, true] {
+            reveal(window, "preferences-page", "run-in-background", cx);
+            click(window, "run-in-background", cx);
+            wait_until(cx, |cx| {
+                view.read_with(cx, |view, _| view.background.stored == Some(kept))
+            });
+            let stored = node.run(|state| async move { api::get_run_in_background(&state).await });
+            assert_eq!(stored, kept);
+        }
+        assert_eq!(*asked.borrow(), [false, true]);
+        assert!(!shows(window, "run-in-background-error", cx));
     }
 
     /// The retention of downloaded media is chosen from a week to forever and stored by
