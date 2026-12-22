@@ -86,6 +86,8 @@ pub const MAX_PUSH_TOMBSTONES: usize = 200;
 
 // Follow requests
 pub const FOLLOW_REQUEST_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000; // 30 days
+/// How long the draft of a reply or a quote is kept after it was last written to.
+pub const DRAFT_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000; // 30 days
 /// Pending follow requests stored at the same time.
 pub const MAX_PENDING_FOLLOW_REQUESTS: u64 = 500;
 

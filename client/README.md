@@ -178,7 +178,11 @@ plays through a fakesink.
   (Shift+Enter adds a line), with a mention list drawn with `deferred`. Capture-phase
   action handlers give the arrow keys, Enter and Escape to the list while it is open. A
   byte count warns at 90% of the node's 10,000-byte limit and Post is disabled over it;
-  the message input shows the count only over its limit.
+  the message input shows the count only over its limit. The node keeps the text as a
+  draft (`api::Draft`: the new post, or the reply to or quote of one post) on every
+  change, one write at a time with the latest text last, and a composer starts with the
+  draft of what it writes; posting removes the draft and so does Cancel. Attachments are
+  not part of a draft.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
   following, prepending older pages) with `Bubble`s; below 900 px at the default size, one
   of the two with a Back button. Attach and Send buttons sit beside the input. Messages

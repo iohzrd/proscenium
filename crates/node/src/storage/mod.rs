@@ -1,6 +1,7 @@
 use crate::error::AppError;
 use protocol::{Id, Pubkey};
 mod device_sync;
+mod drafts;
 mod follow_requests;
 mod interactions;
 mod linked_devices;
@@ -115,6 +116,10 @@ impl Storage {
         (
             "004_follow_access",
             include_str!("../../migrations/004_follow_access.sql"),
+        ),
+        (
+            "005_drafts",
+            include_str!("../../migrations/005_drafts.sql"),
         ),
     ];
 

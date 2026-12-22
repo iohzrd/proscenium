@@ -2572,6 +2572,33 @@ async fn follow_request_denied_stays_denied_until_expiry() {
 }
 
 #[tokio::test]
+async fn drafts_are_kept_by_key_and_old_ones_are_deleted() {
+    let s = test_storage().await;
+    assert_eq!(s.get_draft("post").await.unwrap(), None);
+    s.set_draft("post", "first", 1_000).await.unwrap();
+    s.set_draft("post", "second", 2_000).await.unwrap();
+    s.set_draft("reply:a", "an answer", 2_000).await.unwrap();
+    s.set_draft("quote:b", "a comment", 5_000).await.unwrap();
+    assert_eq!(
+        s.get_draft("post").await.unwrap().as_deref(),
+        Some("second")
+    );
+    assert_eq!(
+        s.get_draft("reply:a").await.unwrap().as_deref(),
+        Some("an answer")
+    );
+
+    // Old drafts go, except the one named.
+    assert_eq!(s.delete_drafts_before(3_000, "post").await.unwrap(), 1);
+    assert_eq!(s.get_draft("reply:a").await.unwrap(), None);
+    assert!(s.get_draft("post").await.unwrap().is_some());
+    assert!(s.get_draft("quote:b").await.unwrap().is_some());
+
+    s.delete_draft("post").await.unwrap();
+    assert_eq!(s.get_draft("post").await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn the_access_state_of_a_followed_user_is_stored() {
     let dir = std::env::temp_dir().join(format!("proscenium-test-{}", Id::random()));
     std::fs::create_dir_all(&dir).unwrap();

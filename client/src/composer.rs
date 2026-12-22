@@ -50,9 +50,24 @@ struct MentionPopup {
     selected: usize,
 }
 
+/// The stored copy of the text being written (`api::Draft`).
+struct DraftCopy {
+    of: api::Draft,
+    /// The text the node holds, as far as known: what was read or last written.
+    stored: String,
+    /// A write is on its way to the node.
+    saving: bool,
+    /// The text changed while a write was on its way.
+    changed: bool,
+}
+
 /// Writes a post, a reply or a quote. Typing `@` lists followed users and followers by
 /// name; choosing one inserts `@<pubkey>`, the format `protocol::parse_mentions`
 /// reads.
+///
+/// The node keeps the text as a draft while it is written, so that it is there again
+/// after the composer or the app closed: the same composer opened again starts with it.
+/// Posting removes the draft, and so does Cancel. Attachments are not kept.
 pub struct Composer {
     input: Entity<TextareaState>,
     cache: Entity<Cache>,
@@ -63,6 +78,7 @@ pub struct Composer {
     popup: Option<MentionPopup>,
     posting: bool,
     error: Option<SharedString>,
+    draft: DraftCopy,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -92,7 +108,17 @@ impl Composer {
             cx.observe(&cache, |_, _, cx| cx.notify()),
             cx.observe(&attachments, |_, _, cx| cx.notify()),
         ];
-        Self {
+        let draft = DraftCopy {
+            of: match &target {
+                None => api::Draft::Post,
+                Some(ComposeTarget::Reply { id, .. }) => api::Draft::Reply(id.clone()),
+                Some(ComposeTarget::Quote { id, .. }) => api::Draft::Quote(id.clone()),
+            },
+            stored: String::new(),
+            saving: false,
+            changed: false,
+        };
+        let this = Self {
             input,
             cache,
             target,
@@ -101,8 +127,78 @@ impl Composer {
             popup: None,
             posting: false,
             error: None,
+            draft,
             _subscriptions: subscriptions,
+        };
+        this.restore_draft(window, cx);
+        this
+    }
+
+    /// Start with the text the node kept, unless the user typed in the meantime.
+    fn restore_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = cx.try_global::<Node>().cloned() else {
+            return;
+        };
+        let of = self.draft.of.clone();
+        let read = node.call(move |state| async move { api::get_draft(&state, of).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let text = match read.await {
+                Ok(Some(text)) => text,
+                Ok(None) => return,
+                Err(e) => return log::warn!("reading a draft: {e}"),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.input.read(cx).value().is_empty() {
+                    return;
+                }
+                this.draft.stored = text.clone();
+                this.input
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Have the node keep the text as it is now. One write is on its way at a time, and
+    /// a change during it is written after it, so the node ends with the latest text.
+    fn save_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = cx.try_global::<Node>().cloned() else {
+            return;
+        };
+        if self.draft.saving {
+            self.draft.changed = true;
+            return;
         }
+        let text = self.input.read(cx).value().to_string();
+        if text == self.draft.stored {
+            return;
+        }
+        self.draft.saving = true;
+        let (of, content) = (self.draft.of.clone(), text.clone());
+        let save =
+            node.call(move |state| async move { api::save_draft(&state, of, content).await });
+        cx.spawn(async move |this, cx| {
+            let result = save.await;
+            let _ = this.update(cx, |this, cx| {
+                this.draft.saving = false;
+                match result {
+                    Ok(()) => this.draft.stored = text,
+                    Err(e) => log::warn!("keeping a draft: {e}"),
+                }
+                if std::mem::take(&mut this.draft.changed) {
+                    this.save_draft(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Close the composer at the user's request, which discards what they wrote.
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.clean(window, cx));
+        self.save_draft(cx);
+        cx.emit(ComposerEvent::Cancelled);
     }
 
     /// Leave out Cancel, for a composer that is always shown.
@@ -134,6 +230,7 @@ impl Composer {
         match event {
             InputEvent::Change => {
                 self.update_popup(cx);
+                self.save_draft(cx);
                 // The byte count changed.
                 cx.notify();
             }
@@ -231,6 +328,7 @@ impl Composer {
                 match result {
                     Ok(post) => {
                         this.input.update(cx, |input, cx| input.clean(window, cx));
+                        this.save_draft(cx);
                         this.attachments
                             .update(cx, |attachments, cx| attachments.clear(cx));
                         this.popup = None;
@@ -336,7 +434,7 @@ impl Render for Composer {
                             .label("Cancel")
                             .ghost()
                             .label_at_end(Size::XSmall)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Cancelled))),
+                            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                     )
                 })
         });
@@ -489,6 +587,15 @@ mod tests {
         users: &[(Pubkey, &str)],
     ) -> (AnyWindowHandle, Entity<Composer>, ElementId) {
         cx.update(gpui_kit::init);
+        open(cx, users, None)
+    }
+
+    /// `mount` for a composer of `target`, once GPUI's components are set up.
+    fn open(
+        cx: &mut TestAppContext,
+        users: &[(Pubkey, &str)],
+        target: Option<ComposeTarget>,
+    ) -> (AnyWindowHandle, Entity<Composer>, ElementId) {
         let opening = cx.update(|cx| {
             let cache = cx.new(Cache::new);
             cache.update(cx, |cache, cx| {
@@ -506,7 +613,7 @@ mod tests {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Composer::new(cache, None, window, cx))
+                cx.new(|cx| Composer::new(cache, target, window, cx))
             })
         });
         let (window, composer) = crate::opened(opening, cx);
@@ -563,6 +670,59 @@ mod tests {
             cx.read(|cx| text(&composer, cx)),
             format!("hi @{bea} and @{carl} ")
         );
+    }
+
+    /// The node keeps the text being written: a composer opened later starts with it,
+    /// until it is posted. A reply has a draft of its own, which Cancel discards.
+    #[gpui_kit::test]
+    fn unsent_text_is_there_again_when_the_composer_opens(cx: &mut TestAppContext) {
+        use crate::test_node::{TestNode, wait_until};
+        let node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let stored = |draft: api::Draft| {
+            node.run(move |state| async move { api::get_draft(&state, draft).await })
+        };
+        let (window, _, input) = mount(cx, &[]);
+        act(cx, window, |window, cx| window.click(input.clone(), cx));
+        act(cx, window, |window, cx| window.input("half a thought", cx));
+        wait_until(cx, |_| {
+            stored(api::Draft::Post).as_deref() == Some("half a thought")
+        });
+
+        // As after the app was closed: a new composer reads the draft.
+        let (window, composer, input) = open(cx, &[], None);
+        wait_until(cx, |cx| {
+            cx.read(|cx| text(&composer, cx)) == "half a thought"
+        });
+
+        // A reply starts empty and keeps its own text, which Cancel removes.
+        let replied = id("replied");
+        let target = ComposeTarget::Reply {
+            id: replied.clone(),
+            author: pubkey('b'),
+        };
+        let (reply_window, reply, reply_input) = open(cx, &[], Some(target.clone()));
+        act(cx, reply_window, |window, cx| {
+            window.click(reply_input.clone(), cx)
+        });
+        act(cx, reply_window, |window, cx| window.input("an answer", cx));
+        wait_until(cx, |_| {
+            stored(api::Draft::Reply(replied.clone())).as_deref() == Some("an answer")
+        });
+        assert_eq!(stored(api::Draft::Post).as_deref(), Some("half a thought"));
+        let (again_window, again, _) = open(cx, &[], Some(target));
+        wait_until(cx, |cx| cx.read(|cx| text(&again, cx)) == "an answer");
+        act(cx, again_window, |window, cx| {
+            window.click("cancel-compose", cx)
+        });
+        wait_until(cx, |_| stored(api::Draft::Reply(replied.clone())).is_none());
+        assert_eq!(cx.read(|cx| text(&reply, cx)), "an answer");
+
+        // Posting removes the draft of the post.
+        act(cx, window, |window, cx| window.click(input.clone(), cx));
+        act(cx, window, |window, cx| window.press("enter", cx));
+        wait_until(cx, |_| stored(api::Draft::Post).is_none());
+        assert_eq!(cx.read(|cx| text(&composer, cx)), "");
     }
 
     #[gpui_kit::test]

@@ -880,6 +880,7 @@ pub async fn start(
 
     host.set_state(&state);
     crate::access::forget_unfollowed(&state).await;
+    crate::api::delete_old_drafts(&state).await;
     start_services(&state, sync_rx, call_signal_rx).await;
     broadcast_initial_state(&state).await;
 

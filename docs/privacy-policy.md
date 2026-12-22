@@ -18,6 +18,7 @@ The app stores the following in its private storage on your device:
 - your identity: the recovery phrase, the master key derived from it, and a key for each device;
 - your profile, posts, replies, likes, reposts, bookmarks, follows, followers, and the users you muted or blocked;
 - direct messages you sent and received, and media files;
+- the text of posts you began and have not sent (drafts), which is not sent to anyone;
 - content received from other users;
 - settings and diagnostic logs.
 

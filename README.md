@@ -60,6 +60,7 @@ All data is persisted in a local SQLite database. The app works offline and sync
 - View user profiles with their post history and media filters
 - Profile page with your own post history
 - Thread view with inline reply composer
+- Drafts: the text of an unsent post, reply or quote is kept on the device (table `drafts`, not synced) and is there again when the composer opens, also after a restart. Posting or Cancel removes it; the drafts of replies and quotes not touched for 30 days are deleted at start
 - End-to-end encrypted direct messages with typing indicators and read receipts
 - DM media attachments (images, videos, files)
 - Offline message queuing with automatic retry
