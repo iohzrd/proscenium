@@ -5,6 +5,10 @@ description = "Proscenium node: storage, networking and the operations a fronten
 authors = ["iohzrd"]
 edition.workspace = true
 
+[features]
+# Calls that only tests need, such as letting time-limited work happen at once.
+test-util = []
+
 [dependencies]
 aec3 = "0.5.0"
 base64 = "0.23"

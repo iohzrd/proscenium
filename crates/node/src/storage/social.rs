@@ -115,6 +115,71 @@ impl Storage {
         Ok(exists)
     }
 
+    // ---- Why a followed user's posts do not arrive (`access`) ----
+
+    /// The stored access state of `pubkey`, if `me` follows them.
+    pub async fn get_follow_access(
+        &self,
+        me: &Pubkey,
+        pubkey: &Pubkey,
+    ) -> Result<Option<String>, AppError> {
+        let access = sqlx::query_scalar(
+            "SELECT access FROM follow_access
+             WHERE pubkey=?2 AND EXISTS (
+                 SELECT 1 FROM social_graph
+                 WHERE follower=?1 AND followee=?2 AND state='active'
+                   AND followed_at IS NOT NULL)",
+        )
+        .bind(me)
+        .bind(pubkey)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(access)
+    }
+
+    /// Store the access state of `pubkey`, or remove it with `None`. Returns whether the
+    /// stored state changed.
+    pub async fn set_follow_access(
+        &self,
+        pubkey: &Pubkey,
+        access: Option<&str>,
+    ) -> Result<bool, AppError> {
+        let result = match access {
+            Some(access) => {
+                sqlx::query(
+                    "INSERT INTO follow_access (pubkey, access) VALUES (?1, ?2)
+                     ON CONFLICT(pubkey) DO UPDATE SET access=excluded.access
+                     WHERE access != excluded.access",
+                )
+                .bind(pubkey)
+                .bind(access)
+                .execute(&self.pool)
+                .await?
+            }
+            None => {
+                sqlx::query("DELETE FROM follow_access WHERE pubkey=?1")
+                    .bind(pubkey)
+                    .execute(&self.pool)
+                    .await?
+            }
+        };
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Remove the access states of users `me` does not follow: follows also end where
+    /// the state is not removed with them, as when another device of the user unfollows.
+    pub async fn delete_follow_access_of_unfollowed(&self, me: &Pubkey) -> Result<(), AppError> {
+        sqlx::query(
+            "DELETE FROM follow_access WHERE pubkey NOT IN (
+                 SELECT followee FROM social_graph
+                 WHERE follower=?1 AND state='active' AND followed_at IS NOT NULL)",
+        )
+        .bind(me)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     // ---- Followers (rows with followee = the local user) ----
 
     /// True if `pubkey` is recorded as a follower of `me`.

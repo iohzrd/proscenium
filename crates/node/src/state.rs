@@ -96,9 +96,9 @@ pub struct AppState {
     /// Set when the user was asked whether to delete the data of this device after
     /// another device removed it. The question is asked once per process.
     pub(crate) removal_prompted: AtomicBool,
-    /// Why the posts of followed users do not arrive, where a device of theirs said so
-    /// (`access`).
-    pub(crate) access: crate::access::AccessBook,
+    /// When the node last asked to follow again the users whose device does not serve
+    /// the local user (`access`).
+    pub(crate) asked: crate::access::Asked,
 }
 
 impl AppState {
@@ -192,7 +192,7 @@ impl AppState {
             exit_started: AtomicBool::new(false),
             replacing_identity: AtomicBool::new(false),
             removal_prompted: AtomicBool::new(false),
-            access: crate::access::AccessBook::default(),
+            asked: crate::access::Asked::default(),
         }
     }
 }

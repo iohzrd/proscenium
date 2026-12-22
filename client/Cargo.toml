@@ -71,6 +71,7 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 embed-resource = "3"
 
 [dev-dependencies]
+node = { path = "../crates/node", features = ["test-util"] }
 protocol = { path = "../crates/protocol", features = ["test-util"] }
 env_logger = "0.11"
 gpui-kit = { version = "0.13", features = ["test-support"] }

@@ -1352,7 +1352,8 @@ mod tests {
         assert!(sync(&phone, &laptop).is_ok());
         assert_eq!(access(&phone, &laptop), None);
 
-        // A Listed user who denies the request: the next sync learns it.
+        // A Listed user who denies the request. The request the phone sent counts as
+        // the node's own, so a refused sync soon after it does not ask again.
         assert!(matches!(
             follow(&phone, &listed),
             Ok(FollowOutcome::Pending)
@@ -1362,6 +1363,17 @@ mod tests {
         assert!(
             listed.run(move |state| async move { api::deny_follow_request(&state, denied).await })
         );
+        assert!(matches!(
+            sync(&phone, &listed),
+            Err(AppError::NotAuthorized)
+        ));
+        assert_eq!(access(&phone, &listed), Some(FollowAccess::Pending));
+        // Later, a refused sync asks again and learns of the denial.
+        let asked = listed.pubkey();
+        phone.run(move |state| async move {
+            api::let_follow_request_be_sent_again(&state, &asked);
+            Ok(())
+        });
         assert!(matches!(
             sync(&phone, &listed),
             Err(AppError::NotAuthorized)

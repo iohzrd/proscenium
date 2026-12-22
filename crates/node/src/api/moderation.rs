@@ -48,7 +48,7 @@ pub async fn block_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> 
     if is_following {
         state.storage.unfollow(&my_id, &pubkey).await?;
         state.gossip().unfollow_user(&pubkey).await;
-        crate::access::forget(state, &pubkey);
+        crate::access::forget(state, &pubkey).await;
     }
     state.storage.block_user(&pubkey).await?;
     // A blocked user loses an approval as follower, so it no longer receives Listed or

@@ -112,6 +112,10 @@ impl Storage {
             "003_media_downloads",
             include_str!("../../migrations/003_media_downloads.sql"),
         ),
+        (
+            "004_follow_access",
+            include_str!("../../migrations/004_follow_access.sql"),
+        ),
     ];
 
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {

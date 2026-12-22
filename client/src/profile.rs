@@ -1432,10 +1432,15 @@ mod tests {
             assert_eq!(view.notice, None);
         });
 
-        // Once she denies it, the next sync learns that, and the node's event reaches
-        // the profile.
+        // Once she denies it, a later sync learns that, and the node's event reaches the
+        // profile.
         let tess = node.pubkey();
         assert!(bea.run(move |state| async move { api::deny_follow_request(&state, tess).await }));
+        let asked = bea.pubkey();
+        node.run(move |state| async move {
+            api::let_follow_request_be_sent_again(&state, &asked);
+            Ok(())
+        });
         view.update(cx, |view, cx| view.sync(cx));
         wait_until(cx, |cx| view.read_with(cx, |view, _| !view.syncing));
         view.update(cx, |view, cx| view.access_changed(&bea.pubkey(), cx));

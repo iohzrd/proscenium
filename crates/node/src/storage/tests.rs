@@ -2572,6 +2572,56 @@ async fn follow_request_denied_stays_denied_until_expiry() {
 }
 
 #[tokio::test]
+async fn the_access_state_of_a_followed_user_is_stored() {
+    let dir = std::env::temp_dir().join(format!("proscenium-test-{}", Id::random()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("social.db");
+    let s = Storage::open(&path).await.unwrap();
+    let (me, a, b) = (pk("me"), pk("a"), pk("b"));
+    let entry = |pubkey: &Pubkey| SocialGraphEntry {
+        pubkey: pubkey.clone(),
+        followed_at: 1000,
+        first_seen: 0,
+        last_seen: 0,
+        is_online: false,
+    };
+    s.follow(&me, &entry(&a)).await.unwrap();
+    s.follow(&me, &entry(&b)).await.unwrap();
+
+    // A write reports whether the stored state changed.
+    assert_eq!(s.get_follow_access(&me, &a).await.unwrap(), None);
+    assert!(!s.set_follow_access(&a, None).await.unwrap());
+    assert!(s.set_follow_access(&a, Some("pending")).await.unwrap());
+    assert!(!s.set_follow_access(&a, Some("pending")).await.unwrap());
+    assert!(s.set_follow_access(&a, Some("denied")).await.unwrap());
+    assert!(s.set_follow_access(&b, Some("refused")).await.unwrap());
+    assert!(s.set_follow_access(&b, None).await.unwrap());
+    assert_eq!(s.get_follow_access(&me, &b).await.unwrap(), None);
+
+    // It is there after the database was closed and opened again.
+    s.pool.close().await;
+    let s = Storage::open(&path).await.unwrap();
+    assert_eq!(
+        s.get_follow_access(&me, &a).await.unwrap().as_deref(),
+        Some("denied")
+    );
+
+    // The state of a user who is no longer followed is not read, and is removed at the
+    // next start of the node.
+    s.unfollow(&me, &a).await.unwrap();
+    assert_eq!(s.get_follow_access(&me, &a).await.unwrap(), None);
+    s.set_follow_access(&b, Some("refused")).await.unwrap();
+    s.delete_follow_access_of_unfollowed(&me).await.unwrap();
+    let stored: Vec<String> = sqlx::query_scalar("SELECT pubkey FROM follow_access")
+        .fetch_all(&s.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, [b.to_string()]);
+    s.pool.close().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
 async fn an_unblock_ends_the_denial_that_the_block_made() {
     let s = test_storage().await;
     let (me, r1) = (pk("me"), pk("r1"));
