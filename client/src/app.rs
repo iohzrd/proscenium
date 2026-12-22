@@ -17,6 +17,7 @@ use crate::preferences::PreferencesView;
 use crate::profile::ProfileView;
 use crate::scale::{ScaledAvatar, count_at_end, count_badge};
 use crate::scanner::Scanner;
+use crate::search::SearchView;
 use crate::servers::ServersView;
 use crate::stage::{self, LiveStage, StageIndicator, StageModel, StageView};
 use crate::thread::ThreadView;
@@ -65,6 +66,7 @@ enum Page {
     Preferences,
     Devices,
     Stage,
+    Search,
     Profile(Entity<ProfileView>),
     Thread(Entity<ThreadView>),
 }
@@ -177,10 +179,22 @@ pub fn load_held_pictures(cx: &mut App) {
     });
 }
 
-/// Load the home feed again from its newest page, after posts left it.
+/// Load the home feed again from its newest page, after posts left it, and the results
+/// of the search.
 pub fn reload_feed(cx: &mut App) {
     navigate(cx, |app, cx| {
-        app.feed.update(cx, |feed, cx| feed.reload(cx))
+        app.feed.update(cx, |feed, cx| feed.reload(cx));
+        app.search.update(cx, |search, cx| search.search(cx));
+    });
+}
+
+/// Show the search over the posts stored on the device, keeping the page to go back to.
+pub fn open_search(cx: &mut App) {
+    navigate(cx, |app, cx| {
+        app.search.update(cx, |search, cx| search.open(cx));
+        if !matches!(app.page, Page::Search) {
+            app.go(Page::Search, cx);
+        }
     });
 }
 
@@ -225,6 +239,11 @@ pub fn post_deleted(id: Id, cx: &mut App) {
                 }
             });
         }
+        app.search.update(cx, |search, cx| {
+            if search.posts_mut().remove(&id) {
+                cx.notify();
+            }
+        });
         app.activity
             .update(cx, |activity, cx| activity.post_deleted(&id, cx));
     });
@@ -302,6 +321,7 @@ pub struct AppView {
     history: Vec<Page>,
     cache: Entity<Cache>,
     feed: Entity<FeedView>,
+    search: Entity<SearchView>,
     activity: Entity<ActivityView>,
     messages: Entity<MessagesView>,
     discover: Entity<DiscoverView>,
@@ -347,6 +367,7 @@ impl AppView {
         let own = Node::global(cx).pubkey().clone();
         cache.update(cx, |cache, cx| cache.load_profiles([own], cx));
         let feed = cx.new(|cx| FeedView::new(cache.clone(), window, cx));
+        let search = cx.new(|cx| SearchView::new(cache.clone(), window, cx));
         let activity = cx.new(|cx| ActivityView::new(cache.clone(), window, cx));
         let messages = cx.new(|cx| MessagesView::new(cache.clone(), window, cx));
         let discover = cx.new(|cx| DiscoverView::new(window, cx));
@@ -408,6 +429,7 @@ impl AppView {
             ],
             cache,
             feed,
+            search,
             activity,
             messages,
             discover,
@@ -594,6 +616,11 @@ impl AppView {
     #[cfg(test)]
     pub fn follows(&self) -> &Entity<FollowsView> {
         &self.follows
+    }
+
+    #[cfg(test)]
+    pub fn search(&self) -> &Entity<SearchView> {
+        &self.search
     }
 
     #[cfg(test)]
@@ -987,6 +1014,7 @@ impl AppView {
             Page::Preferences => self.preferences.clone().into_any_element(),
             Page::Devices => self.devices.clone().into_any_element(),
             Page::Stage => self.stage_view.clone().into_any_element(),
+            Page::Search => self.search.clone().into_any_element(),
             Page::Profile(profile) => profile.clone().into_any_element(),
             Page::Thread(thread) => thread.clone().into_any_element(),
         };

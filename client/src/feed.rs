@@ -302,6 +302,13 @@ impl Render for FeedView {
                 this.child(div().text_sm().text_color(theme.danger).child(error))
             })
             .child(
+                Button::new("open-search")
+                    .label("Search")
+                    .ghost()
+                    .label_at_end(Size::Small)
+                    .on_click(|_, _, cx| crate::app::open_search(cx)),
+            )
+            .child(
                 Button::new("refresh-feed")
                     .label(if self.syncing {
                         "Syncing..."

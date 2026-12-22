@@ -12,9 +12,26 @@ pub(super) const POST_COLUMNS: &str = "id, author, content, timestamp, media_jso
 const AUTHOR_NOT_HIDDEN: &str =
     "author NOT IN (SELECT pubkey FROM moderation WHERE state='active')";
 
+/// Rows `search_posts` reads at a time.
+const SEARCH_BATCH: usize = 500;
+
 /// Predicate that selects a repost: a post with `quote_of` set, no text and no media.
 /// A post with `quote_of` and text or media is a quote.
 pub(super) const IS_PURE_REPOST: &str = "content='' AND media_json='[]'";
+
+/// A `LIKE` pattern, for `ESCAPE '\\'`, that matches the text containing `word`.
+fn like_pattern(word: &str) -> String {
+    let mut pattern = String::with_capacity(word.len() + 2);
+    pattern.push('%');
+    for c in word.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push('%');
+    pattern
+}
 
 impl Storage {
     fn row_to_post(row: &sqlx::sqlite::SqliteRow) -> Result<Post, AppError> {
@@ -103,6 +120,79 @@ impl Storage {
         }
         let rows = query.fetch_all(&self.pool).await?;
         Self::rows_to_posts(&rows)
+    }
+
+    /// Stored posts whose text contains every one of `words`, which are in lower case,
+    /// without regard to case; with `author`, only that user's posts. Without muted and
+    /// blocked authors, ordered by `(timestamp, id)` descending; `before` selects the
+    /// rows after that position in this order. Fewer than `limit` posts are returned
+    /// only when no more match.
+    ///
+    /// A word of ASCII characters is matched in SQL with `LIKE`, which ignores the case
+    /// of ASCII letters. The posts are then compared in lower case here, `SEARCH_BATCH`
+    /// rows at a time, which also ignores the case of other letters.
+    pub async fn search_posts(
+        &self,
+        words: &[String],
+        author: Option<&Pubkey>,
+        limit: usize,
+        before: Option<Cursor<'_>>,
+    ) -> Result<Vec<Post>, AppError> {
+        let limit = limit.min(super::MAX_PAGE_SIZE);
+        if words.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let patterns: Vec<String> = words
+            .iter()
+            .filter(|word| word.is_ascii())
+            .map(|word| like_pattern(word))
+            .collect();
+        // ?1 and ?2: the position to read after; ?3: the batch size; ?4: the author.
+        let mut sql = format!(
+            "SELECT {POST_COLUMNS} FROM posts
+             WHERE content != '' AND {AUTHOR_NOT_HIDDEN}
+               AND (?1 IS NULL OR (timestamp, id) < (?1, ?2))"
+        );
+        if author.is_some() {
+            sql.push_str(" AND author = ?4");
+        }
+        for ix in 0..patterns.len() {
+            sql.push_str(&format!(" AND content LIKE ?{} ESCAPE '\\'", ix + 5));
+        }
+        sql.push_str(" ORDER BY timestamp DESC, id DESC LIMIT ?3");
+
+        let mut position = before.map(|(timestamp, id)| (timestamp, id.cloned()));
+        let mut found = Vec::new();
+        loop {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(
+                    position
+                        .as_ref()
+                        .map(|(timestamp, _)| sql_timestamp(*timestamp)),
+                )
+                .bind(position.as_ref().and_then(|(_, id)| id.as_ref()))
+                .bind(SEARCH_BATCH as i64)
+                .bind(author);
+            for pattern in &patterns {
+                query = query.bind(pattern);
+            }
+            let rows = query.fetch_all(&self.pool).await?;
+            let posts = Self::rows_to_posts(&rows)?;
+            let read = posts.len();
+            position = posts.last().map(|p| (p.timestamp, Some(p.id.clone())));
+            for post in posts {
+                let text = post.content.to_lowercase();
+                if words.iter().all(|word| text.contains(word.as_str())) {
+                    found.push(post);
+                    if found.len() == limit {
+                        return Ok(found);
+                    }
+                }
+            }
+            if read < SEARCH_BATCH {
+                return Ok(found);
+            }
+        }
     }
 
     /// Remove the rows that refer to post `id`: interactions that target it and its

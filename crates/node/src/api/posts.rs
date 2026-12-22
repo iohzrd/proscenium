@@ -198,6 +198,40 @@ pub async fn get_user_posts(
     Ok(posts)
 }
 
+/// Most words of a search; the words after them are left out.
+pub const MAX_SEARCH_WORDS: usize = 8;
+
+/// Search the posts stored on this device: the posts whose text contains every word of
+/// `query`, without regard to case, newest first. With `author`, only that user's
+/// posts. The posts of muted and blocked users are left out. A query without a word
+/// finds nothing.
+/// `before` and `before_id` are the timestamp and id of the last post of the previous page.
+pub async fn search_posts(
+    state: &Arc<AppState>,
+    query: String,
+    author: Option<Pubkey>,
+    limit: Option<usize>,
+    before: Option<u64>,
+    before_id: Option<Id>,
+) -> CmdResult<Vec<Post>> {
+    let mut words: Vec<String> = Vec::new();
+    for word in query.split_whitespace().map(str::to_lowercase) {
+        if words.len() < MAX_SEARCH_WORDS && !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    let posts = state
+        .storage
+        .search_posts(
+            &words,
+            author.as_ref(),
+            limit.unwrap_or(DEFAULT_FEED_LIMIT),
+            page_cursor(before, &before_id),
+        )
+        .await?;
+    Ok(posts)
+}
+
 pub async fn get_post(state: &Arc<AppState>, id: Id) -> CmdResult<Option<Post>> {
     let post = state.storage.get_post_by_id(&id).await?;
     Ok(post)

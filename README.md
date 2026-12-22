@@ -91,6 +91,7 @@ All data is persisted in a local SQLite database. The app works offline and sync
 - Stream authentication with hash-chain + Ed25519 checkpoint signatures
 - mDNS and Mainline DHT peer discovery
 - Discovery server integration (find users, search posts, trending hashtags)
+- Search over the posts stored on the device, without a server: the posts whose text contains every word typed, in any letter case, of all stored authors or only the user's own, newest first. The posts of muted and blocked users are left out. The node reads the `posts` table for it (ASCII words narrowed in SQL with `LIKE`, every word then compared in lower case); there is no search index
 - Server management in settings (add/remove servers, register with visibility levels)
 
 **Backend state model:** Services (`GossipService`, `DmHandler`, `CallHandler`, `StageHandler`, `PeerHandler`) are cloneable handles. The network stack (endpoint, router, services) can be stopped and rebuilt in place when the identity changes (recovery, device linking). One cancellation token stops the background loops; the router is shut down on exit so peers receive a QUIC close.

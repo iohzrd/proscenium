@@ -231,6 +231,13 @@ plays through a fakesink.
   read again each time the page is shown, keeping the server shown if it is still listed;
   the view keeps its window's handle so that this reload, started by navigation, can clear
   the search input.
+- `search.rs`: the Search page, opened with Search in the feed's header and left with
+  Back: a field, All posts and My posts tabs, and a `PostList` of the posts stored on the
+  device whose text contains every word typed (`api::search_posts`), newest first, with
+  older pages loaded as it scrolls. It searches on every change of the field; a counter
+  drops the answers to earlier searches. The view lives as long as the app view, so the
+  results and the scroll position are there after a post was opened from them. A post the
+  user deleted leaves the results, and a block or mute runs the search again.
 - `servers.rs`: the Servers page, opened from Discover while no server is added
   (`app::open_servers`, keeping the page to go back to): adding a server by URL (with a
   warning for `http://`), removing one (confirmed), and a server's details: its statistics

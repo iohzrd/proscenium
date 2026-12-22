@@ -2571,6 +2571,98 @@ async fn follow_request_denied_stays_denied_until_expiry() {
     assert_eq!(outcome, FollowRequestOutcome::NewPending);
 }
 
+/// The ids of the posts a search for `words` finds, newest first.
+async fn found(s: &Storage, words: &[&str], author: Option<&Pubkey>) -> Vec<Id> {
+    let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+    let posts = s.search_posts(&words, author, 50, None).await.unwrap();
+    posts.into_iter().map(|p| p.id).collect()
+}
+
+#[tokio::test]
+async fn search_finds_the_stored_posts_that_contain_every_word() {
+    let s = test_storage().await;
+    let (ann, bea) = (pk("ann"), pk("bea"));
+    let texts = [
+        ("p1", &ann, "Rehearsal at the Old Theatre"),
+        ("p2", &bea, "the theatre is closed"),
+        ("p3", &ann, "ÜBER den Wolken"),
+        ("p4", &bea, "100% of the cast"),
+        ("p5", &ann, "a cast of 1000"),
+    ];
+    for (ix, (name, author, text)) in texts.iter().enumerate() {
+        let mut post = make_post(&id(name), author, 1_000 + ix as u64);
+        post.content = text.to_string();
+        s.insert_post(&post).await.unwrap();
+    }
+    // A repost has no text.
+    let mut repost = make_post(&id("p6"), &bea, 2_000);
+    repost.content = String::new();
+    repost.quote_of = Some(id("p1"));
+    s.insert_post(&repost).await.unwrap();
+
+    // Every word has to be there, in any case and order, newest first.
+    assert_eq!(found(&s, &["theatre"], None).await, [id("p2"), id("p1")]);
+    assert_eq!(found(&s, &["theatre", "old"], None).await, [id("p1")]);
+    assert_eq!(found(&s, &["old", "theatre"], None).await, [id("p1")]);
+    assert!(found(&s, &["theatre", "cast"], None).await.is_empty());
+    // Letters outside ASCII too.
+    assert_eq!(found(&s, &["über"], None).await, [id("p3")]);
+    assert_eq!(found(&s, &["über", "wolken"], None).await, [id("p3")]);
+    // The characters with a meaning in LIKE stand for themselves.
+    assert_eq!(found(&s, &["100%"], None).await, [id("p4")]);
+    assert!(found(&s, &["1_0"], None).await.is_empty());
+    assert!(found(&s, &["\\"], None).await.is_empty());
+    // One author's posts.
+    assert_eq!(found(&s, &["cast"], None).await, [id("p5"), id("p4")]);
+    assert_eq!(found(&s, &["cast"], Some(&ann)).await, [id("p5")]);
+    // No word finds nothing.
+    assert!(found(&s, &[], None).await.is_empty());
+
+    // A blocked or muted author's posts are left out.
+    s.mute_user(&bea).await.unwrap();
+    assert_eq!(found(&s, &["theatre"], None).await, [id("p1")]);
+}
+
+/// A search reads more rows than one batch and returns pages that follow each other.
+#[tokio::test]
+async fn search_reads_past_a_batch_and_continues_after_a_page() {
+    let s = test_storage().await;
+    let ann = pk("ann");
+    // Every 100th of 1,200 posts mentions the word; the newest has the highest number.
+    for n in 0..1_200u64 {
+        let mut post = make_post(&id(&format!("n{n:04}")), &ann, 10_000 + n);
+        post.content = if n % 100 == 0 {
+            format!("Curtain call {n}")
+        } else {
+            format!("nothing {n}")
+        };
+        s.insert_post(&post).await.unwrap();
+    }
+    let words = ["curtain".to_string()];
+    let first = s.search_posts(&words, None, 5, None).await.unwrap();
+    let numbers =
+        |posts: &[Post]| -> Vec<u64> { posts.iter().map(|p| p.timestamp - 10_000).collect() };
+    assert_eq!(numbers(&first), [1100, 1000, 900, 800, 700]);
+    let last = first.last().unwrap();
+    let second = s
+        .search_posts(&words, None, 5, Some((last.timestamp, Some(&last.id))))
+        .await
+        .unwrap();
+    assert_eq!(numbers(&second), [600, 500, 400, 300, 200]);
+    let last = second.last().unwrap();
+    let third = s
+        .search_posts(&words, None, 5, Some((last.timestamp, Some(&last.id))))
+        .await
+        .unwrap();
+    assert_eq!(numbers(&third), [100, 0]);
+
+    // A word outside ASCII is compared here only, over every batch.
+    let mut post = make_post(&id("old"), &ann, 5);
+    post.content = "Żółw".to_string();
+    s.insert_post(&post).await.unwrap();
+    assert_eq!(found(&s, &["żółw"], None).await, [id("old")]);
+}
+
 #[tokio::test]
 async fn drafts_are_kept_by_key_and_old_ones_are_deleted() {
     let s = test_storage().await;
