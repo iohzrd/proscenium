@@ -4,6 +4,7 @@
 use crate::app::{open_profile, open_servers, reload_feed};
 use crate::bridge::Node;
 use crate::scale::ScaledAvatar;
+use crate::translate::{tr, tr_key, tr_n};
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -83,7 +84,7 @@ pub struct DiscoverView {
 
 impl DiscoverView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search users..."));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Search users...")));
         let subscriptions = vec![cx.subscribe_in(
             &input,
             window,
@@ -144,7 +145,9 @@ impl DiscoverView {
                                 }
                             }
                         }
-                        Err(e) => this.error = Some(format!("Failed to load servers: {e}").into()),
+                        Err(e) => {
+                            this.error = Some(tr!("Failed to load servers: {error}", error = e))
+                        }
                     }
                     cx.notify();
                 })
@@ -211,7 +214,12 @@ impl DiscoverView {
                 if this.generation == generation && this.latest.get(key) == Some(&id) {
                     match result {
                         Ok(value) => apply(this, value),
-                        Err(e) => this.error = Some(format!("{failure}: {e}").into()),
+                        Err(e) => {
+                            this.error = Some(crate::translate::format(
+                                failure,
+                                &[("error", &e as &dyn std::fmt::Display)],
+                            ))
+                        }
                     }
                 }
                 cx.notify();
@@ -225,7 +233,7 @@ impl DiscoverView {
         let node = Node::global(cx);
         self.search_request(
             List::Users,
-            "Failed to load users",
+            tr_key!("Failed to load users: {error}"),
             move |url| {
                 node.call(move |state| async move {
                     api::server_list_users(&state, url, Some(RESULT_LIMIT), None).await
@@ -244,7 +252,7 @@ impl DiscoverView {
         let node = Node::global(cx);
         self.search_request(
             List::Posts,
-            "Failed to load posts",
+            tr_key!("Failed to load posts: {error}"),
             move |url| {
                 node.call(move |state| async move {
                     api::server_get_feed(&state, url, Some(RESULT_LIMIT), None).await
@@ -276,7 +284,7 @@ impl DiscoverView {
                 match result {
                     Ok(response) => this.trending = dedupe(response.hashtags, |t| &t.tag),
                     Err(e) => {
-                        this.error = Some(format!("Failed to load trending tags: {e}").into())
+                        this.error = Some(tr!("Failed to load trending tags: {error}", error = e))
                     }
                 }
                 cx.notify();
@@ -294,7 +302,7 @@ impl DiscoverView {
         match self.tab {
             DiscoverTab::Users => self.search_request(
                 List::Users,
-                "Search failed",
+                tr_key!("Search failed: {error}"),
                 move |url| {
                     node.call(move |state| async move {
                         api::server_search_users(&state, url, query, Some(RESULT_LIMIT)).await
@@ -305,7 +313,7 @@ impl DiscoverView {
             ),
             DiscoverTab::Posts => self.search_request(
                 List::Posts,
-                "Search failed",
+                tr_key!("Search failed: {error}"),
                 move |url| {
                     node.call(move |state| async move {
                         api::server_search_posts(&state, url, query, Some(RESULT_LIMIT), None).await
@@ -321,9 +329,9 @@ impl DiscoverView {
     fn set_tab(&mut self, tab: DiscoverTab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         let placeholder = match tab {
-            DiscoverTab::Users => "Search users...",
-            DiscoverTab::Posts => "Search posts...",
-            DiscoverTab::Trending => "Search...",
+            DiscoverTab::Users => tr!("Search users..."),
+            DiscoverTab::Posts => tr!("Search posts..."),
+            DiscoverTab::Trending => tr!("Search..."),
         };
         self.input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx)
@@ -363,7 +371,7 @@ impl DiscoverView {
             .find(|u| u.pubkey == pubkey)
             .and_then(|u| u.transport_node_id.clone());
         let Some(node_id) = node_id else {
-            self.error = Some("The server lists no Node ID for this user".into());
+            self.error = Some(tr!("The server lists no Node ID for this user"));
             cx.notify();
             return;
         };
@@ -383,14 +391,14 @@ impl DiscoverView {
                     Ok(FollowOutcome::Pending) => {
                         // A pending request stores the follow too.
                         this.followed.insert(pubkey);
-                        this.error = Some(
-                            "Follow request sent. Their posts appear once they approve it.".into(),
-                        );
+                        this.error = Some(tr!(
+                            "Follow request sent. Their posts appear once they approve it."
+                        ));
                     }
                     Ok(FollowOutcome::Denied) => {
-                        this.error = Some("Follow request denied".into());
+                        this.error = Some(tr!("Follow request denied"));
                     }
-                    Err(e) => this.error = Some(format!("Failed to update follow: {e}").into()),
+                    Err(e) => this.error = Some(tr!("Failed to update follow: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -400,11 +408,14 @@ impl DiscoverView {
     }
 
     fn unfollow(&mut self, pubkey: Pubkey, window: &mut Window, cx: &mut Context<Self>) {
+        let (unfollow, cancel) = (tr!("Unfollow"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Unfollow this user?",
-            Some("Their posts and the media of those posts will be deleted from your device."),
-            &["Unfollow", "Cancel"],
+            &tr!("Unfollow this user?"),
+            Some(&tr!(
+                "Their posts and the media of those posts will be deleted from your device."
+            )),
+            &[unfollow.as_ref(), cancel.as_ref()],
             cx,
         );
         let node = Node::global(cx);
@@ -430,7 +441,7 @@ impl DiscoverView {
                         this.followed.remove(&pubkey);
                         reload_feed(cx);
                     }
-                    Err(e) => this.error = Some(format!("Failed to unfollow: {e}").into()),
+                    Err(e) => this.error = Some(tr!("Failed to unfollow: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -454,11 +465,11 @@ impl DiscoverView {
             let target = pubkey.clone();
             let button = Button::new(SharedString::from(format!("discover-follow-{pubkey}")))
                 .label(if toggling {
-                    "..."
+                    "...".into()
                 } else if followed {
-                    "Following"
+                    tr!("Following")
                 } else {
-                    "Follow"
+                    tr!("Follow")
                 })
                 .small()
                 .disabled(toggling)
@@ -522,7 +533,7 @@ impl DiscoverView {
                             .flex_none()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} posts", user.post_count)),
+                            .child(tr_n!("{n} post", "{n} posts", n = user.post_count)),
                     ),
             )
             .children(follow)
@@ -580,7 +591,7 @@ impl DiscoverView {
 
     fn results(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let muted = cx.theme().muted_foreground;
-        let empty = |text: &'static str| {
+        let empty = |text: SharedString| {
             div()
                 .id("discover-empty")
                 .test_support()
@@ -594,12 +605,12 @@ impl DiscoverView {
                 div()
                     .p_4()
                     .text_color(muted)
-                    .child("Searching...")
+                    .child(tr!("Searching..."))
                     .into_any_element(),
             ];
         }
         match self.tab {
-            DiscoverTab::Users if self.users.is_empty() => vec![empty("No users found.")],
+            DiscoverTab::Users if self.users.is_empty() => vec![empty(tr!("No users found."))],
             DiscoverTab::Users => {
                 let own = Node::global(cx).pubkey().clone();
                 self.users
@@ -609,9 +620,9 @@ impl DiscoverView {
             }
             DiscoverTab::Posts if self.posts.is_empty() => {
                 vec![empty(if self.query(cx).is_empty() {
-                    "Search for posts above."
+                    tr!("Search for posts above.")
                 } else {
-                    "No posts found."
+                    tr!("No posts found.")
                 })]
             }
             DiscoverTab::Posts => self.posts.iter().map(|p| self.post_row(p, cx)).collect(),
@@ -619,11 +630,11 @@ impl DiscoverView {
                 div()
                     .p_4()
                     .text_color(muted)
-                    .child("Loading...")
+                    .child(tr!("Loading..."))
                     .into_any_element(),
             ],
             DiscoverTab::Trending if self.trending.is_empty() => {
-                vec![empty("No trending topics yet.")]
+                vec![empty(tr!("No trending topics yet."))]
             }
             DiscoverTab::Trending => {
                 let theme = cx.theme();
@@ -654,12 +665,11 @@ impl DiscoverView {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(format!("#{}", trend.tag)),
                                     )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(format!("{} posts", trend.post_count)),
-                                    ),
+                                    .child(div().text_xs().text_color(muted).child(tr_n!(
+                                        "{n} post",
+                                        "{n} posts",
+                                        n = trend.post_count
+                                    ))),
                             )
                             .into_any_element()
                     })
@@ -688,7 +698,7 @@ impl Render for DiscoverView {
                 div()
                     .p_4()
                     .text_color(theme.muted_foreground)
-                    .child("Loading..."),
+                    .child(tr!("Loading...")),
             );
         }
         if self.servers.is_empty() {
@@ -703,16 +713,16 @@ impl Render for DiscoverView {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("No servers added"),
+                            .child(tr!("No servers added")),
                     )
                     .child(
                         div()
                             .text_color(theme.muted_foreground)
-                            .child("Add a discovery server to discover users and content."),
+                            .child(tr!("Add a discovery server to discover users and content.")),
                     )
                     .child(
                         Button::new("open-servers")
-                            .label("Servers")
+                            .label(tr!("Servers"))
                             .small()
                             .on_click(|_, _, cx| open_servers(cx)),
                     ),
@@ -750,7 +760,11 @@ impl Render for DiscoverView {
             .child(div().flex_1().child(Input::new(&self.input)))
             .child(
                 Button::new("discover-search")
-                    .label(if self.searches > 0 { "..." } else { "Search" })
+                    .label(if self.searches > 0 {
+                        "...".into()
+                    } else {
+                        tr!("Search")
+                    })
                     .small()
                     .primary()
                     .disabled(empty_query || self.searches > 0)
@@ -760,9 +774,9 @@ impl Render for DiscoverView {
         let tabs = TabBar::new("discover-tabs")
             .underline()
             .selected_index(selected)
-            .child(Tab::new().label("Users"))
-            .child(Tab::new().label("Posts"))
-            .child(Tab::new().label("Trending"))
+            .child(Tab::new().label(tr!("Users")))
+            .child(Tab::new().label(tr!("Posts")))
+            .child(Tab::new().label(tr!("Trending")))
             .on_click(cx.listener(|this, ix: &usize, window, cx| {
                 this.set_tab(TABS[*ix], window, cx);
             }));

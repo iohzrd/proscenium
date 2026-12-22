@@ -25,6 +25,7 @@ qrcode = { version = "0.15", default-features = false, features = ["std"] }
 rand = "0.10"
 rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "qrcode"] }
 serde_json = { workspace = true }
+sys-locale = "0.3"
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "sync"] }
 url = { workspace = true }

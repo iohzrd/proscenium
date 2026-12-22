@@ -10,6 +10,7 @@ use crate::links::{ProfileLink, parse_scanned};
 use crate::post::avatar;
 use crate::scale::ScaledAvatar;
 use crate::scanner::{self, ScanEvent, Scanner, Unavailable};
+use crate::translate::{tr, tr_key, tr_n};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -85,7 +86,8 @@ pub struct FollowsView {
 
 /// Tell the user why a scan gave nothing to follow.
 fn scan_error(message: &str, window: &mut Window, cx: &mut App) {
-    let answer = window.prompt(PromptLevel::Warning, message, None, &["Close"], cx);
+    let close = tr!("Close");
+    let answer = window.prompt(PromptLevel::Warning, message, None, &[close.as_ref()], cx);
     cx.spawn(async move |_| {
         let _ = answer.await;
     })
@@ -112,8 +114,8 @@ fn dedupe<T>(list: Vec<T>, key: impl Fn(&T) -> &Pubkey) -> Vec<T> {
 
 impl FollowsView {
     pub fn new(cache: Entity<Cache>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Paste a Node ID to follow..."));
+        let input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr!("Paste a Node ID to follow...")));
         let subscriptions = vec![
             cx.observe(&cache, |_, _, cx| cx.notify()),
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
@@ -175,7 +177,7 @@ impl FollowsView {
                     Ok(value) => apply(this, value, cx),
                     Err(e) => {
                         log::warn!("{failure}: {e}");
-                        this.show(failure, true);
+                        this.show(crate::translate::text(failure), true);
                     }
                 }
                 cx.notify();
@@ -193,7 +195,7 @@ impl FollowsView {
         let fetch = Node::global(cx).call(|state| async move { api::get_follows(&state).await });
         self.load(
             fetch,
-            "Failed to load follows",
+            tr_key!("Failed to load follows"),
             |this, list, cx| {
                 this.follows = dedupe(list, |f| &f.pubkey);
                 this.load_profiles(this.follows.iter().map(|f| f.pubkey.clone()), cx);
@@ -206,7 +208,7 @@ impl FollowsView {
         let fetch = Node::global(cx).call(|state| async move { api::get_followers(&state).await });
         self.load(
             fetch,
-            "Failed to load followers",
+            tr_key!("Failed to load followers"),
             |this, list, cx| {
                 this.followers = dedupe(list, |f| &f.pubkey);
                 this.load_profiles(this.followers.iter().map(|f| f.pubkey.clone()), cx);
@@ -220,7 +222,7 @@ impl FollowsView {
             Node::global(cx).call(|state| async move { api::get_follow_requests(&state).await });
         self.load(
             fetch,
-            "Failed to load follow requests",
+            tr_key!("Failed to load follow requests"),
             |this, list, cx| {
                 this.requests = dedupe(list, |r| &r.pubkey);
                 this.load_profiles(this.requests.iter().map(|r| r.pubkey.clone()), cx);
@@ -234,7 +236,7 @@ impl FollowsView {
             Node::global(cx).call(|state| async move { api::get_muted_pubkeys(&state).await });
         self.load(
             fetch,
-            "Failed to load muted users",
+            tr_key!("Failed to load muted users"),
             |this, list, cx| {
                 this.muted = dedupe(list, |p| p);
                 this.load_profiles(this.muted.clone(), cx);
@@ -248,7 +250,7 @@ impl FollowsView {
             Node::global(cx).call(|state| async move { api::get_blocked_pubkeys(&state).await });
         self.load(
             fetch,
-            "Failed to load blocked users",
+            tr_key!("Failed to load blocked users"),
             |this, list, cx| {
                 this.blocked = dedupe(list, |p| p);
                 this.load_profiles(this.blocked.clone(), cx);
@@ -270,7 +272,7 @@ impl FollowsView {
             return;
         }
         let Ok(node_id) = node_id.parse() else {
-            self.show("A Node ID is 64 hex digits", true);
+            self.show(tr!("A Node ID is 64 hex digits"), true);
             cx.notify();
             return;
         };
@@ -301,22 +303,22 @@ impl FollowsView {
                 this.adding = false;
                 let clear = match result {
                     Ok(FollowOutcome::Followed) => {
-                        this.show("Followed", false);
+                        this.show(tr!("Followed"), false);
                         true
                     }
                     Ok(FollowOutcome::Pending) => {
                         this.show(
-                            "Follow request sent. Their posts appear once they approve it.",
+                            tr!("Follow request sent. Their posts appear once they approve it."),
                             false,
                         );
                         true
                     }
                     Ok(FollowOutcome::Denied) => {
-                        this.show("Follow request denied", true);
+                        this.show(tr!("Follow request denied"), true);
                         false
                     }
                     Err(e) => {
-                        this.show(format!("Error: {e}"), true);
+                        this.show(tr!("Error: {error}", error = e), true);
                         false
                     }
                 };
@@ -339,7 +341,7 @@ impl FollowsView {
         if self.scan.is_some() {
             return;
         }
-        let scanner = cx.new(|cx| Scanner::new("Point camera at a QR code", cx));
+        let scanner = cx.new(|cx| Scanner::new(tr!("Point camera at a QR code"), cx));
         let events = cx.subscribe_in(
             &scanner,
             window,
@@ -349,10 +351,10 @@ impl FollowsView {
                 match event {
                     ScanEvent::Scanned(text) => this.scanned(text, window, cx),
                     ScanEvent::Unavailable(Unavailable::Denied) => {
-                        scan_error("Camera permission denied", window, cx)
+                        scan_error(&tr!("Camera permission denied"), window, cx)
                     }
                     ScanEvent::Unavailable(Unavailable::Error(e)) => {
-                        scan_error(&format!("Scan error: {e}"), window, cx)
+                        scan_error(&tr!("Scan error: {error}", error = e), window, cx)
                     }
                     ScanEvent::Cancel => {}
                 }
@@ -366,7 +368,7 @@ impl FollowsView {
     /// the user that the node knows; then ask whether to follow.
     fn scanned(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ProfileLink { pubkey, transport }) = parse_scanned(text) else {
-            scan_error("The scanned code is not an invite link.", window, cx);
+            scan_error(&tr!("The scanned code is not an invite link."), window, cx);
             return;
         };
         haptics::success(cx);
@@ -385,7 +387,10 @@ impl FollowsView {
             let _ = this.update_in(cx, |this, window, cx| match node_id {
                 Some(node_id) => this.confirm_scanned(pubkey, node_id, window, cx),
                 _ => {
-                    this.show("The code does not contain a Node ID for this user", true);
+                    this.show(
+                        tr!("The code does not contain a Node ID for this user"),
+                        true,
+                    );
                     cx.notify();
                 }
             });
@@ -401,8 +406,10 @@ impl FollowsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        const HINT: &str = "Compare it with the key the user shows on their profile. The \
-                            follow is rejected if the scanned device reports another key.";
+        let hint = tr!(
+            "Compare it with the key the user shows on their profile. The \
+             follow is rejected if the scanned device reports another key."
+        );
         let name = self
             .cache
             .read(cx)
@@ -412,14 +419,15 @@ impl FollowsView {
         // In groups, which are easier to compare, and which a narrow prompt can wrap.
         let key = grouped(&pubkey.to_string());
         let detail = match name {
-            Some(name) => format!("{name}\n{key}\n\n{HINT}"),
-            None => format!("{key}\n\n{HINT}"),
+            Some(name) => format!("{name}\n{key}\n\n{hint}"),
+            None => format!("{key}\n\n{hint}"),
         };
+        let (follow, cancel) = (tr!("Follow"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Info,
-            "Follow the user with this public key?",
+            &tr!("Follow the user with this public key?"),
             Some(&detail),
-            &["Follow", "Cancel"],
+            &[follow.as_ref(), cancel.as_ref()],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -435,11 +443,15 @@ impl FollowsView {
 
     /// Unfollow `pubkey` once the user confirms; their posts leave storage and the feed.
     fn unfollow(&mut self, pubkey: Pubkey, window: &mut Window, cx: &mut Context<Self>) {
+        let (unfollow, cancel) = (tr!("Unfollow"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Unfollow this user?",
-            Some("Their posts and the media of those posts will be deleted from your device."),
-            &["Unfollow", "Cancel"],
+            &tr!("Unfollow this user?"),
+            Some(
+                tr!("Their posts and the media of those posts will be deleted from your device.")
+                    .as_ref(),
+            ),
+            &[unfollow.as_ref(), cancel.as_ref()],
             cx,
         );
         let node = Node::global(cx);
@@ -456,7 +468,7 @@ impl FollowsView {
                         this.load_follows(cx);
                         reload_feed(cx);
                     }
-                    Err(e) => this.show(format!("Error: {e}"), true),
+                    Err(e) => this.show(tr!("Error: {error}", error = e), true),
                 }
                 cx.notify();
             });
@@ -478,9 +490,16 @@ impl FollowsView {
             let result = decide.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(true) => this.show(if approve { "Approved" } else { "Denied" }, false),
-                    Ok(false) => this.show("The request is no longer pending", true),
-                    Err(e) => this.show(format!("Error: {e}"), true),
+                    Ok(true) => this.show(
+                        if approve {
+                            tr!("Approved")
+                        } else {
+                            tr!("Denied")
+                        },
+                        false,
+                    ),
+                    Ok(false) => this.show(tr!("The request is no longer pending"), true),
+                    Err(e) => this.show(tr!("Error: {error}", error = e), true),
                 }
                 this.load_requests(cx);
                 if approve {
@@ -519,7 +538,7 @@ impl FollowsView {
                         }
                         reload_feed(cx);
                     }
-                    Err(e) => this.show(format!("Error: {e}"), true),
+                    Err(e) => this.show(tr!("Error: {error}", error = e), true),
                 }
                 cx.notify();
             });
@@ -531,14 +550,18 @@ impl FollowsView {
     /// confirms.
     fn delete_content(&mut self, pubkey: Pubkey, window: &mut Window, cx: &mut Context<Self>) {
         self.notice = None;
+        let (delete, cancel) = (tr!("Delete"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Delete this user's posts?",
+            &tr!("Delete this user's posts?"),
             Some(
-                "Their posts, the media of those posts, their likes and their profile \
-                 picture are deleted from this device.",
+                tr!(
+                    "Their posts, the media of those posts, their likes and their profile \
+                     picture are deleted from this device."
+                )
+                .as_ref(),
             ),
-            &["Delete", "Cancel"],
+            &[delete.as_ref(), cancel.as_ref()],
             cx,
         );
         let node = Node::global(cx);
@@ -553,9 +576,11 @@ impl FollowsView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(1) => this.show("Deleted 1 post".to_string(), false),
-                    Ok(posts) => this.show(format!("Deleted {posts} posts"), false),
-                    Err(e) => this.show(format!("Error: {e}"), true),
+                    Ok(posts) => this.show(
+                        tr_n!("Deleted {n} post", "Deleted {n} posts", n = posts),
+                        false,
+                    ),
+                    Err(e) => this.show(tr!("Error: {error}", error = e), true),
                 }
                 cx.notify();
             });
@@ -644,7 +669,11 @@ impl FollowsView {
                                         } else {
                                             theme.muted_foreground
                                         })
-                                        .child(if online { "online" } else { "offline" }),
+                                        .child(if online {
+                                            tr!("online")
+                                        } else {
+                                            tr!("offline")
+                                        }),
                                 )
                             }),
                     ),
@@ -657,14 +686,18 @@ impl FollowsView {
         let copied = self.copied.as_ref() == Some(pubkey);
         let target = pubkey.clone();
         Button::new(SharedString::from(format!("{list}-copy-{pubkey}")))
-            .label(if copied { "Copied!" } else { "Copy key" })
+            .label(if copied {
+                tr!("Copied!")
+            } else {
+                tr!("Copy key")
+            })
             .small()
             .outline()
             .on_click(cx.listener(move |this, _, _, cx| this.copy(target.clone(), cx)))
             .into_any_element()
     }
 
-    fn empty(text: &'static str, cx: &Context<Self>) -> AnyElement {
+    fn empty(text: SharedString, cx: &Context<Self>) -> AnyElement {
         div()
             .p_4()
             .text_color(cx.theme().muted_foreground)
@@ -682,7 +715,7 @@ impl FollowsView {
             .when(scanner::available(cx), |row| {
                 row.child(
                     Button::new("scan-node")
-                        .label("Scan")
+                        .label(tr!("Scan"))
                         .small()
                         .outline()
                         .on_click(cx.listener(|this, _, window, cx| this.scan(window, cx))),
@@ -691,9 +724,9 @@ impl FollowsView {
             .child(
                 Button::new("follow-node")
                     .label(if self.adding {
-                        "Following..."
+                        tr!("Following...")
                     } else {
-                        "Follow"
+                        tr!("Follow")
                     })
                     .small()
                     .primary()
@@ -708,7 +741,7 @@ impl FollowsView {
             let pubkey = follow.pubkey.clone();
             let unfollow =
                 Button::new(SharedString::from(format!("unfollow-{pubkey}")))
-                    .label("Unfollow")
+                    .label(tr!("Unfollow"))
                     .small()
                     .danger()
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -720,7 +753,7 @@ impl FollowsView {
         }
         if self.follows.is_empty() {
             rows.push(Self::empty(
-                "Not following anyone yet. Paste a Node ID above to follow someone!",
+                tr!("Not following anyone yet. Paste a Node ID above to follow someone!"),
                 cx,
             ));
         }
@@ -741,7 +774,7 @@ impl FollowsView {
         }
         if rows.is_empty() {
             rows.push(Self::empty(
-                "No followers yet. Share your Node ID for others to follow you!",
+                tr!("No followers yet. Share your Node ID for others to follow you!"),
                 cx,
             ));
         }
@@ -758,7 +791,7 @@ impl FollowsView {
                     if approve { "approve" } else { "deny" },
                     request.pubkey
                 )))
-                .label(if approve { "Approve" } else { "Deny" })
+                .label(if approve { tr!("Approve") } else { tr!("Deny") })
                 .small()
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.decide(pubkey.clone(), approve, cx)),
@@ -774,7 +807,7 @@ impl FollowsView {
             rows.push(self.person("requests", &request.pubkey, None, actions, cx));
         }
         if rows.is_empty() {
-            rows.push(Self::empty("No pending follow requests.", cx));
+            rows.push(Self::empty(tr!("No pending follow requests."), cx));
         }
         let theme = cx.theme();
         let resolved: Vec<AnyElement> = self
@@ -791,12 +824,17 @@ impl FollowsView {
                         "denied" => theme.danger,
                         _ => theme.muted_foreground,
                     })
-                    .child(request.status.clone())
+                    .child(match request.status.as_str() {
+                        "approved" => tr!("approved"),
+                        "denied" => tr!("denied"),
+                        other => SharedString::from(other.to_string()),
+                    })
                     .into_any_element();
                 self.person("resolved", &request.pubkey, None, vec![status], cx)
             })
             .collect();
-        rows.extend(self.section(Section::Resolved, "Resolved", resolved, cx));
+        let title = tr!("Resolved ({count})", count = resolved.len());
+        rows.extend(self.section(Section::Resolved, title, resolved, cx));
         rows
     }
 
@@ -804,7 +842,7 @@ impl FollowsView {
     fn section(
         &self,
         section: Section,
-        title: &str,
+        title: SharedString,
         rows: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -827,7 +865,7 @@ impl FollowsView {
                         .text_color(theme.muted_foreground)
                         .cursor_pointer()
                         .hover(|style| style.text_color(theme.foreground))
-                        .child(format!("{title} ({})", rows.len()))
+                        .child(title)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.open_sections.remove(key) {
                                 this.open_sections.insert(key);
@@ -843,29 +881,28 @@ impl FollowsView {
     /// The muted or blocked users, with a button that lifts it; a blocked user also has
     /// one that deletes what this device stores of them.
     fn moderated(&self, section: Section, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (pubkeys, title, action) = match section {
-            Section::Blocked => (&self.blocked, "Blocked", "Unblock"),
-            _ => (&self.muted, "Muted", "Unmute"),
+        let (pubkeys, action, label) = match section {
+            Section::Blocked => (&self.blocked, "unblock", tr!("Unblock")),
+            _ => (&self.muted, "unmute", tr!("Unmute")),
         };
-        let rows = pubkeys
+        let rows: Vec<AnyElement> = pubkeys
             .iter()
             .map(|pubkey| {
                 let target = pubkey.clone();
-                let button = Button::new(SharedString::from(format!(
-                    "{}-{pubkey}",
-                    action.to_lowercase()
-                )))
-                .label(action)
-                .small()
-                .outline()
-                .on_click(cx.listener(move |this, _, _, cx| this.lift(target.clone(), section, cx)))
-                .into_any_element();
+                let button = Button::new(SharedString::from(format!("{action}-{pubkey}")))
+                    .label(label.clone())
+                    .small()
+                    .outline()
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.lift(target.clone(), section, cx)),
+                    )
+                    .into_any_element();
                 let mut actions = Vec::new();
                 if section == Section::Blocked {
                     let target = pubkey.clone();
                     actions.push(
                         Button::new(SharedString::from(format!("delete-posts-{pubkey}")))
-                            .label("Delete posts")
+                            .label(tr!("Delete posts"))
                             .small()
                             .outline()
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -878,6 +915,10 @@ impl FollowsView {
                 self.person(section.key(), pubkey, None, actions, cx)
             })
             .collect();
+        let title = match section {
+            Section::Blocked => tr!("Blocked ({count})", count = rows.len()),
+            _ => tr!("Muted ({count})", count = rows.len()),
+        };
         self.section(section, title, rows, cx)
     }
 
@@ -899,12 +940,12 @@ impl Render for FollowsView {
         let tabs = TabBar::new("follows-tabs")
             .underline()
             .selected_index(selected)
-            .child(Tab::new().label(format!("Following ({})", self.follows.len())))
-            .child(Tab::new().label(format!("Followers ({})", self.followers.len())))
+            .child(Tab::new().label(tr!("Following ({count})", count = self.follows.len())))
+            .child(Tab::new().label(tr!("Followers ({count})", count = self.followers.len())))
             .child(Tab::new().label(if pending > 0 {
-                format!("Requests ({pending})")
+                tr!("Requests ({count})", count = pending)
             } else {
-                "Requests".to_string()
+                tr!("Requests")
             }))
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
                 this.set_tab(TABS[*ix], cx);

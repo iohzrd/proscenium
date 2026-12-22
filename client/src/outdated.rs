@@ -2,6 +2,7 @@
 //! version whose schema this version does not upgrade (`AppError::OutdatedDatabase`): it
 //! offers to set the database aside and start with an empty one, or to quit.
 
+use crate::translate::tr;
 use crate::{Started, start_node};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
@@ -94,7 +95,7 @@ impl Render for OutdatedDatabaseView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("This database is from an earlier version"),
+                            .child(tr!("This database is from an earlier version")),
                     )
                     .child(
                         div()
@@ -102,13 +103,13 @@ impl Render for OutdatedDatabaseView {
                             .test_support()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(
+                            .child(tr!(
                                 "This version of Proscenium cannot upgrade the database an \
                                  earlier version left on this device. Start fresh moves it into \
                                  a folder in the data directory and starts with an empty one. \
                                  Your identity is kept; posts, follows, messages and settings \
-                                 stored on this device are not carried over.",
-                            ),
+                                 stored on this device are not carried over."
+                            )),
                     )
                     .child(
                         div()
@@ -133,16 +134,16 @@ impl Render for OutdatedDatabaseView {
                             .justify_end()
                             .child(
                                 Button::new("outdated-quit")
-                                    .label("Quit")
+                                    .label(tr!("Quit"))
                                     .outline()
                                     .on_click(|_, _, cx| cx.quit()),
                             )
                             .child(
                                 Button::new("outdated-start-fresh")
                                     .label(if self.starting {
-                                        "Starting..."
+                                        tr!("Starting...")
                                     } else {
-                                        "Start fresh"
+                                        tr!("Start fresh")
                                     })
                                     .primary()
                                     .disabled(self.starting)

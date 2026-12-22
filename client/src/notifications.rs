@@ -7,6 +7,7 @@
 //! the same peer replaces it where the platform supports that (Android).
 
 use crate::bridge::Node;
+use crate::translate::tr;
 use gpui_kit::{App, SystemNotification};
 use node::api;
 use protocol::{Post, Pubkey, StoredMessage, short_id, truncate_chars};
@@ -35,9 +36,9 @@ pub fn init(cx: &mut App) {
 /// outside the app.
 pub fn message(from: Pubkey, message: &StoredMessage, stranger: bool, cx: &mut App) {
     let body = if stranger {
-        "New message request".to_string()
+        tr!("New message request").to_string()
     } else {
-        excerpt(&message.content, "Sent a message")
+        excerpt(&message.content, &tr!("Sent a message"))
     };
     let tag = format!("message-{from}");
     show(from, |name| name, tag, body, cx);
@@ -45,11 +46,11 @@ pub fn message(from: Pubkey, message: &StoredMessage, stranger: bool, cx: &mut A
 
 /// Notify of `post`, which mentions the user.
 pub fn mention(post: &Post, cx: &mut App) {
-    let body = excerpt(&post.content, "Mentioned you in a post");
+    let body = excerpt(&post.content, &tr!("Mentioned you in a post"));
     let tag = format!("mention-{}", post.id);
     show(
         post.author.clone(),
-        |name| format!("{name} mentioned you"),
+        |name| tr!("{name} mentioned you", name = name).to_string(),
         tag,
         body,
         cx,
@@ -75,10 +76,11 @@ fn show(
     let node = Node::global(cx);
     let own = node.pubkey().clone();
     let short = short_id(&pubkey).to_string();
+    let you = tr!("You");
     // "You", the stored profile's name, or the short id.
     let name = node.call(move |state| async move {
         if pubkey == own {
-            return Ok("You".to_string());
+            return Ok(you.to_string());
         }
         Ok(
             match api::get_remote_profile(&state, pubkey.clone()).await {

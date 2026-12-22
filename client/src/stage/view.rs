@@ -6,6 +6,7 @@ use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::post::avatar;
 use crate::scale::ScaledAvatar;
+use crate::translate::{tr, tr_key, tr_n};
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -71,9 +72,10 @@ impl StageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Stage title"));
-        let ticket = cx.new(|cx| InputState::new(window, cx).placeholder("Paste invite ticket"));
-        let chat = cx.new(|cx| InputState::new(window, cx).placeholder("Chat..."));
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Stage title")));
+        let ticket =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Paste invite ticket")));
+        let chat = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Chat...")));
         let subscriptions =
             vec![
                 cx.observe(&model, |this, model, cx| {
@@ -138,8 +140,8 @@ impl StageView {
             .update(cx, |input, cx| input.set_value(ticket, window, cx));
     }
 
-    pub(super) fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
-        self.toast = Some(text.into());
+    pub(super) fn show_toast(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        self.toast = Some(text);
         self._toast_reset = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TOAST_DURATION).await;
             let _ = this.update(cx, |this, cx| {
@@ -150,7 +152,7 @@ impl StageView {
         cx.notify();
     }
 
-    /// Run a command of the room; a failure is shown as `failure` and the error.
+    /// Run a command of the room; a failure is shown as `failure` with its `{error}`.
     pub(super) fn run<T: 'static>(
         &mut self,
         failure: &'static str,
@@ -162,8 +164,14 @@ impl StageView {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(e) = &result {
-                    log::warn!("{failure}: {e}");
-                    this.show_toast(format!("{failure}: {e}"), cx);
+                    log::warn!("{}", failure.replace("{error}", &e.to_string()));
+                    this.show_toast(
+                        crate::translate::format(
+                            failure,
+                            &[("error", e as &dyn std::fmt::Display)],
+                        ),
+                        cx,
+                    );
                 }
                 done(this, result.is_ok(), cx);
                 cx.notify();
@@ -229,9 +237,9 @@ impl StageView {
     pub(super) fn exit(&mut self, end: bool, cx: &mut Context<Self>) {
         let task = self.model.update(cx, |model, cx| model.exit(end, cx));
         let failure = if end {
-            "Failed to end the stage"
+            tr_key!("Failed to end the stage: {error}")
         } else {
-            "Failed to leave the stage"
+            tr_key!("Failed to leave the stage: {error}")
         };
         self.run(
             failure,
@@ -261,7 +269,7 @@ impl StageView {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(e) = result {
-                    this.show_toast(format!("Message not sent: {e}"), cx);
+                    this.show_toast(tr!("Message not sent: {error}", error = e), cx);
                     // The text is put back unless the user typed something meanwhile.
                     if chat.read(cx).value().is_empty() {
                         chat.update(cx, |input, cx| input.set_value(text, window, cx));
@@ -276,7 +284,12 @@ impl StageView {
         let task = Node::global(cx)
             .call(move |state| async move { api::stage_send_reaction(&state, emoji.into()).await });
         let task = cx.background_spawn(task);
-        self.run("Reaction not sent", task, |_, _, _| {}, cx);
+        self.run(
+            tr_key!("Reaction not sent: {error}"),
+            task,
+            |_, _, _| {},
+            cx,
+        );
     }
 
     /// Run a host or co-host command for `pubkey`, then close its actions.
@@ -315,7 +328,7 @@ impl StageView {
 
     pub(super) fn copy(&mut self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.show_toast("Copied".into(), cx);
+        self.show_toast(tr!("Copied"), cx);
     }
 
     pub(super) fn landing(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -330,7 +343,7 @@ impl StageView {
             .error
             .clone()
             .or_else(|| self.model.read(cx).notice.clone());
-        let card = |heading: &'static str| {
+        let card = |heading: SharedString| {
             v_flex()
                 .flex_1()
                 .min_w(rems(13.75))
@@ -351,12 +364,12 @@ impl StageView {
                 div()
                     .text_2xl()
                     .font_weight(FontWeight::BOLD)
-                    .child("Stage"),
+                    .child(tr!("Stage")),
             )
             .child(
                 div()
                     .text_color(muted)
-                    .child("Live audio rooms for your community"),
+                    .child(tr!("Live audio rooms for your community")),
             )
             .when_some(error, |page, error| {
                 page.child(
@@ -374,14 +387,14 @@ impl StageView {
                     .flex_wrap()
                     .items_start()
                     .child(
-                        card("Create a Stage")
+                        card(tr!("Create a Stage"))
                             .child(Input::new(&self.title).disabled(self.busy))
                             .child(
                                 Button::new("create-stage")
                                     .label(if self.busy {
-                                        "Creating..."
+                                        tr!("Creating...")
                                     } else {
-                                        "Create Stage"
+                                        tr!("Create Stage")
                                     })
                                     .primary()
                                     .disabled(self.busy || title_empty)
@@ -391,14 +404,14 @@ impl StageView {
                             ),
                     )
                     .child(
-                        card("Join a Stage")
+                        card(tr!("Join a Stage"))
                             .child(Input::new(&self.ticket).disabled(self.busy))
                             .child(
                                 Button::new("join-stage")
                                     .label(if self.busy {
-                                        "Joining..."
+                                        tr!("Joining...")
                                     } else {
-                                        "Join Stage"
+                                        tr!("Join Stage")
                                     })
                                     .primary()
                                     .disabled(self.busy || ticket_empty)
@@ -416,7 +429,7 @@ impl StageView {
                             div()
                                 .text_sm()
                                 .text_color(muted)
-                                .child("Share this invite ticket:"),
+                                .child(tr!("Share this invite ticket:")),
                         )
                         .child(
                             h_flex()
@@ -433,7 +446,7 @@ impl StageView {
                                 )
                                 .child(
                                     Button::new("copy-ticket")
-                                        .label("Copy")
+                                        .label(tr!("Copy"))
                                         .small()
                                         .outline()
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -465,8 +478,8 @@ impl StageView {
         let pubkey = participant.pubkey.clone();
         let silent = participant.self_muted || participant.host_muted;
         let pip = match participant.role {
-            StageRole::Host => Some("H"),
-            StageRole::CoHost => Some("C"),
+            StageRole::Host => Some(tr!("H")),
+            StageRole::CoHost => Some(tr!("C")),
             _ => None,
         };
         v_flex()
@@ -501,7 +514,7 @@ impl StageView {
                                 .test_support()
                                 .text_xs()
                                 .text_color(danger)
-                                .child("muted"),
+                                .child(tr!("muted")),
                         )
                     }),
             )
@@ -574,7 +587,7 @@ impl StageView {
         let speaker_pictures: Vec<Avatar> = speakers.iter().map(|p| picture(p)).collect();
         let hand_pictures: Vec<Avatar> = hands.iter().map(|p| picture(p)).collect();
         let count = stage.participants.len();
-        let section = |label: String| {
+        let section = |label: SharedString| {
             div()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -601,7 +614,7 @@ impl StageView {
                         .when_some(stage.ticket.clone().filter(|_| is_host), |row, ticket| {
                             row.child(
                                 Button::new("stage-invite")
-                                    .label("Invite")
+                                    .label(tr!("Invite"))
                                     .xsmall()
                                     .outline()
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -616,10 +629,11 @@ impl StageView {
                         .test_support()
                         .text_sm()
                         .text_color(muted)
-                        .child(format!(
-                            "{count} participant{} · {:?}",
-                            if count == 1 { "" } else { "s" },
-                            stage.my_role
+                        .child(tr_n!(
+                            "{n} participant · {role}",
+                            "{n} participants · {role}",
+                            n = count,
+                            role = role_label(stage.my_role)
                         )),
                 )
                 .when(stage.relaying, |header| {
@@ -629,10 +643,10 @@ impl StageView {
                             .test_support()
                             .text_xs()
                             .text_color(muted)
-                            .child(
+                            .child(tr!(
                                 "Your device passes the stage audio on to listeners the host \
-                                 has no room for.",
-                            ),
+                                 has no room for."
+                            )),
                     )
                 });
 
@@ -645,11 +659,11 @@ impl StageView {
             .flex_1()
             .min_w_0()
             .gap_4()
-            .child(section(format!("On Stage ({})", speakers.len())))
+            .child(section(tr!("On Stage ({count})", count = speakers.len())))
             .child(h_flex().gap_2().flex_wrap().children(speaker_cards));
         if !hands.is_empty() {
             main =
-                main.child(section(format!("Raised Hands ({})", hands.len())))
+                main.child(section(tr!("Raised Hands ({count})", count = hands.len())))
                     .child(
                         v_flex()
                             .gap_1()
@@ -674,13 +688,13 @@ impl StageView {
                                                 "promote-hand-{}",
                                                 p.pubkey
                                             )))
-                                            .label("Promote")
+                                            .label(tr!("Promote"))
                                             .xsmall()
                                             .primary()
                                             .flex_shrink_0()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.moderate(
-                                                    "Promote failed",
+                                                    tr_key!("Promote failed: {error}"),
                                                     |state, pubkey| {
                                                         Box::pin(async move {
                                                             api::stage_promote_speaker(
@@ -700,7 +714,7 @@ impl StageView {
         }
         if !listeners.is_empty() {
             main = main
-                .child(section(format!("Listeners ({})", listeners.len())))
+                .child(section(tr!("Listeners ({count})", count = listeners.len())))
                 .child(
                     h_flex()
                         .gap_2()
@@ -733,7 +747,7 @@ impl StageView {
                                             .flex_none()
                                             .text_xs()
                                             .text_color(accent)
-                                            .child("hand"),
+                                            .child(tr!("hand")),
                                     )
                                 })
                                 .on_click(
@@ -751,7 +765,7 @@ impl StageView {
                     .test_support()
                     .text_sm()
                     .text_color(muted)
-                    .child("No messages yet")
+                    .child(tr!("No messages yet"))
                     .into_any_element(),
             ]
         } else {
@@ -810,7 +824,7 @@ impl StageView {
                     .child(div().flex_1().child(Input::new(&self.chat)))
                     .child(
                         Button::new("chat-send")
-                            .label("Send")
+                            .label(tr!("Send"))
                             .small()
                             .disabled(chat_empty)
                             .on_click(
@@ -822,29 +836,43 @@ impl StageView {
         let voice = if speaking {
             if host_muted {
                 Button::new("stage-muted-by-host")
-                    .label("Muted by host")
+                    .label(tr!("Muted by host"))
                     .outline()
                     .disabled(true)
             } else {
                 Button::new("stage-mute")
-                    .label(if stage.self_muted { "Unmute" } else { "Mute" })
+                    .label(if stage.self_muted {
+                        tr!("Unmute")
+                    } else {
+                        tr!("Mute")
+                    })
                     .outline()
                     .on_click(cx.listener(|this, _, _, cx| {
                         let task = this.model.update(cx, |model, cx| model.toggle_mute(cx));
-                        this.run("Failed to change mute state", task, |_, _, _| {}, cx);
+                        this.run(
+                            tr_key!("Failed to change mute state: {error}"),
+                            task,
+                            |_, _, _| {},
+                            cx,
+                        );
                     }))
             }
         } else {
             Button::new("stage-hand")
                 .label(if stage.hand_raised {
-                    "Lower Hand"
+                    tr!("Lower Hand")
                 } else {
-                    "Raise Hand"
+                    tr!("Raise Hand")
                 })
                 .outline()
                 .on_click(cx.listener(|this, _, _, cx| {
                     let task = this.model.update(cx, |model, cx| model.toggle_hand(cx));
-                    this.run("Failed to change hand state", task, |_, _, _| {}, cx);
+                    this.run(
+                        tr_key!("Failed to change hand state: {error}"),
+                        task,
+                        |_, _, _| {},
+                        cx,
+                    );
                 }))
         };
         let reaction_buttons = h_flex().flex_1().justify_center().gap_1().children(
@@ -858,12 +886,12 @@ impl StageView {
         );
         let exit = if is_host {
             Button::new("stage-end")
-                .label("End Stage")
+                .label(tr!("End Stage"))
                 .danger()
                 .on_click(cx.listener(|this, _, _, cx| this.exit(true, cx)))
         } else {
             Button::new("stage-leave")
-                .label("Leave")
+                .label(tr!("Leave"))
                 .danger()
                 .on_click(cx.listener(|this, _, _, cx| this.exit(false, cx)))
         };
@@ -978,7 +1006,7 @@ impl StageView {
         let (background, border) = (theme.background, theme.border);
         let pubkey = target.pubkey.clone();
         let action = |id: &'static str,
-                      label: &'static str,
+                      label: SharedString,
                       failure: &'static str,
                       command: fn(
             std::sync::Arc<node::AppState>,
@@ -1001,8 +1029,8 @@ impl StageView {
             StageRole::Listener => {
                 list = list.child(action(
                     "action-promote",
-                    "Promote to Speaker",
-                    "Promote failed",
+                    tr!("Promote to Speaker"),
+                    tr_key!("Promote failed: {error}"),
                     |state, pubkey| {
                         Box::pin(async move { api::stage_promote_speaker(&state, pubkey).await })
                     },
@@ -1012,8 +1040,8 @@ impl StageView {
             StageRole::Speaker => {
                 list = list.child(action(
                     "action-demote",
-                    "Demote to Listener",
-                    "Demote failed",
+                    tr!("Demote to Listener"),
+                    tr_key!("Demote failed: {error}"),
                     |state, pubkey| {
                         Box::pin(async move { api::stage_demote_speaker(&state, pubkey).await })
                     },
@@ -1025,7 +1053,7 @@ impl StageView {
         if speaks {
             list = list.child(if target.host_muted {
                 Button::new("action-mute")
-                    .label("Muted by host")
+                    .label(tr!("Muted by host"))
                     .small()
                     .ghost()
                     .w_full()
@@ -1033,8 +1061,8 @@ impl StageView {
             } else {
                 action(
                     "action-mute",
-                    "Mute microphone",
-                    "Mute failed",
+                    tr!("Mute microphone"),
+                    tr_key!("Mute failed: {error}"),
                     |state, pubkey| {
                         Box::pin(async move { api::stage_mute_speaker(&state, pubkey).await })
                     },
@@ -1046,8 +1074,8 @@ impl StageView {
             list = list.child(
                 action(
                     "action-kick",
-                    "Remove from stage",
-                    "Kick failed",
+                    tr!("Remove from stage"),
+                    tr_key!("Kick failed: {error}"),
                     |state, pubkey| Box::pin(async move { api::stage_kick(&state, pubkey).await }),
                     cx,
                 )
@@ -1056,15 +1084,15 @@ impl StageView {
             list = list.child(if self.confirming_ban {
                 action(
                     "action-ban-confirm",
-                    "Confirm ban: cannot rejoin this stage",
-                    "Ban failed",
+                    tr!("Confirm ban: cannot rejoin this stage"),
+                    tr_key!("Ban failed: {error}"),
                     |state, pubkey| Box::pin(async move { api::stage_ban(&state, pubkey).await }),
                     cx,
                 )
                 .danger()
             } else {
                 Button::new("action-ban")
-                    .label("Ban from stage")
+                    .label(tr!("Ban from stage"))
                     .small()
                     .ghost()
                     .w_full()
@@ -1102,7 +1130,7 @@ impl StageView {
                     )
                     .child(
                         Button::new("action-close")
-                            .label("Close")
+                            .label(tr!("Close"))
                             .ghost()
                             .label_at_end(Size::XSmall)
                             .on_click(cx.listener(|this, _, _, cx| {

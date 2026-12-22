@@ -69,6 +69,7 @@ All data is persisted in a local SQLite database. The app works offline and sync
 - Links to posts and profiles: Copy link gives the address of the page on a discovery server that shows it, which opens in any browser and offers "Open in app", or else a `proscenium://` link. With more than one server, the user can choose on the Servers page which one the links name first
 - Report on the posts and profiles of others, in the Android and iOS builds (the desktop builds leave it to the server's web form): a reason is sent, with the user's key and the post's id, to the discovery server chosen for links, else the first added, else `https://discovery.identia.app`; the dialog then offers to block the user. Not offered while the own profile is Private and no server is added
 - First-run onboarding flow
+- Prepared for translation: the client's texts go through one lookup with the English text as the key (`client/src/translate.rs`), and `client/locales/en.json` lists them all. No translation is included yet
 - Inline reply context showing parent post preview
 - Image lightbox for fullscreen viewing
 - File downloads for non-media attachments

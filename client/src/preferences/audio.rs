@@ -4,6 +4,7 @@
 use super::PreferencesView;
 use crate::audio_route::AudioRoute;
 use crate::bridge::Node;
+use crate::translate::tr;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::searchable_list::{SearchableListDelegate, SearchableListItem};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -43,12 +44,12 @@ impl SearchableListItem for DeviceChoice {
 fn device_choices(devices: &[Device], stored: Option<&String>) -> Vec<DeviceChoice> {
     let mut choices = vec![DeviceChoice {
         name: String::new(),
-        label: "System default".into(),
+        label: tr!("System default"),
     }];
     choices.extend(devices.iter().map(|(name, default)| DeviceChoice {
         name: name.clone(),
         label: if *default {
-            format!("{name} (default)").into()
+            tr!("{name} (default)", name = name)
         } else {
             name.clone().into()
         },
@@ -56,7 +57,7 @@ fn device_choices(devices: &[Device], stored: Option<&String>) -> Vec<DeviceChoi
     if let Some(saved) = stored.filter(|saved| !devices.iter().any(|(name, _)| name == *saved)) {
         choices.push(DeviceChoice {
             name: saved.clone(),
-            label: format!("{saved} (not connected)").into(),
+            label: tr!("{name} (not connected)", name = saved),
         });
     }
     choices
@@ -73,7 +74,7 @@ struct DeviceSelect {
 /// not open; it is disabled until the stored devices are read, so it opens on them.
 fn device_dropdown(
     id: &'static str,
-    label: &'static str,
+    label: SharedString,
     select: &DeviceSelect,
     disabled: bool,
 ) -> AnyElement {
@@ -85,7 +86,7 @@ fn device_dropdown(
             div()
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(label),
+                .child(label.clone()),
         )
         .child(
             Select::new(&select.state)
@@ -283,7 +284,7 @@ impl PreferencesView {
                 match result {
                     Ok(()) => *this.audio.stored_mut(input) = chosen,
                     Err(e) => {
-                        this.audio.error = Some(format!("Error: {e}").into());
+                        this.audio.error = Some(tr!("Error: {error}", error = e));
                         this.select_stored(input, window, cx);
                     }
                 }
@@ -298,17 +299,17 @@ impl PreferencesView {
         // On Android, audio goes to a communication device, such as the earpiece or a
         // headset, rather than to a chosen microphone and speaker.
         if cfg!(target_os = "android") {
-            let section = Self::section("Audio", cx).child(
+            let section = Self::section(&tr!("Audio"), cx).child(
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Choose where calls and stages play."),
+                    .child(tr!("Choose where calls and stages play.")),
             );
             return match &self.audio.route {
                 Some(route) => section.child(route.clone()),
                 None => section.child(
                     Button::new("list-outputs")
-                        .label("Choose output")
+                        .label(tr!("Choose output"))
                         .small()
                         .outline()
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -320,20 +321,20 @@ impl PreferencesView {
             .into_any_element();
         }
         let disabled = !self.audio.loaded;
-        let section = Self::section("Audio", cx)
-            .child(div().text_sm().text_color(muted).child(
+        let section = Self::section(&tr!("Audio"), cx)
+            .child(div().text_sm().text_color(muted).child(tr!(
                 "Choose which microphone and speaker to use for calls and stages. Changes \
-                 apply to the next call.",
-            ))
+                 apply to the next call."
+            )))
             .child(device_dropdown(
                 "audio-input",
-                "Microphone",
+                tr!("Microphone"),
                 &self.audio.microphones,
                 disabled,
             ))
             .child(device_dropdown(
                 "audio-output",
-                "Speaker",
+                tr!("Speaker"),
                 &self.audio.speakers,
                 disabled,
             ));

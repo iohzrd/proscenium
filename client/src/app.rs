@@ -21,6 +21,7 @@ use crate::search::SearchView;
 use crate::servers::ServersView;
 use crate::stage::{self, LiveStage, StageIndicator, StageModel, StageView};
 use crate::thread::ThreadView;
+use crate::translate::tr;
 use crate::welcome::{Finished, WelcomeView};
 use gpui_kit::assets;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -732,11 +733,12 @@ impl AppView {
         match message {
             UiMessage::Event(event) => self.apply(event, window, cx),
             UiMessage::Confirm(request, reply) => {
+                let cancel = tr!("Cancel");
                 let answer = window.prompt(
                     PromptLevel::Warning,
                     &request.title,
                     Some(&request.message),
-                    &[request.confirm_label.as_str(), "Cancel"],
+                    &[request.confirm_label.as_str(), cancel.as_ref()],
                     cx,
                 );
                 cx.background_spawn(async move {
@@ -916,7 +918,7 @@ impl AppView {
     fn nav_button(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: SharedString,
         page: Page,
         cx: &mut Context<Self>,
     ) -> Button {
@@ -1040,7 +1042,9 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .child(status_dot(false, cx))
-                    .child("Relay disconnected \u{2014} messages and sync may not work")
+                    .child(tr!(
+                        "Relay disconnected \u{2014} messages and sync may not work"
+                    ))
             });
         v_flex()
             .size_full()
@@ -1069,21 +1073,21 @@ impl AppView {
             .child(app_title().flex_1().min_w_0().truncate())
             .children(self.status.as_ref().map(|status| {
                 let label = if status.has_relay {
-                    "Relay connected"
+                    tr!("Relay connected")
                 } else {
-                    "No relay connection"
+                    tr!("No relay connection")
                 };
                 div()
                     .id("relay-dot")
                     .test_support()
                     .p_1()
-                    .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                     .child(status_dot(status.has_relay, cx))
             }));
         let own_page = matches!(&self.page, Page::Profile(p) if p.read(cx).pubkey() == own);
         let more_active = own_page || matches!(self.page, Page::Follows | Page::Preferences);
         let (active, muted, badge) = (theme.primary, theme.muted_foreground, theme.red);
-        let tab = |id: &'static str, label: &'static str, icon: Icon, on: bool, count| {
+        let tab = |id: &'static str, label: SharedString, icon: Icon, on: bool, count| {
             let color = if on { active } else { muted };
             v_flex()
                 .id(id)
@@ -1118,35 +1122,35 @@ impl AppView {
             .border_color(theme.sidebar_border)
             .child(page_tab(
                 "nav-feed",
-                "Feed",
+                tr!("Feed"),
                 Icon::new(assets::IconName::House),
                 Page::Feed,
                 0,
             ))
             .child(page_tab(
                 "nav-activity",
-                "Activity",
+                tr!("Activity"),
                 Icon::new(IconName::Bell),
                 Page::Activity,
                 unread_notifications,
             ))
             .child(page_tab(
                 "nav-messages",
-                "Messages",
+                tr!("Messages"),
                 Icon::new(assets::IconName::MessageCircle),
                 Page::Messages,
                 unread,
             ))
             .child(page_tab(
                 "nav-discover",
-                "Discover",
+                tr!("Discover"),
                 Icon::new(assets::IconName::Compass),
                 Page::Discover,
                 0,
             ))
             .child(page_tab(
                 "nav-stage",
-                "Stage",
+                tr!("Stage"),
                 Icon::new(assets::IconName::Radio),
                 Page::Stage,
                 0,
@@ -1154,7 +1158,7 @@ impl AppView {
             .child(
                 tab(
                     "nav-more",
-                    "More",
+                    tr!("More"),
                     Icon::new(IconName::Ellipsis),
                     more_active,
                     0,
@@ -1164,7 +1168,7 @@ impl AppView {
                     cx.notify();
                 })),
             );
-        let item = |id: &'static str, label: &'static str, icon: Icon, on: bool| {
+        let item = |id: &'static str, label: SharedString, icon: Icon, on: bool| {
             h_flex()
                 .id(id)
                 .test_support()
@@ -1196,7 +1200,7 @@ impl AppView {
                 .child(
                     item(
                         "nav-profile",
-                        "Profile",
+                        tr!("Profile"),
                         Icon::new(IconName::User),
                         own_page,
                     )
@@ -1205,7 +1209,7 @@ impl AppView {
                 .child(
                     item(
                         "nav-follows",
-                        "Follows",
+                        tr!("Follows"),
                         Icon::new(assets::IconName::Users),
                         matches!(self.page, Page::Follows),
                     )
@@ -1214,7 +1218,7 @@ impl AppView {
                 .child(
                     item(
                         "nav-preferences",
-                        "Preferences",
+                        tr!("Preferences"),
                         Icon::new(IconName::Settings),
                         matches!(self.page, Page::Preferences),
                     )
@@ -1253,14 +1257,14 @@ impl AppView {
     /// there is room.
     fn wide_layout(&mut self, page: Div, window: &Window, cx: &mut Context<Self>) -> Div {
         let own = Node::global(cx).pubkey().clone();
-        let feed_button = self.nav_button("nav-feed", "Feed", Page::Feed, cx);
-        let activity_button = self.nav_button("nav-activity", "Activity", Page::Activity, cx);
-        let messages_button = self.nav_button("nav-messages", "Messages", Page::Messages, cx);
-        let discover_button = self.nav_button("nav-discover", "Discover", Page::Discover, cx);
-        let follows_button = self.nav_button("nav-follows", "Follows", Page::Follows, cx);
-        let stage_button = self.nav_button("nav-stage", "Stage", Page::Stage, cx);
+        let feed_button = self.nav_button("nav-feed", tr!("Feed"), Page::Feed, cx);
+        let activity_button = self.nav_button("nav-activity", tr!("Activity"), Page::Activity, cx);
+        let messages_button = self.nav_button("nav-messages", tr!("Messages"), Page::Messages, cx);
+        let discover_button = self.nav_button("nav-discover", tr!("Discover"), Page::Discover, cx);
+        let follows_button = self.nav_button("nav-follows", tr!("Follows"), Page::Follows, cx);
+        let stage_button = self.nav_button("nav-stage", tr!("Stage"), Page::Stage, cx);
         let preferences_button =
-            self.nav_button("nav-preferences", "Preferences", Page::Preferences, cx);
+            self.nav_button("nav-preferences", tr!("Preferences"), Page::Preferences, cx);
         let unread = self.messages.read(cx).unread();
         let unread_notifications = self.activity.read(cx).unread() as usize;
         let own_profile = self.own_profile_listener(own.clone(), cx);
@@ -1317,14 +1321,14 @@ impl AppView {
                     ),
             )
             .children(self.status.as_ref().map(|status| {
-                let tooltip: SharedString = if status.has_relay {
-                    format!(
-                        "Relay connected | {} following | {} follower(s)",
-                        status.follow_count, status.follower_count
+                let tooltip = if status.has_relay {
+                    tr!(
+                        "Relay connected | {following} following | {followers} follower(s)",
+                        following = status.follow_count,
+                        followers = status.follower_count
                     )
-                    .into()
                 } else {
-                    "No relay connection".into()
+                    tr!("No relay connection")
                 };
                 h_flex()
                     .id("relay-status")
@@ -1337,9 +1341,9 @@ impl AppView {
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                     .child(status_dot(status.has_relay, cx))
                     .child(if status.has_relay {
-                        "Connected"
+                        tr!("Connected")
                     } else {
-                        "Disconnected"
+                        tr!("Disconnected")
                     })
             }));
         let panel = (window.viewport_size().width >= WIDE_WIDTH.to_pixels(rem))

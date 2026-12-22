@@ -7,6 +7,7 @@ use crate::cache::Cache;
 use crate::microphone;
 use crate::post::avatar;
 use crate::scale::ScaledAvatar;
+use crate::translate::{tr, tr_key};
 use gpui_kit::base::Selectable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
@@ -106,7 +107,7 @@ impl CallView {
         cx.notify();
     }
 
-    /// Run `op` on the node; a failure is shown as `failure` and the error.
+    /// Run `op` on the node; a failure is shown as `failure` with its `{error}`.
     fn run<T, F, Fut>(
         &mut self,
         failure: &'static str,
@@ -127,7 +128,10 @@ impl CallView {
                     Ok(value) => done(this, value, cx),
                     Err(e) => {
                         this.accepting = false;
-                        this.error = Some(format!("{failure}: {e}").into());
+                        this.error = Some(crate::translate::format(
+                            failure,
+                            &[("error", &e as &dyn std::fmt::Display)],
+                        ));
                     }
                 }
                 cx.notify();
@@ -144,7 +148,7 @@ impl CallView {
         self.accepting = true;
         let call_id = self.call_id.clone();
         self.run(
-            "Failed to answer",
+            tr_key!("Failed to answer: {error}"),
             |state| async move {
                 microphone::ensure_permission().await?;
                 api::accept_call(&state, call_id).await
@@ -157,7 +161,7 @@ impl CallView {
     fn reject(&mut self, cx: &mut Context<Self>) {
         let call_id = self.call_id.clone();
         self.run(
-            "Failed to decline",
+            tr_key!("Failed to decline: {error}"),
             |state| async move { api::reject_call(&state, call_id).await },
             |_, (), _| {},
             cx,
@@ -166,7 +170,7 @@ impl CallView {
 
     fn hang_up(&mut self, cx: &mut Context<Self>) {
         self.run(
-            "Failed to hang up",
+            tr_key!("Failed to hang up: {error}"),
             |state| async move { api::hangup_call(&state).await },
             |_, (), _| {},
             cx,
@@ -175,7 +179,7 @@ impl CallView {
 
     fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         self.run(
-            "Failed to change mute",
+            tr_key!("Failed to change mute: {error}"),
             |state| async move { api::toggle_mute_call(&state).await },
             |this, muted, _| this.muted = muted,
             cx,
@@ -216,7 +220,7 @@ impl CallView {
 
     fn switch_device(&mut self, input: bool, name: String, cx: &mut Context<Self>) {
         self.run(
-            "Failed to switch the device",
+            tr_key!("Failed to switch the device: {error}"),
             move |state| async move {
                 if input {
                     api::switch_call_input_device(&state, name).await
@@ -231,12 +235,12 @@ impl CallView {
 
     fn status(&self) -> String {
         match self.state {
-            CallState::Ringing => "Calling...".into(),
-            CallState::Incoming if self.accepting => "Connecting...".into(),
-            CallState::Incoming => "Incoming call".into(),
+            CallState::Ringing => tr!("Calling...").to_string(),
+            CallState::Incoming if self.accepting => tr!("Connecting...").to_string(),
+            CallState::Incoming => tr!("Incoming call").to_string(),
             CallState::Active => format!("{}:{:02}", self.duration / 60, self.duration % 60),
-            CallState::Failed => "Call failed".into(),
-            CallState::Ended => "Call ended".into(),
+            CallState::Failed => tr!("Call failed").to_string(),
+            CallState::Ended => tr!("Call ended").to_string(),
         }
     }
 
@@ -253,16 +257,16 @@ impl CallView {
             None => div()
                 .text_sm()
                 .text_color(muted)
-                .child("Listing devices...")
+                .child(tr!("Listing devices..."))
                 .into_any_element(),
             Some((inputs, outputs)) => {
                 let mut list = v_flex().gap_1();
                 for (input, names) in [(true, inputs), (false, outputs)] {
                     let kind = if input { "input" } else { "output" };
                     list = list.child(div().text_xs().text_color(muted).child(if input {
-                        "Microphone"
+                        tr!("Microphone")
                     } else {
-                        "Speaker"
+                        tr!("Speaker")
                     }));
                     list = list.child(h_flex().gap_1().flex_wrap().children(
                         names.iter().enumerate().map(|(ix, name)| {
@@ -299,7 +303,7 @@ impl Render for CallView {
         let actions = match self.state {
             CallState::Ringing => h_flex().child(
                 Button::new("call-cancel")
-                    .label("Cancel")
+                    .label(tr!("Cancel"))
                     .danger()
                     .on_click(cx.listener(|this, _, _, cx| this.hang_up(cx))),
             ),
@@ -308,9 +312,9 @@ impl Render for CallView {
                 .child(
                     Button::new("call-answer")
                         .label(if self.accepting {
-                            "Answering..."
+                            tr!("Answering...")
                         } else {
-                            "Answer"
+                            tr!("Answer")
                         })
                         .primary()
                         .disabled(self.accepting)
@@ -318,7 +322,7 @@ impl Render for CallView {
                 )
                 .child(
                     Button::new("call-decline")
-                        .label("Decline")
+                        .label(tr!("Decline"))
                         .danger()
                         .on_click(cx.listener(|this, _, _, cx| this.reject(cx))),
                 ),
@@ -326,21 +330,25 @@ impl Render for CallView {
                 .gap_2()
                 .child(
                     Button::new("call-mute")
-                        .label(if self.muted { "Unmute" } else { "Mute" })
+                        .label(if self.muted {
+                            tr!("Unmute")
+                        } else {
+                            tr!("Mute")
+                        })
                         .outline()
                         .selected(self.muted)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
                 )
                 .child(
                     Button::new("call-audio")
-                        .label("Audio")
+                        .label(tr!("Audio"))
                         .outline()
                         .selected(self.devices.shown)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx))),
                 )
                 .child(
                     Button::new("call-hangup")
-                        .label("Hang up")
+                        .label(tr!("Hang up"))
                         .danger()
                         .on_click(cx.listener(|this, _, _, cx| this.hang_up(cx))),
                 ),

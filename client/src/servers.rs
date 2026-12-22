@@ -5,6 +5,7 @@
 use crate::align::AlignLabel;
 use crate::app::open_profile;
 use crate::bridge::Node;
+use crate::translate::{text, tr, tr_key};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
@@ -49,6 +50,16 @@ fn dedupe<T, K: Clone + Eq + std::hash::Hash>(list: Vec<T>, key: impl Fn(&T) -> 
         .collect()
 }
 
+/// The visibility of a registration as the node names it, as shown in a text.
+fn visibility_text(visibility: &str) -> SharedString {
+    match visibility {
+        "public" => tr!("public"),
+        "listed" => tr!("listed"),
+        "private" => tr!("private"),
+        other => other.to_string().into(),
+    }
+}
+
 /// A message about the last action.
 struct Notice {
     text: SharedString,
@@ -85,7 +96,7 @@ impl ServersView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Server URL (e.g. https://community.example.com)")
+                .placeholder(tr!("Server URL (e.g. https://community.example.com)"))
         });
         let subscriptions =
             vec![
@@ -135,7 +146,7 @@ impl ServersView {
                         // visibility whether Report shows.
                         crate::app::reload_reporting(cx);
                     }
-                    Err(e) => this.show(format!("Failed to load servers: {e}"), true),
+                    Err(e) => this.show(tr!("Failed to load servers: {error}", error = e), true),
                 }
                 cx.notify();
             });
@@ -158,7 +169,7 @@ impl ServersView {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(()) => this.link_server = url,
-                    Err(e) => this.show(format!("Error: {e}"), true),
+                    Err(e) => this.show(tr!("Error: {error}", error = e), true),
                 }
                 cx.notify();
             });
@@ -180,7 +191,7 @@ impl ServersView {
         }
         if !is_server_url(&url) {
             self.show(
-                "Enter a server URL that starts with https:// or http://",
+                tr!("Enter a server URL that starts with https:// or http://"),
                 true,
             );
             cx.notify();
@@ -201,12 +212,12 @@ impl ServersView {
                         } else {
                             entry.name
                         };
-                        this.show(format!("Added {name}"), false);
+                        this.show(tr!("Added {name}", name = name), false);
                         this.input
                             .update(cx, |input, cx| input.set_value("", window, cx));
                         this.load_servers(cx);
                     }
-                    Err(e) => this.show(format!("Error: {e}"), true),
+                    Err(e) => this.show(tr!("Error: {error}", error = e), true),
                 }
                 cx.notify();
             });
@@ -217,11 +228,12 @@ impl ServersView {
 
     /// Remove the server `url` once the user confirms.
     fn remove(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (remove, cancel) = (tr!("Remove"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Remove this server?",
-            Some("This will not unregister you from it."),
-            &["Remove", "Cancel"],
+            &tr!("Remove this server?"),
+            Some(&tr!("This will not unregister you from it.")),
+            &[remove.as_ref(), cancel.as_ref()],
             cx,
         );
         let node = Node::global(cx);
@@ -241,7 +253,7 @@ impl ServersView {
                         }
                         this.load_servers(cx);
                     }
-                    Err(e) => this.show(format!("Error: {e}"), true),
+                    Err(e) => this.show(tr!("Error: {error}", error = e), true),
                 }
                 cx.notify();
             });
@@ -283,7 +295,9 @@ impl ServersView {
                 detail.loading_info = false;
                 match info {
                     Ok(info) => detail.info = Some(info),
-                    Err(e) => this.show(format!("Failed to fetch server info: {e}"), true),
+                    Err(e) => {
+                        this.show(tr!("Failed to fetch server info: {error}", error = e), true)
+                    }
                 }
                 cx.notify();
                 true
@@ -315,7 +329,9 @@ impl ServersView {
                 }
                 match feed {
                     Ok(posts) => detail.feed = dedupe(posts, |p| &p.id),
-                    Err(e) => this.show(format!("Failed to fetch server feed: {e}"), true),
+                    Err(e) => {
+                        this.show(tr!("Failed to fetch server feed: {error}", error = e), true)
+                    }
                 }
                 cx.notify();
             });
@@ -349,14 +365,14 @@ impl ServersView {
                 match result {
                     Ok(()) => {
                         let done = if visibility.is_some() {
-                            "Registered"
+                            tr!("Registered")
                         } else {
-                            "Unregistered"
+                            tr!("Unregistered")
                         };
                         this.show(done, false);
                         this.load_servers(cx);
                     }
-                    Err(e) => this.show(format!("Error: {e}"), true),
+                    Err(e) => this.show(tr!("Error: {error}", error = e), true),
                 }
                 cx.notify();
             });
@@ -375,7 +391,11 @@ impl ServersView {
             .child(div().flex_1().child(Input::new(&self.input)))
             .child(
                 Button::new("add-server")
-                    .label(if self.adding { "..." } else { "Add" })
+                    .label(if self.adding {
+                        SharedString::from("...")
+                    } else {
+                        tr!("Add")
+                    })
                     .small()
                     .primary()
                     .disabled(text.is_empty() || self.adding)
@@ -391,10 +411,10 @@ impl ServersView {
                     .px_4()
                     .text_sm()
                     .text_color(theme.warning)
-                    .child(
+                    .child(tr!(
                         "This URL uses http: requests to the server and its responses are not \
-                         encrypted.",
-                    )
+                         encrypted."
+                    ))
                     .into_any_element(),
             );
         }
@@ -450,7 +470,9 @@ impl ServersView {
                                     .gap_2()
                                     .text_xs()
                                     .when(is_unencrypted(&server.url), |this| {
-                                        this.child(div().text_color(warning).child("Unencrypted"))
+                                        this.child(
+                                            div().text_color(warning).child(tr!("Unencrypted")),
+                                        )
                                     })
                                     .when(server.registered_at.is_some(), |this| {
                                         this.child(
@@ -460,9 +482,10 @@ impl ServersView {
                                                 )))
                                                 .test_support()
                                                 .text_color(success)
-                                                .child(format!(
-                                                    "Registered ({})",
-                                                    server.visibility
+                                                .child(tr!(
+                                                    "Registered ({visibility})",
+                                                    visibility =
+                                                        visibility_text(&server.visibility)
                                                 )),
                                         )
                                     })
@@ -474,14 +497,14 @@ impl ServersView {
                                                 )))
                                                 .test_support()
                                                 .text_color(muted)
-                                                .child("Used for links"),
+                                                .child(tr!("Used for links")),
                                         )
                                     }),
                             ),
                     )
                     .child(
                         Button::new(SharedString::from(format!("server-remove-{ix}")))
-                            .label("Remove")
+                            .label(tr!("Remove"))
                             .small()
                             .danger()
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -496,7 +519,9 @@ impl ServersView {
                 div()
                     .p_4()
                     .text_color(muted)
-                    .child("No servers added yet. Add a discovery server URL above to get started.")
+                    .child(tr!(
+                        "No servers added yet. Add a discovery server URL above to get started."
+                    ))
                     .into_any_element(),
             );
         }
@@ -514,7 +539,7 @@ impl ServersView {
         let server = self.servers.iter().find(|s| s.url == detail.url);
         let mut rows = vec![
             Button::new("server-back")
-                .label("Back")
+                .label(tr!("Back"))
                 .ghost()
                 .label_at_start(Size::Small)
                 .self_start()
@@ -548,10 +573,10 @@ impl ServersView {
                 div()
                     .text_sm()
                     .text_color(warning)
-                    .child(
+                    .child(tr!(
                         "Unencrypted connection (http): requests to this server and its \
-                         responses can be read and changed in transit.",
-                    )
+                         responses can be read and changed in transit."
+                    ))
                     .into_any_element(),
             );
         }
@@ -559,7 +584,7 @@ impl ServersView {
             rows.push(
                 div()
                     .text_color(muted)
-                    .child("Loading...")
+                    .child(tr!("Loading..."))
                     .into_any_element(),
             );
         } else if let Some(info) = &detail.info {
@@ -572,7 +597,7 @@ impl ServersView {
                     .test_support()
                     .items_center()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
-                    .child(div().text_xs().text_color(muted).child(label))
+                    .child(div().text_xs().text_color(muted).child(text(label)))
             };
             rows.push(
                 h_flex()
@@ -581,16 +606,16 @@ impl ServersView {
                     .flex_wrap()
                     .gap_x_6()
                     .gap_y_2()
-                    .child(stat(info.registered_users.to_string(), "Users"))
-                    .child(stat(info.total_posts.to_string(), "Posts"))
-                    .child(stat(info.version.clone(), "Version"))
+                    .child(stat(info.registered_users.to_string(), tr_key!("Users")))
+                    .child(stat(info.total_posts.to_string(), tr_key!("Posts")))
+                    .child(stat(info.version.clone(), tr_key!("Version")))
                     .child(stat(
                         if info.retention_days > 0 {
-                            format!("{}d", info.retention_days)
+                            tr!("{days}d", days = info.retention_days).to_string()
                         } else {
-                            "Forever".into()
+                            tr!("Forever").to_string()
                         },
-                        "Retention",
+                        tr_key!("Retention"),
                     ))
                     .into_any_element(),
             );
@@ -603,7 +628,7 @@ impl ServersView {
             rows.push(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Trending")
+                    .child(tr!("Trending"))
                     .into_any_element(),
             );
             rows.push(
@@ -626,7 +651,7 @@ impl ServersView {
             rows.push(
                 div()
                     .text_color(muted)
-                    .child("Loading...")
+                    .child(tr!("Loading..."))
                     .into_any_element(),
             );
         } else if detail.feed.is_empty() {
@@ -635,14 +660,14 @@ impl ServersView {
                     .id("server-feed-empty")
                     .test_support()
                     .text_color(muted)
-                    .child("No posts on this server yet.")
+                    .child(tr!("No posts on this server yet."))
                     .into_any_element(),
             );
         } else {
             rows.push(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Recent Posts")
+                    .child(tr!("Recent Posts"))
                     .into_any_element(),
             );
             let tz = TimeZone::system();
@@ -707,11 +732,18 @@ impl ServersView {
                         .id("registered-status")
                         .test_support()
                         .text_color(theme.success)
-                        .child(format!("Registered ({})", server.visibility)),
+                        .child(tr!(
+                            "Registered ({visibility})",
+                            visibility = visibility_text(&server.visibility)
+                        )),
                 )
                 .child(
                     Button::new("unregister")
-                        .label(if busy { "..." } else { "Unregister" })
+                        .label(if busy {
+                            SharedString::from("...")
+                        } else {
+                            tr!("Unregister")
+                        })
                         .small()
                         .danger()
                         .disabled(busy)
@@ -726,19 +758,19 @@ impl ServersView {
                 .id("registration-closed")
                 .test_support()
                 .text_color(muted)
-                .child("Registration closed")
+                .child(tr!("Registration closed"))
                 .into_any_element();
         }
         let buttons = ["public", "listed", "private"].map(|visibility| {
             let url = detail.url.clone();
             let label = match visibility {
-                "public" => "Public",
-                "listed" => "Listed",
-                _ => "Private",
+                "public" => tr!("Public"),
+                "listed" => tr!("Listed"),
+                _ => tr!("Private"),
             };
             let button = Button::new(SharedString::from(format!("register-{visibility}")))
                 .label(if busy && visibility == "public" {
-                    "..."
+                    SharedString::from("...")
                 } else {
                     label
                 })
@@ -756,10 +788,10 @@ impl ServersView {
         v_flex()
             .gap_2()
             .child(h_flex().gap_2().children(buttons))
-            .child(div().text_xs().text_color(muted).child(
+            .child(div().text_xs().text_color(muted).child(tr!(
                 "Public: profile and posts visible to all. Listed: profile visible, posts only \
-                 to followers. Private: invisible on server.",
-            ))
+                 to followers. Private: invisible on server."
+            )))
             .into_any_element()
     }
 
@@ -775,9 +807,9 @@ impl ServersView {
             .child(
                 Button::new("link-server")
                     .label(if chosen {
-                        "Stop using for links"
+                        tr!("Stop using for links")
                     } else {
-                        "Use for links"
+                        tr!("Use for links")
                     })
                     .small()
                     .outline()
@@ -792,11 +824,15 @@ impl ServersView {
                     .text_xs()
                     .text_color(muted)
                     .child(if chosen {
-                        "The links you copy to posts and profiles lead to this server if it \
-                         shows them, otherwise to another of your servers."
+                        tr!(
+                            "The links you copy to posts and profiles lead to this server if it \
+                             shows them, otherwise to another of your servers."
+                        )
                     } else {
-                        "Make the links you copy to posts and profiles lead to this server if \
-                         it shows them."
+                        tr!(
+                            "Make the links you copy to posts and profiles lead to this server \
+                             if it shows them."
+                        )
                     }),
             )
             .into_any_element()
@@ -841,7 +877,7 @@ impl Render for ServersView {
                     .border_b_1()
                     .border_color(theme.border)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Discovery Servers"),
+                    .child(tr!("Discovery Servers")),
             )
             .children(notice)
             .child(

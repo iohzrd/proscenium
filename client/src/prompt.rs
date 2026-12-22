@@ -3,6 +3,7 @@
 //! GPUI's fallback, a fixed-width box whose message and detail do not wrap and are cut
 //! off. Here they wrap, Escape answers with the Cancel button, and Enter with the first.
 
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
@@ -36,6 +37,12 @@ fn build(
     handle.with_view(view, window, cx)
 }
 
+/// Whether `answer` is the Cancel button. GPUI knows it by its English label
+/// (`PromptButton::from`), so a translated one is known by the translation of "Cancel".
+fn is_cancel(answer: &PromptButton) -> bool {
+    answer.is_cancel() || *answer.label() == tr!("Cancel")
+}
+
 pub struct PromptView {
     level: PromptLevel,
     message: SharedString,
@@ -63,7 +70,7 @@ impl Render for PromptView {
                     cx.stop_propagation();
                     cx.emit(PromptResponse(ix));
                 }));
-            if answer.is_cancel() {
+            if is_cancel(answer) {
                 button.outline()
             } else if self.level == PromptLevel::Critical {
                 button.danger()
@@ -84,7 +91,7 @@ impl Render for PromptView {
             .bg(hsla(0., 0., 0., 0.5))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let answer = match event.keystroke.key.as_str() {
-                    "escape" => this.answers.iter().position(PromptButton::is_cancel),
+                    "escape" => this.answers.iter().position(is_cancel),
                     "enter" => (!this.answers.is_empty()).then_some(0),
                     _ => None,
                 };

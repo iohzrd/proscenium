@@ -38,13 +38,14 @@ impl Background {
     /// The foreground service of gpui-mobile, with the texts of its notification.
     #[cfg(target_os = "android")]
     pub fn android() -> Self {
+        use crate::translate::tr;
         use gpui_mobile::android::background;
         Self::new(|keep| {
             if keep {
                 background::start(
-                    "Running in the background",
-                    &format!("{} is running", crate::APP_NAME),
-                    "Receiving messages and posts.",
+                    &tr!("Running in the background"),
+                    &tr!("{app} is running", app = crate::APP_NAME),
+                    &tr!("Receiving messages and posts."),
                 )
             } else {
                 background::stop()

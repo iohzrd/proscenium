@@ -2,6 +2,7 @@
 //! correction level H.
 
 use crate::scale;
+use crate::translate::tr;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::{
@@ -155,7 +156,7 @@ impl Render for ProfileQr {
             None => div()
                 .text_sm()
                 .text_color(theme.danger)
-                .child("The link is too long for a QR code.")
+                .child(tr!("The link is too long for a QR code."))
                 .into_any_element(),
         };
         v_flex()
@@ -165,7 +166,7 @@ impl Render for ProfileQr {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Scan to follow"),
+                    .child(tr!("Scan to follow")),
             )
             .child(code)
             .child(
@@ -191,7 +192,11 @@ impl Render for ProfileQr {
                             .text_xs()
                             .cursor_pointer()
                             .text_color(theme.link)
-                            .child(if self.copied { "Copied" } else { "Copy" })
+                            .child(if self.copied {
+                                tr!("Copied")
+                            } else {
+                                tr!("Copy")
+                            })
                             .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                     ),
             )
@@ -208,12 +213,12 @@ pub fn open_profile_qr(
     let content = cx.new(|_| ProfileQr::new(profile_link(pubkey, node_id)));
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
-            .title("Profile QR code")
+            .title(tr!("Profile QR code"))
             .w(rems(21.25).to_pixels(window.rem_size()))
             .child(content.clone())
             .footer(
                 Button::new("qr-close")
-                    .label("Close")
+                    .label(tr!("Close"))
                     .small()
                     .outline()
                     .on_click(|_, window, cx| window.close_dialog(cx)),

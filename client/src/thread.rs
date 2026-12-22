@@ -4,6 +4,7 @@ use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::composer::{ComposeTarget, Composer, ComposerEvent};
 use crate::post_list::{PostList, PostListOwner, load_related};
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Size, h_flex, v_flex};
 use gpui_kit::{
@@ -283,34 +284,36 @@ impl Render for ThreadView {
             .border_color(theme.border)
             .child(
                 Button::new("thread-back")
-                    .label("Back")
+                    .label(tr!("Back"))
                     .ghost()
                     .label_at_start(Size::Small)
                     .on_click(|_, _, cx| go_back(cx)),
             )
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Post"));
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr!("Post")));
         let body = match self.found {
             Some(true) => self.posts.element(cx),
             Some(false) if self.asking => div()
                 .p_4()
                 .text_color(theme.muted_foreground)
-                .child("Asking the author's device for the post...")
+                .child(tr!("Asking the author's device for the post..."))
                 .into_any_element(),
             Some(false) => v_flex()
                 .p_4()
                 .gap_2()
                 .items_start()
                 .text_color(theme.muted_foreground)
-                .child("This post is not stored on this device.")
+                .child(tr!("This post is not stored on this device."))
                 .child(div().text_sm().child(if self.asked {
-                    "The author's device did not send it: the device could not be reached, \
-                     the post is older than the posts it sends, or the post was deleted."
+                    tr!(
+                        "The author's device did not send it: the device could not be reached, \
+                         the post is older than the posts it sends, or the post was deleted."
+                    )
                 } else {
-                    "It may not have been synced yet. Try its author's profile."
+                    tr!("It may not have been synced yet. Try its author's profile.")
                 }))
                 .children(self.author.clone().map(|author| {
                     Button::new("thread-author")
-                        .label("Author's profile")
+                        .label(tr!("Author's profile"))
                         .outline()
                         .on_click(move |_, _, cx| open_profile(author.clone(), cx))
                 }))
@@ -318,7 +321,7 @@ impl Render for ThreadView {
             None => div()
                 .p_4()
                 .text_color(theme.muted_foreground)
-                .child("Loading...")
+                .child(tr!("Loading..."))
                 .into_any_element(),
         };
         v_flex().size_full().child(header).child(body)

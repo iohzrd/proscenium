@@ -1,6 +1,7 @@
 use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::post::attachment_view;
+use crate::translate::tr;
 use crate::util::is_image;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -98,7 +99,7 @@ impl Attachments {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach".into()),
+            prompt: Some(tr!("Attach")),
         });
         cx.spawn(async move |this, cx| {
             let paths = match paths.await {
@@ -106,7 +107,7 @@ impl Attachments {
                 Ok(Ok(None)) | Err(_) => return,
                 Ok(Err(e)) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.error = Some(format!("file picker failed: {e}").into());
+                        this.error = Some(tr!("file picker failed: {error}", error = e));
                         cx.notify();
                     });
                     return;
@@ -139,7 +140,10 @@ impl Attachments {
                     remove_picked_copy(path.to_path_buf(), cx.background_executor());
                 }
             }
-            self.error = Some(format!("The limit is {MAX_MEDIA_COUNT} attachments.").into());
+            self.error = Some(tr!(
+                "The limit is {count} attachments.",
+                count = MAX_MEDIA_COUNT
+            ));
         } else {
             self.error = None;
         }
@@ -268,7 +272,9 @@ async fn add_pasted(
         ImageFormat::Ico => "ico",
         _ => "png",
     };
-    let other = |e: std::io::Error| AppError::Other(format!("saving the pasted image: {e}"));
+    let other = |e: std::io::Error| {
+        AppError::Other(tr!("saving the pasted image: {error}", error = e).to_string())
+    };
     let dir = tempfile::tempdir().map_err(other)?;
     let path = dir.path().join(format!("pasted.{extension}"));
     tokio::fs::write(&path, &image.bytes).await.map_err(other)?;
@@ -285,7 +291,7 @@ impl Render for Attachments {
                 .child(attachment_view(attachment, &self.cache, cx))
                 .child(
                     Button::new(("remove-attachment", ix))
-                        .label("Remove")
+                        .label(tr!("Remove"))
                         .xsmall()
                         .ghost()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -307,7 +313,7 @@ impl Render for Attachments {
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Uploading..."),
+                        .child(tr!("Uploading...")),
                 )
             })
             .when_some(self.error.clone(), |this, error| {

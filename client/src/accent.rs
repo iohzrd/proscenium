@@ -1,6 +1,7 @@
 //! The accent colors, applied to gpui-component's theme: primary buttons, switches, focus
 //! rings and links.
 
+use crate::translate::tr_key;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::{App, Hsla, rgb, white};
 
@@ -23,7 +24,7 @@ impl Accent {
 pub const ACCENTS: [Accent; 7] = [
     Accent {
         name: "red",
-        label: "Terracotta",
+        label: tr_key!("Terracotta"),
         accent: 0xc24b3f,
         hover: 0xa83f35,
         light: 0xe9a89f,
@@ -31,7 +32,7 @@ pub const ACCENTS: [Accent; 7] = [
     },
     Accent {
         name: "purple",
-        label: "Heather",
+        label: tr_key!("Heather"),
         accent: 0x8a6fc4,
         hover: 0x785fae,
         light: 0xc9bae8,
@@ -39,7 +40,7 @@ pub const ACCENTS: [Accent; 7] = [
     },
     Accent {
         name: "blue",
-        label: "Slate Blue",
+        label: tr_key!("Slate Blue"),
         accent: 0x4f7fc0,
         hover: 0x436ea9,
         light: 0xa9c2e4,
@@ -47,7 +48,7 @@ pub const ACCENTS: [Accent; 7] = [
     },
     Accent {
         name: "green",
-        label: "Moss",
+        label: tr_key!("Moss"),
         accent: 0x5f9a5a,
         hover: 0x52874e,
         light: 0xb4d4ae,
@@ -55,7 +56,7 @@ pub const ACCENTS: [Accent; 7] = [
     },
     Accent {
         name: "orange",
-        label: "Ochre",
+        label: tr_key!("Ochre"),
         accent: 0xd0853a,
         hover: 0xb97432,
         light: 0xeec69c,
@@ -63,7 +64,7 @@ pub const ACCENTS: [Accent; 7] = [
     },
     Accent {
         name: "pink",
-        label: "Rose",
+        label: tr_key!("Rose"),
         accent: 0xc4628c,
         hover: 0xad547b,
         light: 0xe9b3c8,
@@ -71,7 +72,7 @@ pub const ACCENTS: [Accent; 7] = [
     },
     Accent {
         name: "teal",
-        label: "Verdigris",
+        label: tr_key!("Verdigris"),
         accent: 0x40978f,
         hover: 0x37847d,
         light: 0xa4d1cc,

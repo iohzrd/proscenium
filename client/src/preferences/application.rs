@@ -4,6 +4,7 @@
 use super::PreferencesView;
 use crate::background;
 use crate::bridge::Node;
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
@@ -35,7 +36,7 @@ impl PreferencesView {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(stored) => this.background.stored = Some(stored),
-                    Err(e) => this.background.error = Some(format!("Error: {e}").into()),
+                    Err(e) => this.background.error = Some(tr!("Error: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -66,7 +67,7 @@ impl PreferencesView {
                     background::keep(next, cx)
                 });
                 if let Err(e) = kept {
-                    this.background.error = Some(format!("Error: {e}").into());
+                    this.background.error = Some(tr!("Error: {error}", error = e));
                 }
                 cx.notify();
             });
@@ -80,7 +81,7 @@ impl PreferencesView {
     pub(super) fn application(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
-        let section = Self::section("Application", cx);
+        let section = Self::section(&tr!("Application"), cx);
         let section = if background::supported(cx) {
             let kept = &self.background;
             section
@@ -95,16 +96,16 @@ impl PreferencesView {
                                 .child(
                                     div()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Keep running in the background"),
+                                        .child(tr!("Keep running in the background")),
                                 )
-                                .child(div().text_sm().text_color(muted).child(
+                                .child(div().text_sm().text_color(muted).child(tr!(
                                     "Messages, mentions and posts keep arriving after you \
                                      leave the app, and their notifications appear. The \
                                      system shows a notification while Proscenium runs this \
                                      way, and the app uses more battery. Swiping Proscenium \
                                      away from the recent apps, or restarting the phone, \
-                                     stops it until you open it again.",
-                                )),
+                                     stops it until you open it again."
+                                ))),
                         )
                         .child(
                             Switch::new("run-in-background")
@@ -124,14 +125,14 @@ impl PreferencesView {
                     )
                 })
         } else {
-            section.child(div().text_sm().text_color(muted).child(
-                "Closing the window quits Proscenium; messages and calls arrive while it runs.",
-            ))
+            section.child(div().text_sm().text_color(muted).child(tr!(
+                "Closing the window quits Proscenium; messages and calls arrive while it runs."
+            )))
         };
         section
             .child(
                 Button::new("quit-app")
-                    .label("Quit Proscenium")
+                    .label(tr!("Quit Proscenium"))
                     .small()
                     .outline()
                     .on_click(|_, _, cx| cx.quit()),
@@ -153,9 +154,9 @@ impl PreferencesView {
             let _ = this.update(cx, |this, cx| {
                 this.wiping = false;
                 this.wipe_status = match result {
-                    Ok(()) => Some("All data deleted. The app is restarting.".into()),
+                    Ok(()) => Some(tr!("All data deleted. The app is restarting.")),
                     Err(e) if e.to_string() == "cancelled" => None,
-                    Err(e) => Some(format!("Error: {e}").into()),
+                    Err(e) => Some(tr!("Error: {error}", error = e)),
                 };
                 cx.notify();
             });
@@ -166,14 +167,14 @@ impl PreferencesView {
 
     pub(super) fn danger_zone(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        Self::section("Danger Zone", cx)
-            .child(div().text_sm().text_color(muted).child(
+        Self::section(&tr!("Danger Zone"), cx)
+            .child(div().text_sm().text_color(muted).child(tr!(
                 "Delete all posts, messages, follows, notifications, bookmarks, preferences \
                  and downloaded media stored on this device, then restart the app. Your \
                  identity keys, your profile, the settings for sharing your follow lists and \
                  the list of your devices are kept. Copies that other peers or servers \
-                 already hold are not deleted.",
-            ))
+                 already hold are not deleted."
+            )))
             .when_some(self.wipe_status.clone(), |section, status| {
                 section.child(
                     div()
@@ -186,9 +187,9 @@ impl PreferencesView {
             .child(
                 Button::new("wipe-data")
                     .label(if self.wiping {
-                        "Deleting..."
+                        tr!("Deleting...")
                     } else {
-                        "Delete all data"
+                        tr!("Delete all data")
                     })
                     .small()
                     .danger()

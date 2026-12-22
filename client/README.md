@@ -397,6 +397,25 @@ plays through a fakesink.
   Cancel, Copy, Close, Mute) shows no box until hovered, so `AlignLabel` moves it out of
   the column by gpui-component's padding for its size and its label lines up with the
   column's text; its hover background extends past the column by that padding.
+- `translate.rs`: the texts the app shows, in the user's language. The English text is
+  written where it is shown, inside `tr!("Refresh")`, `tr!("Sync failed: {error}", error =
+  e)` or, for a text that depends on a number, `tr_n!("{n} reply", "{n} replies", n =
+  count)`, and is the key of its translation; `tr_key!` marks a text kept as a `&'static
+  str`, shown with `translate::text`, and `tr_as!("the button that publishes", "Post")`
+  gives one of two meanings of an English text a key of its own. A translation is a JSON file in `locales/` named by
+  its language and listed in `CATALOGS`, from each English text to its translation, or to
+  the forms its language has for a number (`one`, `few`, `many`, `other`, ...). None is
+  compiled in yet, so the app is in English. `locales/en.json` lists every text with its
+  English value, to copy and translate; a test reads the macros out of the source and
+  fails when the file is not current (`UPDATE_LOCALES=1 cargo test -p proscenium
+  translate` writes it). At start the app takes the first of the system's languages that
+  has a translation; a text without one shows in English. In tests the language belongs
+  to the thread, so that tests side by side do not share it. Not translated: the errors
+  the node reports, the terms of use and the privacy policy, gpui-component's own
+  texts, and dates and clock times (`util::date_time`, `day_label`, `clock_time` and the
+  post dates of Discover and Servers write them the en-US way). `prompt.rs` knows the
+  Cancel button of a prompt by the translation of "Cancel" too, as GPUI knows it only by
+  its English label.
 - `clock.rs`: ages that change as time passes, in posts, quoted posts, Activity, the
   conversation list and the devices list. `time_ago` returns `util::age`, the text of
   `Intl.RelativeTimeFormat` in en-US (`now`, `5 seconds ago`, `1 hour ago`, `yesterday`,

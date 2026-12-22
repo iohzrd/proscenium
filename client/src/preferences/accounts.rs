@@ -3,6 +3,7 @@
 
 use super::PreferencesView;
 use crate::accounts::{self, Account, Accounts};
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex};
 use gpui_kit::{
@@ -19,7 +20,7 @@ impl PreferencesView {
         };
         self.account_error = opened
             .err()
-            .map(|e| format!("The account could not be opened: {e}").into());
+            .map(|e| tr!("The account could not be opened: {error}", error = e));
         cx.notify();
     }
 
@@ -29,13 +30,14 @@ impl PreferencesView {
         if self.removing_account {
             return;
         }
+        let (remove, cancel) = (tr!("Remove account"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Remove the account {}?", account.label()),
-            Some(
-                "Its identity keys and everything it stores on this device are deleted.                  Without its recovery phrase or another device linked to it, the identity                  cannot be used again.",
-            ),
-            &["Remove account", "Cancel"],
+            &tr!("Remove the account {name}?", name = account.label()),
+            Some(&tr!(
+                "Its identity keys and everything it stores on this device are deleted. Without its recovery phrase or another device linked to it, the identity cannot be used again."
+            )),
+            &[remove.as_ref(), cancel.as_ref()],
             cx,
         );
         let id = account.id.clone();
@@ -62,7 +64,7 @@ impl PreferencesView {
                 this.removing_account = false;
                 this.account_error = deleted
                     .err()
-                    .map(|e| format!("The account could not be removed: {e}").into());
+                    .map(|e| tr!("The account could not be removed: {error}", error = e));
                 cx.notify();
             });
         })
@@ -102,13 +104,13 @@ impl PreferencesView {
                     }))
                     .child(div().flex_1())
                     .when(in_use, |row| {
-                        row.child(div().text_xs().text_color(muted).child("In use"))
+                        row.child(div().text_xs().text_color(muted).child(tr!("In use")))
                     })
                     .when(!in_use, |row| {
                         let (switch_to, removed) = (id.clone(), account.clone());
                         row.child(
                             Button::new(SharedString::from(format!("account-switch-{id}")))
-                                .label("Switch")
+                                .label(tr!("Switch"))
                                 .small()
                                 .outline()
                                 .disabled(self.removing_account)
@@ -118,7 +120,7 @@ impl PreferencesView {
                         )
                         .child(
                             Button::new(SharedString::from(format!("account-remove-{id}")))
-                                .label("Remove")
+                                .label(tr!("Remove"))
                                 .small()
                                 .ghost()
                                 .disabled(self.removing_account)
@@ -131,10 +133,10 @@ impl PreferencesView {
             })
             .collect();
         Some(
-            Self::section("Accounts", cx)
-                .child(div().text_sm().text_color(muted).child(
-                    "Each account is an identity of its own with its own data on this                      device. One account runs at a time: switching restarts the app, and                      the other accounts receive nothing until they are opened again.",
-                ))
+            Self::section(&tr!("Accounts"), cx)
+                .child(div().text_sm().text_color(muted).child(tr!(
+                    "Each account is an identity of its own with its own data on this device. One account runs at a time: switching restarts the app, and the other accounts receive nothing until they are opened again."
+                )))
                 .children(rows)
                 .when_some(self.account_error.clone(), |section, error| {
                     section.child(
@@ -148,7 +150,7 @@ impl PreferencesView {
                 })
                 .child(
                     Button::new("account-add")
-                        .label("Add account")
+                        .label(tr!("Add account"))
                         .small()
                         .outline()
                         .disabled(self.removing_account)

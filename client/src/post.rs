@@ -5,6 +5,7 @@ use crate::clock::{date_time_tooltip, time_ago};
 use crate::lightbox::save_attachment;
 use crate::pictures::{Fit, preview_box};
 use crate::scale::ScaledAvatar;
+use crate::translate::tr;
 use crate::util::{
     AUTO_FETCH_MAX_BYTES, body_markdown, format_size, is_image, mention_link_pubkey, preview,
 };
@@ -157,13 +158,12 @@ pub fn post_card(
         .border_color(theme.border);
     if repost {
         let line = if quoted.is_some() {
-            format!("{} reposted", data.display_name(&post.author))
+            tr!("{name} reposted", name = data.display_name(&post.author))
         } else {
-            let original = post
-                .quote_of_author
-                .as_ref()
-                .map_or_else(|| SharedString::from("a post"), |a| data.display_name(a));
-            format!("Reposted {original}")
+            match &post.quote_of_author {
+                Some(author) => tr!("Reposted {name}", name = data.display_name(author)),
+                None => tr!("Reposted a post"),
+            }
         };
         card = card.child(
             div()
@@ -180,7 +180,7 @@ pub fn post_card(
                 .test_support()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Deleted by its author"),
+                .child(tr!("Deleted by its author")),
         );
     }
     if repost && post.quote_of.as_ref().is_some_and(|id| data.is_missing(id)) {
@@ -188,7 +188,7 @@ pub fn post_card(
             div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Reposted post unavailable"),
+                .child(tr!("Reposted post unavailable")),
         );
     }
     if let Some(parent) = shown.reply_to.as_ref().filter(|_| reply_context) {
@@ -234,7 +234,7 @@ pub fn post_card(
                 .text_sm()
                 .text_color(theme.muted_foreground)
                 .cursor_pointer()
-                .child("Quoted post unavailable")
+                .child(tr!("Quoted post unavailable"))
                 .on_click({
                     let id = id.clone();
                     move |_, _, cx| open_thread(id.clone(), cx)
@@ -248,24 +248,27 @@ pub fn post_card(
 /// device another user's post that was kept after its author deleted it. A failure is
 /// shown under the post.
 fn delete(id: Id, kept: bool, cache: Entity<Cache>, window: &mut Window, cx: &mut App) {
+    let cancel = tr!("Cancel");
     let answer = if kept {
+        let remove = tr!("Remove");
         window.prompt(
             PromptLevel::Warning,
-            "Remove this post from this device?",
-            Some("Its author deleted it. This cannot be undone."),
-            &["Remove", "Cancel"],
+            &tr!("Remove this post from this device?"),
+            Some(&tr!("Its author deleted it. This cannot be undone.")),
+            &[remove.as_ref(), cancel.as_ref()],
             cx,
         )
     } else {
+        let delete = tr!("Delete");
         // A device may keep a deleted post (`api::set_keep_deleted_posts`).
         window.prompt(
             PromptLevel::Warning,
-            "Delete this post?",
-            Some(
+            &tr!("Delete this post?"),
+            Some(&tr!(
                 "Other devices that have it are asked to delete it too, but one may keep \
-                 its copy. This cannot be undone.",
-            ),
-            &["Delete", "Cancel"],
+                 its copy. This cannot be undone."
+            )),
+            &[delete.as_ref(), cancel.as_ref()],
             cx,
         )
     };
@@ -287,8 +290,12 @@ fn delete(id: Id, kept: bool, cache: Entity<Cache>, window: &mut Window, cx: &mu
         cx.update(|cx| match result {
             Ok(()) => post_deleted(id, cx),
             Err(e) => cache.update(cx, |cache, cx| {
-                let failed = if kept { "Removing" } else { "Deleting" };
-                cache.set_error(&id, format!("{failed} failed: {e}").into(), cx)
+                let failed = if kept {
+                    tr!("Removing failed: {error}", error = e)
+                } else {
+                    tr!("Deleting failed: {error}", error = e)
+                };
+                cache.set_error(&id, failed, cx)
             }),
         });
     })
@@ -301,14 +308,17 @@ fn reply_context_line(card: &Id, parent: &Id, cache: &Cache, cx: &App) -> impl I
     let theme = cx.theme();
     let line = match cache.post(parent) {
         Some(parent) if parent.content.is_empty() => {
-            format!("In reply to {}", cache.display_name(&parent.author))
+            tr!(
+                "In reply to {name}",
+                name = cache.display_name(&parent.author)
+            )
         }
-        Some(parent) => format!(
-            "In reply to {}: {}",
-            cache.display_name(&parent.author),
-            preview(&parent.content, REPLY_PREVIEW_CHARS)
+        Some(parent) => tr!(
+            "In reply to {name}: {text}",
+            name = cache.display_name(&parent.author),
+            text = preview(&parent.content, REPLY_PREVIEW_CHARS)
         ),
-        None => "In reply to a post".to_string(),
+        None => tr!("In reply to a post"),
     };
     let parent = parent.clone();
     div()
@@ -368,7 +378,8 @@ fn quoted_post(card: &Id, post: &Post, cache: &Cache, cx: &App) -> impl IntoElem
         )
         .child(div().text_sm().map(|text| {
             if post.content.is_empty() {
-                text.text_color(theme.muted_foreground).child("[no text]")
+                text.text_color(theme.muted_foreground)
+                    .child(tr!("[no text]"))
             } else {
                 text.child(preview(&post.content, QUOTE_PREVIEW_CHARS))
             }
@@ -397,7 +408,7 @@ fn post_actions(
     let counts = &engagement.counts;
     let deleted = engagement.deleted;
     let card = &entry.id;
-    let action = |action: PostAction, label: &str, count: u32, active: bool| {
+    let action = |action: PostAction, label: SharedString, active: bool| {
         let name = match action {
             PostAction::Like => "like",
             PostAction::Repost => "repost",
@@ -410,11 +421,7 @@ fn post_actions(
             .cursor_pointer()
             .when(active, |this| this.text_color(theme.primary))
             .hover(|this| this.text_color(theme.foreground))
-            .child(if count > 0 {
-                format!("{label} {count}")
-            } else {
-                label.to_string()
-            })
+            .child(label)
             .on_click(move |_, _, cx| {
                 cache.update(cx, |cache, cx| cache.act(&id, &author, action, cx));
             })
@@ -429,8 +436,12 @@ fn post_actions(
         .when(!deleted, |row| {
             row.child(action(
                 PostAction::Like,
-                if counts.liked_by_me { "Liked" } else { "Like" },
-                counts.likes,
+                match (counts.liked_by_me, counts.likes) {
+                    (true, 0) => tr!("Liked"),
+                    (true, count) => tr!("Liked {count}", count = count),
+                    (false, 0) => tr!("Like"),
+                    (false, count) => tr!("Like {count}", count = count),
+                },
                 counts.liked_by_me,
             ))
         })
@@ -442,9 +453,9 @@ fn post_actions(
                     .cursor_pointer()
                     .hover(|this| this.text_color(theme.foreground))
                     .child(if counts.replies > 0 {
-                        format!("Reply {}", counts.replies)
+                        tr!("Reply {count}", count = counts.replies)
                     } else {
-                        "Reply".into()
+                        tr!("Reply")
                     })
                     .on_click(reply),
             ),
@@ -453,19 +464,19 @@ fn post_actions(
                     div()
                         .id(SharedString::from(format!("replies-{card}")))
                         .test_support()
-                        .child(format!("Replies {}", counts.replies)),
+                        .child(tr!("Replies {count}", count = counts.replies)),
                 )
             }),
         })
         .when(!deleted, |row| {
             row.child(action(
                 PostAction::Repost,
-                if counts.reposted_by_me {
-                    "Reposted"
-                } else {
-                    "Repost"
+                match (counts.reposted_by_me, counts.reposts) {
+                    (true, 0) => tr!("Reposted"),
+                    (true, count) => tr!("Reposted {count}", count = count),
+                    (false, 0) => tr!("Repost"),
+                    (false, count) => tr!("Repost {count}", count = count),
                 },
-                counts.reposts,
                 counts.reposted_by_me,
             ))
         })
@@ -476,18 +487,17 @@ fn post_actions(
                     .test_support()
                     .cursor_pointer()
                     .hover(|this| this.text_color(theme.foreground))
-                    .child("Quote")
+                    .child(tr!("Quote"))
                     .on_click(quote),
             )
         })
         .child(action(
             PostAction::Bookmark,
             if engagement.bookmarked {
-                "Bookmarked"
+                tr!("Bookmarked")
             } else {
-                "Bookmark"
+                tr!("Bookmark")
             },
-            0,
             engagement.bookmarked,
         ))
         .when(!deleted, |row| {
@@ -501,10 +511,10 @@ fn post_actions(
                     .when(state.is_some(), |this| this.text_color(theme.primary))
                     .hover(|this| this.text_color(theme.foreground))
                     .child(match state {
-                        None => "Copy link",
-                        Some(LinkCopy::Looking) => "Copying...",
-                        Some(LinkCopy::Web) => "Link copied",
-                        Some(LinkCopy::App) => "App link copied",
+                        None => tr!("Copy link"),
+                        Some(LinkCopy::Looking) => tr!("Copying..."),
+                        Some(LinkCopy::Web) => tr!("Link copied"),
+                        Some(LinkCopy::App) => tr!("App link copied"),
                     })
                     .on_click(move |_, _, cx| {
                         cache.update(cx, |cache, cx| cache.copy_link(&id, &author, cx));
@@ -521,7 +531,7 @@ fn post_actions(
                         .test_support()
                         .cursor_pointer()
                         .hover(|this| this.text_color(theme.danger))
-                        .child("Report")
+                        .child(tr!("Report"))
                         .on_click(move |_, window, cx| {
                             crate::report::open(
                                 author.clone(),
@@ -543,7 +553,7 @@ fn post_actions(
                     .test_support()
                     .cursor_pointer()
                     .hover(|this| this.text_color(theme.danger))
-                    .child("Remove")
+                    .child(tr!("Remove"))
                     .on_click(move |_, window, cx| {
                         delete(id.clone(), true, cache.clone(), window, cx)
                     }),
@@ -557,7 +567,7 @@ fn post_actions(
                     .test_support()
                     .cursor_pointer()
                     .hover(|this| this.text_color(theme.danger))
-                    .child("Delete")
+                    .child(tr!("Delete"))
                     .on_click(move |_, window, cx| {
                         delete(id.clone(), false, cache.clone(), window, cx)
                     }),
@@ -621,7 +631,7 @@ pub fn attachment_view(
                                     .items_center()
                                     .justify_center()
                                     .text_sm()
-                                    .child("Could not show the image")
+                                    .child(tr!("Could not show the image"))
                                     .child(redownload_button(
                                         &hash,
                                         &ticket,
@@ -653,14 +663,14 @@ pub fn attachment_view(
                     )
                     .into_any_element();
             }
-            Some(Media::Loading) => Some("Loading image...".into()),
+            Some(Media::Loading) => Some(tr!("Loading image...")),
             Some(Media::Failed(error)) => Some(error.clone()),
             // Not asked for yet: it loads by itself unless it is large or the user's
             // setting holds it, and then waits for Load.
             None if attachment.size <= AUTO_FETCH_MAX_BYTES
                 && !cache.read(cx).is_held(&attachment.ticket) =>
             {
-                Some("Loading image...".into())
+                Some(tr!("Loading image..."))
             }
             None => None,
         }
@@ -681,7 +691,7 @@ pub fn attachment_view(
             let ticket = attachment.ticket.clone();
             Some(
                 Button::new(SharedString::from(format!("load-{}", attachment.hash)))
-                    .label("Load")
+                    .label(tr!("Load"))
                     .small()
                     .outline()
                     .on_click(move |_, _, cx| {
@@ -737,7 +747,7 @@ pub fn attachment_view(
                         .text_xs()
                         .text_color(theme.link)
                         .cursor_pointer()
-                        .child("Save as")
+                        .child(tr!("Save as"))
                         .on_click(move |_, window, cx| save_attachment(&attachment, window, cx))
                 }),
         )
@@ -822,7 +832,7 @@ fn poster_view(
 fn redownload_button(hash: &BlobHash, ticket: &str, cache: Entity<Cache>) -> Button {
     let ticket = ticket.to_string();
     Button::new(SharedString::from(format!("redownload-{hash}")))
-        .label("Re-download")
+        .label(tr!("Re-download"))
         .small()
         .outline()
         .on_click(move |_, _, cx| {
@@ -850,7 +860,7 @@ fn media_parts(
             .text_xs()
             .text_color(cx.theme().link)
             .cursor_pointer()
-            .child("Re-download")
+            .child(tr!("Re-download"))
             .on_click(move |_, window, cx| {
                 let attachment = attachment.clone();
                 cache.update(cx, |cache, cx| {
@@ -871,7 +881,7 @@ fn media_parts(
         .text_xs()
         .text_color(cx.theme().link)
         .cursor_pointer()
-        .child("Play")
+        .child(tr!("Play"))
         .on_click(move |_, window, cx| {
             let attachment = attachment.clone();
             cache.update(cx, |cache, cx| cache.play_media(attachment, window, cx));
@@ -885,8 +895,8 @@ fn media_parts(
     _cache: &Entity<Cache>,
     _cx: &App,
 ) -> (Option<AnyElement>, Option<AnyElement>, Option<SharedString>) {
-    let status = "This client plays video and audio on desktop and Android only";
-    (None, None, Some(status.into()))
+    let status = tr!("This client plays video and audio on desktop and Android only");
+    (None, None, Some(status))
 }
 
 #[cfg(test)]

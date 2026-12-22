@@ -1,4 +1,5 @@
-use gpui_kit::{ImageFormat, Pixels, Size, px, size};
+use crate::translate::{tr, tr_key, tr_n};
+use gpui_kit::{ImageFormat, Pixels, SharedString, Size, px, size};
 use image::metadata::Orientation;
 use image::{ImageDecoder, ImageReader};
 use jiff::civil::Date;
@@ -86,28 +87,75 @@ pub fn fit(natural: Size<u32>, max: Size<Pixels>) -> Size<Pixels> {
 struct AgeUnit {
     /// Length in milliseconds.
     ms: u64,
-    name: &'static str,
-    /// The texts for one unit ago and one unit ahead, if not `1 {name} ago` and
-    /// `in 1 {name}`.
+    /// The text for a count of units ago.
+    ago: fn(u64) -> SharedString,
+    /// The text for a count of units ahead.
+    ahead: fn(u64) -> SharedString,
+    /// The texts for one unit ago and one unit ahead, if not those of `ago` and `ahead`.
     one: Option<(&'static str, &'static str)>,
 }
 
 impl AgeUnit {
-    const fn new(ms: u64, name: &'static str, one: Option<(&'static str, &'static str)>) -> Self {
-        Self { ms, name, one }
+    const fn new(
+        ms: u64,
+        ago: fn(u64) -> SharedString,
+        ahead: fn(u64) -> SharedString,
+        one: Option<(&'static str, &'static str)>,
+    ) -> Self {
+        Self {
+            ms,
+            ago,
+            ahead,
+            one,
+        }
     }
 }
 
 /// The units of `age`, largest first, with the texts of
 /// `Intl.RelativeTimeFormat("en-US", { numeric: "auto" })`.
 const AGE_UNITS: [AgeUnit; 7] = [
-    AgeUnit::new(365 * 86_400_000, "year", Some(("last year", "next year"))),
-    AgeUnit::new(30 * 86_400_000, "month", Some(("last month", "next month"))),
-    AgeUnit::new(7 * 86_400_000, "week", Some(("last week", "next week"))),
-    AgeUnit::new(86_400_000, "day", Some(("yesterday", "tomorrow"))),
-    AgeUnit::new(3_600_000, "hour", None),
-    AgeUnit::new(60_000, "minute", None),
-    AgeUnit::new(1_000, "second", None),
+    AgeUnit::new(
+        365 * 86_400_000,
+        |n| tr_n!("{n} year ago", "{n} years ago", n = n),
+        |n| tr_n!("in {n} year", "in {n} years", n = n),
+        Some((tr_key!("last year"), tr_key!("next year"))),
+    ),
+    AgeUnit::new(
+        30 * 86_400_000,
+        |n| tr_n!("{n} month ago", "{n} months ago", n = n),
+        |n| tr_n!("in {n} month", "in {n} months", n = n),
+        Some((tr_key!("last month"), tr_key!("next month"))),
+    ),
+    AgeUnit::new(
+        7 * 86_400_000,
+        |n| tr_n!("{n} week ago", "{n} weeks ago", n = n),
+        |n| tr_n!("in {n} week", "in {n} weeks", n = n),
+        Some((tr_key!("last week"), tr_key!("next week"))),
+    ),
+    AgeUnit::new(
+        86_400_000,
+        |n| tr_n!("{n} day ago", "{n} days ago", n = n),
+        |n| tr_n!("in {n} day", "in {n} days", n = n),
+        Some((tr_key!("yesterday"), tr_key!("tomorrow"))),
+    ),
+    AgeUnit::new(
+        3_600_000,
+        |n| tr_n!("{n} hour ago", "{n} hours ago", n = n),
+        |n| tr_n!("in {n} hour", "in {n} hours", n = n),
+        None,
+    ),
+    AgeUnit::new(
+        60_000,
+        |n| tr_n!("{n} minute ago", "{n} minutes ago", n = n),
+        |n| tr_n!("in {n} minute", "in {n} minutes", n = n),
+        None,
+    ),
+    AgeUnit::new(
+        1_000,
+        |n| tr_n!("{n} second ago", "{n} seconds ago", n = n),
+        |n| tr_n!("in {n} second", "in {n} seconds", n = n),
+        None,
+    ),
 ];
 
 /// Age of a Unix-millisecond timestamp at `now_ms`, in the largest unit not longer than
@@ -123,21 +171,18 @@ pub fn age(timestamp_ms: u64, now_ms: u64) -> (String, u64) {
         .unwrap_or(AGE_UNITS.len() - 1);
     let AgeUnit {
         ms: unit_ms,
-        name,
+        ago,
+        ahead,
         one,
     } = AGE_UNITS[unit];
     let count = distance / unit_ms;
     let text = match (count, one) {
-        (0, _) => "now".to_string(),
-        (1, Some((ago, ahead))) => (if past { ago } else { ahead }).to_string(),
-        _ => {
-            let plural = if count == 1 { "" } else { "s" };
-            if past {
-                format!("{count} {name}{plural} ago")
-            } else {
-                format!("in {count} {name}{plural}")
-            }
+        (0, _) => tr!("now"),
+        (1, Some((one_ago, one_ahead))) => {
+            crate::translate::text(if past { one_ago } else { one_ahead })
         }
+        _ if past => ago(count),
+        _ => ahead(count),
     };
     let changes_at = if past || count == 0 {
         // The count goes up by one, or the distance reaches the next larger unit.
@@ -150,7 +195,7 @@ pub fn age(timestamp_ms: u64, now_ms: u64) -> (String, u64) {
         // The distance goes below `count` units.
         timestamp_ms - count * unit_ms + 1
     };
-    (text, changes_at)
+    (text.to_string(), changes_at)
 }
 
 /// A Unix-millisecond timestamp's date and time in `tz`, as `toLocaleString` formats it
@@ -182,9 +227,9 @@ pub fn clock_time(timestamp_ms: u64, tz: &TimeZone) -> String {
 /// current year.
 pub fn day_label(date: Date, today: Date) -> String {
     if date == today {
-        "Today".into()
+        tr!("Today").to_string()
     } else if today.yesterday().is_ok_and(|yesterday| yesterday == date) {
-        "Yesterday".into()
+        tr!("Yesterday").to_string()
     } else if date.year() == today.year() {
         date.strftime("%b %-d").to_string()
     } else {
@@ -237,18 +282,22 @@ pub fn preview(text: &str, max_chars: usize) -> String {
 }
 
 pub fn format_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    /// The units after bytes: KB, MB and GB.
+    const LARGER_UNITS: usize = 3;
     let mut value = bytes as f64;
     let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
+    while value >= 1024.0 && unit < LARGER_UNITS {
         value /= 1024.0;
         unit += 1;
     }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
+    let scaled = format!("{value:.1}");
+    match unit {
+        0 => tr!("{size} B", size = bytes),
+        1 => tr!("{size} KB", size = scaled),
+        2 => tr!("{size} MB", size = scaled),
+        _ => tr!("{size} GB", size = scaled),
     }
+    .to_string()
 }
 
 /// A mention in post text: the byte range of `@<pubkey>` and the pubkey.

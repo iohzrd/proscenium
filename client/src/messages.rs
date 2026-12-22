@@ -5,6 +5,7 @@ use crate::cache::Cache;
 use crate::clock::{date_time_tooltip, time_ago};
 use crate::post::{attachment_view, author, avatar, body};
 use crate::scale::ScaledAvatar;
+use crate::translate::tr;
 use crate::util::{auto_loaded_pictures, clock_time, day_label, local_date};
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -87,10 +88,10 @@ impl MessagesView {
             TextareaState::new(window, cx)
                 .auto_grow(1, 6)
                 .submit_on_enter(true)
-                .placeholder("Message")
+                .placeholder(tr!("Message"))
         });
         let peer_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Open a chat: pubkey"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Open a chat: pubkey")));
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let attachments = cx.new(|_| Attachments::new(cache.clone()));
         let subscriptions = vec![
@@ -129,7 +130,7 @@ impl MessagesView {
                             input.update(cx, |input, cx| input.clean(window, cx));
                             this.open(pubkey, cx);
                         } else {
-                            this.error = Some("Enter another user's 64-digit hex pubkey.".into());
+                            this.error = Some(tr!("Enter another user's 64-digit hex pubkey."));
                             cx.notify();
                         }
                     }
@@ -497,7 +498,7 @@ impl MessagesView {
         cx.spawn(async move |this, cx| {
             if let Err(e) = flush.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.error = Some(format!("Retry failed: {e}").into());
+                    this.error = Some(tr!("Retry failed: {error}", error = e));
                     cx.notify();
                 });
             }
@@ -570,33 +571,31 @@ impl MessagesView {
             .is_none_or(|previous| local_date(previous.timestamp, &tz) != day);
         let failed =
             own && !message.read && !message.delivered && self.failed.contains(&message.id);
-        let status = if !own || failed {
-            ""
+        let time = clock_time(message.timestamp, &tz);
+        let status: SharedString = if !own || failed {
+            time.into()
         } else if message.read {
-            " - read"
+            tr!("{time} - read", time = time)
         } else if message.delivered {
-            " - delivered"
+            tr!("{time} - delivered", time = time)
         } else {
-            " - sending"
+            tr!("{time} - sending", time = time)
         };
-        let meta = h_flex()
-            .gap_1()
-            .child(format!("{}{status}", clock_time(message.timestamp, &tz)))
-            .when(failed, |meta| {
-                let view = view.downgrade();
-                let id = message.id.clone();
-                meta.child("-").child(
-                    div()
-                        .id(SharedString::from(format!("retry-{id}")))
-                        .test_support()
-                        .cursor_pointer()
-                        .text_color(cx.theme().danger)
-                        .child("failed, retry")
-                        .on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |this, cx| this.retry(&id, cx));
-                        }),
-                )
-            });
+        let meta = h_flex().gap_1().child(status).when(failed, |meta| {
+            let view = view.downgrade();
+            let id = message.id.clone();
+            meta.child("-").child(
+                div()
+                    .id(SharedString::from(format!("retry-{id}")))
+                    .test_support()
+                    .cursor_pointer()
+                    .text_color(cx.theme().danger)
+                    .child(tr!("failed, retry"))
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.retry(&id, cx));
+                    }),
+            )
+        });
         let alignment = if own {
             MessageAlignment::End
         } else {
@@ -691,9 +690,9 @@ impl MessagesView {
                                 .text_color(theme.muted_foreground)
                                 .truncate()
                                 .child(if convo.last_message_preview.is_empty() {
-                                    "No messages".to_string()
+                                    tr!("No messages")
                                 } else {
-                                    convo.last_message_preview.clone()
+                                    convo.last_message_preview.clone().into()
                                 }),
                         ),
                 )
@@ -739,11 +738,9 @@ impl MessagesView {
                                         .gap_1()
                                         .text_sm()
                                         .text_color(theme.muted_foreground)
-                                        .child("No conversations yet.")
-                                        .child(
-                                            "Paste a public key above, or send a message \
-                                             from a user's profile.",
-                                        ),
+                                        .child(tr!("No conversations yet."))
+                                        .child(tr!("Paste a public key above, or send a message \
+                                             from a user's profile.")),
                                 )
                             })
                             .children(rows),
@@ -789,7 +786,7 @@ impl MessagesView {
                     .when(narrow, |header| {
                         header.child(
                             Button::new("dm-back")
-                                .label("Back")
+                                .label(tr!("Back"))
                                 .ghost()
                                 .label_at_start(Size::Small)
                                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
@@ -815,7 +812,7 @@ impl MessagesView {
                         .text_sm()
                         .italic()
                         .text_color(theme.muted_foreground)
-                        .child(format!("{} is typing...", cache.display_name(peer))),
+                        .child(tr!("{name} is typing...", name = cache.display_name(peer))),
                 )
             })
             .when_some(self.error.clone(), |this, error| {
@@ -829,7 +826,11 @@ impl MessagesView {
                         .px_3()
                         .text_sm()
                         .text_color(theme.danger)
-                        .child(format!("{bytes}/{MAX_MESSAGE_BYTES} bytes")),
+                        .child(tr!(
+                            "{count}/{limit} bytes",
+                            count = bytes,
+                            limit = MAX_MESSAGE_BYTES
+                        )),
                 )
             })
             .child(
@@ -859,7 +860,7 @@ impl MessagesView {
                     )
                     .child(
                         Button::new("dm-attach")
-                            .label("Attach")
+                            .label(tr!("Attach"))
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.attachments
@@ -868,7 +869,7 @@ impl MessagesView {
                     )
                     .child(
                         Button::new("dm-send")
-                            .label("Send")
+                            .label(tr!("Send"))
                             .primary()
                             .disabled(!can_send)
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
@@ -932,7 +933,7 @@ impl Render for MessagesView {
                 .when_some(self.error.clone(), |this, error| {
                     this.child(div().text_color(theme.danger).child(error))
                 })
-                .child("Choose a conversation, or open one by pubkey.")
+                .child(tr!("Choose a conversation, or open one by pubkey."))
                 .into_any_element(),
         };
         h_flex()

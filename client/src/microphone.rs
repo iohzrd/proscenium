@@ -7,16 +7,19 @@
 pub async fn ensure_permission() -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
+        use crate::translate::tr;
         use gpui_mobile::android::permissions::{PermissionStatus, request_permission};
         match request_permission("android.permission.RECORD_AUDIO").await {
             Ok(PermissionStatus::Granted) => Ok(()),
-            Ok(PermissionStatus::Denied) => Err("Microphone permission is required".into()),
-            Ok(PermissionStatus::PermanentlyDenied) => Err(
+            Ok(PermissionStatus::Denied) => {
+                Err(tr!("Microphone permission is required").to_string())
+            }
+            Ok(PermissionStatus::PermanentlyDenied) => Err(tr!(
                 "Microphone permission is required; allow it in Android's settings for \
                  Proscenium"
-                    .into(),
-            ),
-            Err(e) => Err(format!("Microphone permission is required: {e}")),
+            )
+            .to_string()),
+            Err(e) => Err(tr!("Microphone permission is required: {error}", error = e).to_string()),
         }
     }
     #[cfg(not(target_os = "android"))]

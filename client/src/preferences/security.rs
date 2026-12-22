@@ -4,6 +4,7 @@
 use super::PreferencesView;
 use crate::bridge::Node;
 use crate::recovery::{Verification, VerificationEvent, word_grid};
+use crate::translate::tr;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
@@ -53,7 +54,7 @@ impl PreferencesView {
                         this.open_phrase(words, window, cx);
                     }
                     Err(e) if e.to_string() == "cancelled" => {}
-                    Err(e) => this.phrase_error = Some(format!("Error: {e}").into()),
+                    Err(e) => this.phrase_error = Some(tr!("Error: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -71,15 +72,15 @@ impl PreferencesView {
         window.open_dialog(cx, move |dialog, window, cx| {
             let view = view.clone();
             dialog
-                .title("Recovery phrase")
+                .title(tr!("Recovery phrase"))
                 .w(rems(28.75).to_pixels(window.rem_size()))
                 .child(
                     v_flex()
                         .gap_3()
-                        .child(div().text_sm().child(
+                        .child(div().text_sm().child(tr!(
                             "Write these 24 words down in order. Do not copy them to the \
-                             clipboard, a screenshot or a file.",
-                        ))
+                             clipboard, a screenshot or a file."
+                        )))
                         .child(word_grid(&words, cx)),
                 )
                 .footer(
@@ -87,14 +88,14 @@ impl PreferencesView {
                         .gap_2()
                         .child(
                             Button::new("phrase-close")
-                                .label("Close")
+                                .label(tr!("Close"))
                                 .outline()
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .when(offer_verification, |footer| {
                             footer.child(
                                 Button::new("verify-backup")
-                                    .label("Verify backup")
+                                    .label(tr!("Verify backup"))
                                     .primary()
                                     .on_click(move |_, window, cx| {
                                         let _ = view.update(cx, |this, cx| {
@@ -128,7 +129,7 @@ impl PreferencesView {
         window.open_dialog(cx, move |dialog, window, _| {
             let view = view.clone();
             dialog
-                .title("Verify recovery phrase")
+                .title(tr!("Verify recovery phrase"))
                 .w(rems(28.75).to_pixels(window.rem_size()))
                 .child(verification.clone())
                 .on_close(move |_, _, cx| {
@@ -146,28 +147,28 @@ impl PreferencesView {
                 .test_support()
                 .text_sm()
                 .text_color(warning)
-                .child(
+                .child(tr!(
                     "The recovery phrase is not backed up. If this device is lost or its data \
                      is deleted, the identity cannot be recovered. Show the phrase, write it \
-                     down, then verify it.",
-                )
+                     down, then verify it."
+                ))
         } else {
             div()
                 .id("phrase-description")
                 .test_support()
                 .text_sm()
                 .text_color(muted)
-                .child(
+                .child(tr!(
                     "The 24-word recovery phrase restores this identity on another device. \
-                 Anyone who reads it controls the identity.",
-                )
+                 Anyone who reads it controls the identity."
+                ))
         };
-        Self::section("Security", cx)
+        Self::section(&tr!("Security"), cx)
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Recovery phrase"),
+                    .child(tr!("Recovery phrase")),
             )
             .child(description)
             .when_some(self.phrase_error.clone(), |section, error| {
@@ -176,9 +177,9 @@ impl PreferencesView {
             .child(
                 Button::new("show-phrase")
                     .label(if self.loading_phrase {
-                        "Waiting for confirmation..."
+                        tr!("Waiting for confirmation...")
                     } else {
-                        "Show recovery phrase"
+                        tr!("Show recovery phrase")
                     })
                     .small()
                     .outline()

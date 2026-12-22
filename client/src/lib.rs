@@ -58,6 +58,7 @@ mod test_node;
 #[cfg(test)]
 mod test_server;
 mod thread;
+mod translate;
 mod util;
 mod welcome;
 #[cfg(windows)]
@@ -177,6 +178,7 @@ fn launch(
     cx: &mut App,
 ) {
     gpui_kit::init(cx);
+    translate::init();
     cx.set_global(accounts);
     Theme::change(ThemeMode::Dark, None, cx);
     #[cfg(target_os = "linux")]

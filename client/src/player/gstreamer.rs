@@ -2,6 +2,7 @@
 //! gpui-video-player, sound through a `playbin` of its own. GStreamer is needed at run
 //! time.
 
+use crate::translate::tr;
 use gpui_video_player::gst::prelude::*;
 use gpui_video_player::{Url, Video, VideoOptions, gst};
 use std::path::Path;
@@ -50,7 +51,7 @@ impl Audio {
         if started.is_err() {
             return Err(audio
                 .error()
-                .unwrap_or_else(|| "GStreamer could not play it".into()));
+                .unwrap_or_else(|| tr!("GStreamer could not play it").to_string()));
         }
         Ok(audio)
     }
@@ -103,8 +104,9 @@ impl Clip {
     /// Open the file at `path` and start playing it, as a video or as sound. This blocks
     /// until it plays, for up to five seconds.
     pub fn open(path: &Path, is_video: bool) -> Result<Self, String> {
-        let uri = Url::from_file_path(path)
-            .map_err(|()| format!("{} is not an absolute path", path.display()))?;
+        let uri = Url::from_file_path(path).map_err(|()| {
+            tr!("{path} is not an absolute path", path = path.display()).to_string()
+        })?;
         if is_video {
             let options = VideoOptions {
                 audio_sink: AUDIO_SINK.map(String::from),

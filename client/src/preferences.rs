@@ -11,6 +11,7 @@ use crate::app::open_devices;
 use crate::bridge::Node;
 use crate::legal::{Document, open_document};
 use crate::recovery::Verification;
+use crate::translate::tr;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
@@ -160,55 +161,54 @@ impl Render for PreferencesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let accounts = self.accounts(cx);
-        let mut sections =
-            vec![
-                self.identity(cx),
-                self.servers(cx),
-                Self::section("Devices", cx)
-                    .child(div().text_sm().text_color(muted).child(
-                        "Link multiple devices to share your identity, follows, and messages.",
-                    ))
-                    .child(
-                        Button::new("manage-devices")
-                            .label("Manage devices")
-                            .small()
-                            .outline()
-                            .on_click(|_, _, cx| open_devices(cx)),
-                    )
-                    .into_any_element(),
-                self.audio(cx),
-                self.accents(cx),
-                self.interface_size(cx),
-                self.privacy(cx),
-                self.storage(cx),
-                self.security(cx),
-                self.application(cx),
-                Self::section("Terms and Privacy", cx)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("show-terms")
-                                    .label("Terms of Use")
-                                    .small()
-                                    .outline()
-                                    .on_click(|_, window, cx| {
-                                        open_document(Document::Terms, window, cx)
-                                    }),
-                            )
-                            .child(
-                                Button::new("show-privacy")
-                                    .label("Privacy Policy")
-                                    .small()
-                                    .outline()
-                                    .on_click(|_, window, cx| {
-                                        open_document(Document::Privacy, window, cx)
-                                    }),
-                            ),
-                    )
-                    .into_any_element(),
-                self.danger_zone(cx),
-            ];
+        let mut sections = vec![
+            self.identity(cx),
+            self.servers(cx),
+            Self::section(&tr!("Devices"), cx)
+                .child(div().text_sm().text_color(muted).child(tr!(
+                    "Link multiple devices to share your identity, follows, and messages."
+                )))
+                .child(
+                    Button::new("manage-devices")
+                        .label(tr!("Manage devices"))
+                        .small()
+                        .outline()
+                        .on_click(|_, _, cx| open_devices(cx)),
+                )
+                .into_any_element(),
+            self.audio(cx),
+            self.accents(cx),
+            self.interface_size(cx),
+            self.privacy(cx),
+            self.storage(cx),
+            self.security(cx),
+            self.application(cx),
+            Self::section(&tr!("Terms and Privacy"), cx)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("show-terms")
+                                .label(tr!("Terms of Use"))
+                                .small()
+                                .outline()
+                                .on_click(|_, window, cx| {
+                                    open_document(Document::Terms, window, cx)
+                                }),
+                        )
+                        .child(
+                            Button::new("show-privacy")
+                                .label(tr!("Privacy Policy"))
+                                .small()
+                                .outline()
+                                .on_click(|_, window, cx| {
+                                    open_document(Document::Privacy, window, cx)
+                                }),
+                        ),
+                )
+                .into_any_element(),
+            self.danger_zone(cx),
+        ];
         if let Some(accounts) = accounts {
             sections.insert(1, accounts);
         }
@@ -222,7 +222,7 @@ impl Render for PreferencesView {
                     .border_b_1()
                     .border_color(theme.border)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Preferences"),
+                    .child(tr!("Preferences")),
             )
             .child(
                 div()

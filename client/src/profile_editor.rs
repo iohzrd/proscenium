@@ -3,6 +3,7 @@ use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::pictures::Fit;
 use crate::scale::ScaledAvatar;
+use crate::translate::{tr, tr_key};
 use crate::util::is_image;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -26,18 +27,18 @@ pub enum EditorEvent {
 const VISIBILITIES: [(Visibility, &str, &str); 3] = [
     (
         Visibility::Public,
-        "Public",
-        "Anyone can see your posts and sync your profile.",
+        tr_key!("Public"),
+        tr_key!("Anyone can see your posts and sync your profile."),
     ),
     (
         Visibility::Listed,
-        "Listed",
-        "Your profile is discoverable, but posts are only shared with approved followers.",
+        tr_key!("Listed"),
+        tr_key!("Your profile is discoverable, but posts are only shared with approved followers."),
     ),
     (
         Visibility::Private,
-        "Private",
-        "Only mutual follows can see your posts. You are invisible to servers.",
+        tr_key!("Private"),
+        tr_key!("Only mutual follows can see your posts. You are invisible to servers."),
     ),
 ];
 
@@ -74,18 +75,18 @@ impl Setup {
         visibility != Visibility::Private && self.choice.unwrap_or(true)
     }
 
-    fn hint(&self, visibility: Visibility) -> String {
+    fn hint(&self, visibility: Visibility) -> SharedString {
         let host = self.host();
         match visibility {
-            Visibility::Public => {
-                format!(
-                    "{host} indexes your profile and posts for search, trending and its user directory."
-                )
-            }
-            Visibility::Listed => format!(
-                "{host} lists your profile in its user directory. Your posts stay with approved followers."
+            Visibility::Public => tr!(
+                "{host} indexes your profile and posts for search, trending and its user directory.",
+                host = host
             ),
-            Visibility::Private => "Servers do not list Private profiles.".to_string(),
+            Visibility::Listed => tr!(
+                "{host} lists your profile in its user directory. Your posts stay with approved followers.",
+                host = host
+            ),
+            Visibility::Private => tr!("Servers do not list Private profiles."),
         }
     }
 }
@@ -121,13 +122,13 @@ impl ProfileEditor {
     ) -> Self {
         let name = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Anonymous")
+                .placeholder(tr!("Anonymous"))
                 .default_value(stored.display_name.clone())
         });
         let bio = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 8)
-                .placeholder("Tell the world about yourself...")
+                .placeholder(tr!("Tell the world about yourself..."))
                 .default_value(stored.bio.clone())
         });
         let avatar = stored
@@ -174,10 +175,11 @@ impl ProfileEditor {
             signature: Signature::default(),
         };
         let mut this = Self::new(pubkey, empty, cache, window, cx);
-        this.name
-            .update(cx, |name, cx| name.set_placeholder("Your name", window, cx));
+        this.name.update(cx, |name, cx| {
+            name.set_placeholder(tr!("Your name"), window, cx)
+        });
         this.bio.update(cx, |bio, cx| {
-            bio.set_placeholder("Tell people about yourself (optional)", window, cx)
+            bio.set_placeholder(tr!("Tell people about yourself (optional)"), window, cx)
         });
         this.setup = Some(Setup {
             server,
@@ -200,7 +202,7 @@ impl ProfileEditor {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose".into()),
+            prompt: Some(tr!("Choose")),
         });
         let node = Node::global(cx);
         cx.spawn(async move |this, cx| {
@@ -208,7 +210,7 @@ impl ProfileEditor {
                 Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
                 Ok(Err(e)) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.error = Some(format!("File picker failed: {e}").into());
+                        this.error = Some(tr!("File picker failed: {error}", error = e));
                         cx.notify();
                     });
                     return;
@@ -239,8 +241,8 @@ impl ProfileEditor {
                             ticket: blob.ticket,
                         });
                     }
-                    Ok(_) => this.error = Some("Choose a picture.".into()),
-                    Err(e) => this.error = Some(format!("Upload failed: {e}").into()),
+                    Ok(_) => this.error = Some(tr!("Choose a picture.")),
+                    Err(e) => this.error = Some(tr!("Upload failed: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -281,7 +283,7 @@ impl ProfileEditor {
                     }
                     Err(e) => {
                         this.saving = false;
-                        this.error = Some(format!("Saving failed: {e}").into());
+                        this.error = Some(tr!("Saving failed: {error}", error = e));
                     }
                 }
                 cx.notify();
@@ -305,9 +307,11 @@ impl ProfileEditor {
                     })
                     .await
                     .map_err(|e| {
-                        format!(
-                            "Your profile was saved, but registering with {host} failed: {e}. \
-                             Try again, or switch the option off to continue."
+                        tr!(
+                            "Your profile was saved, but registering with {host} failed: {error}. \
+                             Try again, or switch the option off to continue.",
+                            host = host,
+                            error = e
                         )
                     });
             }
@@ -318,7 +322,7 @@ impl ProfileEditor {
                 }
                 match registered {
                     Ok(()) => cx.emit(EditorEvent::Saved),
-                    Err(e) => this.error = Some(e.into()),
+                    Err(e) => this.error = Some(e),
                 }
                 cx.notify();
             });
@@ -341,7 +345,7 @@ impl Render for ProfileEditor {
         let cache = self.cache.read(cx);
         let name = self.name.read(cx).value();
         let mut preview = Avatar::new().name(if name.trim().is_empty() {
-            SharedString::from("You")
+            tr!("You")
         } else {
             name.clone()
         });
@@ -352,7 +356,7 @@ impl Render for ProfileEditor {
         {
             preview = preview.src(source);
         }
-        let label = |text: &'static str| {
+        let label = |text: SharedString| {
             div()
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -365,11 +369,11 @@ impl Render for ProfileEditor {
             .child(
                 Button::new("avatar-pick")
                     .label(if self.uploading {
-                        "Uploading..."
+                        tr!("Uploading...")
                     } else if self.avatar.is_some() {
-                        "Change"
+                        tr!("Change")
                     } else {
-                        "Upload"
+                        tr!("Upload")
                     })
                     .outline()
                     .small()
@@ -384,7 +388,7 @@ impl Render for ProfileEditor {
                         .text_sm()
                         .cursor_pointer()
                         .text_color(theme.muted_foreground)
-                        .child("Remove")
+                        .child(tr!("Remove"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.avatar = None;
                             cx.notify();
@@ -413,13 +417,13 @@ impl Render for ProfileEditor {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
+                                .child(crate::translate::text(title)),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(hint),
+                                .child(crate::translate::text(hint)),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.visibility = visibility;
@@ -438,7 +442,7 @@ impl Render for ProfileEditor {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("List me on {}", setup.host())),
+                                .child(tr!("List me on {host}", host = setup.host())),
                         )
                         .child(
                             div()
@@ -446,9 +450,9 @@ impl Render for ProfileEditor {
                                 .test_support()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "{} You can change this later on the Servers page.",
-                                    setup.hint(self.visibility)
+                                .child(tr!(
+                                    "{hint} You can change this later on the Servers page.",
+                                    hint = setup.hint(self.visibility)
                                 )),
                         ),
                 )
@@ -471,14 +475,18 @@ impl Render for ProfileEditor {
                 .justify_end()
                 .child(
                     Button::new("profile-cancel")
-                        .label("Cancel")
+                        .label(tr!("Cancel"))
                         .ghost()
                         .small()
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancelled))),
                 )
                 .child(
                     Button::new("profile-save")
-                        .label(if self.saving { "Saving..." } else { "Save" })
+                        .label(if self.saving {
+                            tr!("Saving...")
+                        } else {
+                            tr!("Save")
+                        })
                         .primary()
                         .small()
                         .disabled(busy || !self.dirty(cx))
@@ -489,18 +497,18 @@ impl Render for ProfileEditor {
                 .justify_end()
                 .child(
                     Button::new("setup-back")
-                        .label("Back")
+                        .label(tr!("Back"))
                         .outline()
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancelled))),
                 )
                 .child(
                     Button::new("get-started")
                         .label(if setup.registering {
-                            format!("Registering with {}...", setup.host())
+                            tr!("Registering with {host}...", host = setup.host())
                         } else if self.saving {
-                            "Saving...".to_string()
+                            tr!("Saving...")
                         } else {
-                            "Get Started".to_string()
+                            tr!("Get Started")
                         })
                         .primary()
                         .disabled(busy || name.trim().is_empty())
@@ -515,18 +523,18 @@ impl Render for ProfileEditor {
                     .text_lg()
                     .font_weight(FontWeight::BOLD)
                     .child(if self.setup.is_some() {
-                        "Create Your Profile"
+                        tr!("Create Your Profile")
                     } else {
-                        "Edit profile"
+                        tr!("Edit profile")
                     }),
             )
-            .child(label("Avatar"))
+            .child(label(tr!("Avatar")))
             .child(avatar)
-            .child(label("Display name"))
+            .child(label(tr!("Display name")))
             .child(Input::new(&self.name))
-            .child(label("Bio"))
+            .child(label(tr!("Bio")))
             .child(Textarea::new(&self.bio))
-            .child(label("Visibility"))
+            .child(label(tr!("Visibility")))
             .child(visibility)
             .children(server)
             .when_some(self.error.clone(), |this, error| {

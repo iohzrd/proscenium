@@ -2,6 +2,7 @@
 
 use super::model::*;
 use crate::app::open_stage;
+use crate::translate::{tr, tr_key};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex};
 use gpui_kit::{
@@ -52,7 +53,10 @@ impl StageIndicator {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 if let Err(e) = result {
-                    this.error = Some(format!("{failure}: {e}").into());
+                    this.error = Some(crate::translate::format(
+                        failure,
+                        &[("error", &e as &dyn std::fmt::Display)],
+                    ));
                 }
                 cx.notify();
             });
@@ -78,12 +82,12 @@ impl Render for StageIndicator {
             theme.secondary,
         );
         let leave = if stage.my_role == StageRole::Host {
-            "End"
+            tr!("End")
         } else {
-            "Leave"
+            tr!("Leave")
         };
         let speaker = can_speak(stage.my_role);
-        let (title, role) = (stage.title.clone(), format!("{:?}", stage.my_role));
+        let (title, role) = (stage.title.clone(), role_label(stage.my_role));
         h_flex()
             .id("stage-indicator")
             .test_support()
@@ -121,17 +125,21 @@ impl Render for StageIndicator {
                 bar.child(
                     Button::new("indicator-mute")
                         .label(if host_muted {
-                            "Muted by host"
+                            tr!("Muted by host")
                         } else if muted {
-                            "Unmute"
+                            tr!("Unmute")
                         } else {
-                            "Mute"
+                            tr!("Mute")
                         })
                         .xsmall()
                         .outline()
                         .disabled(self.busy || host_muted)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.run("Mute failed", |model, cx| model.toggle_mute(cx), cx)
+                            this.run(
+                                tr_key!("Mute failed: {error}"),
+                                |model, cx| model.toggle_mute(cx),
+                                cx,
+                            )
                         })),
                 )
             })
@@ -142,7 +150,11 @@ impl Render for StageIndicator {
                     .danger()
                     .disabled(self.busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.run("Leave failed", move |model, cx| model.exit(false, cx), cx)
+                        this.run(
+                            tr_key!("Leave failed: {error}"),
+                            move |model, cx| model.exit(false, cx),
+                            cx,
+                        )
                     })),
             )
             .into_any_element()

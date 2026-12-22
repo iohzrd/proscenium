@@ -4,6 +4,7 @@ use crate::cache::Cache;
 use crate::composer::{Composer, ComposerEvent};
 use crate::haptics;
 use crate::post_list::{PostList, PostListOwner, load_related};
+use crate::translate::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Size, h_flex, v_flex};
@@ -164,7 +165,7 @@ impl FeedView {
                 this.syncing = false;
                 match result {
                     Ok(()) => this.refresh(cx),
-                    Err(e) => this.sync_error = Some(format!("Sync failed: {e}").into()),
+                    Err(e) => this.sync_error = Some(tr!("Sync failed: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -280,7 +281,7 @@ impl Render for FeedView {
             div()
                 .p_4()
                 .text_color(theme.muted_foreground)
-                .child("No posts yet. Write the first one, or follow someone.")
+                .child(tr!("No posts yet. Write the first one, or follow someone."))
                 .into_any_element()
         } else {
             self.posts.element(cx)
@@ -296,14 +297,14 @@ impl Render for FeedView {
                 div()
                     .flex_1()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Home"),
+                    .child(tr!("Home")),
             )
             .when_some(self.sync_error.clone(), |this, error| {
                 this.child(div().text_sm().text_color(theme.danger).child(error))
             })
             .child(
                 Button::new("open-search")
-                    .label("Search")
+                    .label(tr!("Search"))
                     .ghost()
                     .label_at_end(Size::Small)
                     .on_click(|_, _, cx| crate::app::open_search(cx)),
@@ -311,9 +312,9 @@ impl Render for FeedView {
             .child(
                 Button::new("refresh-feed")
                     .label(if self.syncing {
-                        "Syncing..."
+                        tr!("Syncing...")
                     } else {
-                        "Refresh"
+                        tr!("Refresh")
                     })
                     .ghost()
                     .label_at_end(Size::Small)
@@ -347,9 +348,9 @@ impl Render for FeedView {
                         .rotate(radians(f32::from(shown) * 3f32.to_radians())),
                 )
                 .child(if ready {
-                    "Release to refresh"
+                    tr!("Release to refresh")
                 } else {
-                    "Pull to refresh"
+                    tr!("Pull to refresh")
                 })
         });
         v_flex()

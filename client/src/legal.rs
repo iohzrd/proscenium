@@ -2,6 +2,7 @@
 //! before it is used.
 
 use crate::bridge::Node;
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
@@ -106,7 +107,7 @@ pub fn open_document(document: Document, window: &mut Window, cx: &mut App) {
             )
             .footer(
                 Button::new("legal-close")
-                    .label("Close")
+                    .label(tr!("Close"))
                     .outline()
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
@@ -150,7 +151,7 @@ impl TermsAcceptance {
                 match result {
                     Ok(()) => cx.emit(Accepted),
                     Err(e) => {
-                        this.error = Some(format!("Could not save the acceptance: {e}").into())
+                        this.error = Some(tr!("Could not save the acceptance: {error}", error = e))
                     }
                 }
                 cx.notify();
@@ -165,7 +166,7 @@ impl Render for TermsAcceptance {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, danger, background) = (theme.muted_foreground, theme.danger, theme.background);
-        let document = |id: &'static str, label: &'static str, document: Document| {
+        let document = |id: &'static str, label: SharedString, document: Document| {
             Button::new(id)
                 .label(label)
                 .outline()
@@ -189,30 +190,32 @@ impl Render for TermsAcceptance {
                         div()
                             .text_2xl()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Before you start"),
+                            .child(tr!("Before you start")),
                     )
-                    .child(div().text_color(muted).text_center().child(format!(
+                    .child(div().text_color(muted).text_center().child(tr!(
                         "Proscenium is used under its Terms of Use. The Privacy Policy describes \
-                         what the app stores and where it sends data. Terms dated {}.",
-                        terms_version()
+                         what the app stores and where it sends data. Terms dated {date}.",
+                        date = terms_version()
                     )))
                     .child(
                         h_flex()
                             .gap_2()
                             .child(document(
                                 "acceptance-terms",
-                                "Terms of Use",
+                                tr!("Terms of Use"),
                                 Document::Terms,
                             ))
                             .child(document(
                                 "acceptance-privacy",
-                                "Privacy Policy",
+                                tr!("Privacy Policy"),
                                 Document::Privacy,
                             )),
                     )
                     .child(
                         Checkbox::new("agree-terms")
-                            .label("I agree to the Terms of Use and have read the Privacy Policy.")
+                            .label(tr!(
+                                "I agree to the Terms of Use and have read the Privacy Policy."
+                            ))
                             .checked(self.agreed)
                             .on_change(cx.listener(|this, agreed: &bool, _, cx| {
                                 this.agreed = *agreed;
@@ -224,7 +227,7 @@ impl Render for TermsAcceptance {
                     })
                     .child(
                         Button::new("accept-terms")
-                            .label("Continue")
+                            .label(tr!("Continue"))
                             .primary()
                             .w_full()
                             .disabled(!self.agreed || self.saving)

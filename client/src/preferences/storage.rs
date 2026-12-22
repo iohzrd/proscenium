@@ -3,6 +3,7 @@
 
 use super::PreferencesView;
 use crate::bridge::Node;
+use crate::translate::{text, tr, tr_key, tr_n};
 use crate::util::format_size;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex};
@@ -15,18 +16,18 @@ use node::api;
 /// The choices of how long downloaded media is kept, in days (`None`: forever), the node
 /// accepting a week or more.
 const RETENTIONS: [(Option<u32>, &str); 5] = [
-    (Some(7), "1 week"),
-    (Some(30), "1 month"),
-    (Some(90), "3 months"),
-    (Some(365), "1 year"),
-    (None, "Forever"),
+    (Some(7), tr_key!("1 week")),
+    (Some(30), tr_key!("1 month")),
+    (Some(90), tr_key!("3 months")),
+    (Some(365), tr_key!("1 year")),
+    (None, tr_key!("Forever")),
 ];
 
 /// The choices of whose pictures load without a click, with their labels.
 const AUTO_LOADS: [(api::MediaAutoLoad, &str); 3] = [
-    (api::MediaAutoLoad::Always, "Always"),
-    (api::MediaAutoLoad::Follows, "From people I follow"),
-    (api::MediaAutoLoad::Never, "Never"),
+    (api::MediaAutoLoad::Always, tr_key!("Always")),
+    (api::MediaAutoLoad::Follows, tr_key!("From people I follow")),
+    (api::MediaAutoLoad::Never, tr_key!("Never")),
 ];
 
 /// The element id of the retention choice `days`.
@@ -71,7 +72,7 @@ impl PreferencesView {
                         this.media.usage = Some(usage);
                     }
                     Err(e) => {
-                        this.media.error = Some(format!("Failed to load storage: {e}").into())
+                        this.media.error = Some(tr!("Failed to load storage: {error}", error = e))
                     }
                 }
                 cx.notify();
@@ -95,7 +96,7 @@ impl PreferencesView {
                 this.media.saving = false;
                 match result {
                     Ok(()) => this.media.retention = Some(days),
-                    Err(e) => this.media.error = Some(format!("Error: {e}").into()),
+                    Err(e) => this.media.error = Some(tr!("Error: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -123,7 +124,7 @@ impl PreferencesView {
                         this.media.auto_load = Some(choice);
                         crate::app::load_held_pictures(cx);
                     }
-                    Err(e) => this.media.error = Some(format!("Error: {e}").into()),
+                    Err(e) => this.media.error = Some(tr!("Error: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -148,15 +149,14 @@ impl PreferencesView {
             let _ = this.update(cx, |this, cx| {
                 this.media.cleaning = false;
                 this.media.status = Some(match result {
-                    Ok(report) if report.removed == 0 => "Nothing to remove.".into(),
-                    Ok(report) => format!(
-                        "Removed {} {} ({}).",
-                        report.removed,
-                        if report.removed == 1 { "file" } else { "files" },
-                        format_size(report.bytes)
-                    )
-                    .into(),
-                    Err(e) => format!("Error: {e}").into(),
+                    Ok(report) if report.removed == 0 => tr!("Nothing to remove."),
+                    Ok(report) => tr_n!(
+                        "Removed {n} file ({size}).",
+                        "Removed {n} files ({size}).",
+                        n = report.removed,
+                        size = format_size(report.bytes)
+                    ),
+                    Err(e) => tr!("Error: {error}", error = e),
                 });
                 this.load_media(cx);
                 cx.notify();
@@ -172,7 +172,7 @@ impl PreferencesView {
         let media = &self.media;
         let choices = RETENTIONS.into_iter().map(|(days, label)| {
             let button = Button::new(retention_id(days))
-                .label(label)
+                .label(text(label))
                 .small()
                 .disabled(media.retention.is_none() || media.saving);
             let button = if media.retention == Some(days) {
@@ -184,7 +184,7 @@ impl PreferencesView {
         });
         let auto_loads = AUTO_LOADS.into_iter().map(|(choice, label)| {
             let button = Button::new(SharedString::from(format!("auto-load-{}", choice.as_str())))
-                .label(label)
+                .label(text(label))
                 .small()
                 .disabled(media.auto_load.is_none() || media.saving);
             let button = if media.auto_load == Some(choice) {
@@ -195,39 +195,39 @@ impl PreferencesView {
             button.on_click(cx.listener(move |this, _, _, cx| this.choose_auto_load(choice, cx)))
         });
         let usage = match media.usage {
-            Some(usage) => format!(
-                "Media on this device: {} {}, {}.",
-                usage.files,
-                if usage.files == 1 { "file" } else { "files" },
-                format_size(usage.bytes)
+            Some(usage) => tr_n!(
+                "Media on this device: {n} file, {size}.",
+                "Media on this device: {n} files, {size}.",
+                n = usage.files,
+                size = format_size(usage.bytes)
             ),
-            None => "Media on this device: ...".to_string(),
+            None => tr!("Media on this device: ..."),
         };
-        Self::section("Storage", cx)
+        Self::section(&tr!("Storage"), cx)
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Load pictures automatically"),
+                    .child(tr!("Load pictures automatically")),
             )
             .child(h_flex().gap_1().flex_wrap().children(auto_loads))
-            .child(div().text_sm().text_color(muted).child(
+            .child(div().text_sm().text_color(muted).child(tr!(
                 "Loading a picture connects this device to a device of its author, which \
                  learns this device's address and that the post was shown here. A picture \
                  that is held back has a Load button. Profile pictures and pictures this \
-                 device already holds are always shown.",
-            ))
-            .child(div().text_sm().text_color(muted).child(
+                 device already holds are always shown."
+            )))
+            .child(div().text_sm().text_color(muted).child(tr!(
                 "Pictures and videos of other people are downloaded when shown and kept \
                  forever, or removed once they are older than the time chosen here; shown \
                  again, they are downloaded again. Your own media and the media of \
-                 bookmarked posts are always kept.",
-            ))
+                 bookmarked posts are always kept."
+            )))
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Keep downloaded media for"),
+                    .child(tr!("Keep downloaded media for")),
             )
             .child(h_flex().gap_1().flex_wrap().children(choices))
             .child(
@@ -252,9 +252,9 @@ impl PreferencesView {
             .child(
                 Button::new("clean-up-media")
                     .label(if media.cleaning {
-                        "Cleaning up..."
+                        tr!("Cleaning up...")
                     } else {
-                        "Clean up now"
+                        tr!("Clean up now")
                     })
                     .small()
                     .outline()

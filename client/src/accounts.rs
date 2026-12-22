@@ -7,6 +7,7 @@
 //! in `accounts` below it. The file `accounts.json` there lists the accounts, with the
 //! name and public key each had when it last ran, and names the one the app opens.
 
+use crate::translate::tr;
 use gpui_kit::{App, Global};
 use serde_json::{Value, json};
 use std::io;
@@ -43,7 +44,7 @@ impl Account {
     pub fn label(&self) -> String {
         match self.name.as_deref() {
             Some(name) if !name.is_empty() => name.to_string(),
-            _ => "New account".to_string(),
+            _ => tr!("New account").to_string(),
         }
     }
 }

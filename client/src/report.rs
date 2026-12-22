@@ -7,6 +7,7 @@
 use crate::app::reload_feed;
 use crate::bridge::Node;
 use crate::cache::Cache;
+use crate::translate::tr;
 use crate::welcome::DEFAULT_DISCOVERY_SERVER;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
@@ -67,15 +68,15 @@ pub fn open(
     cx: &mut App,
 ) {
     let title = if post.is_some() {
-        "Report post"
+        tr!("Report post")
     } else {
-        "Report user"
+        tr!("Report user")
     };
     let after_block: Rc<dyn Fn(&mut App)> = Rc::new(after_block);
     let view = cx.new(|cx| ReportView::new(target, post, cache, after_block, cx));
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
-            .title(title)
+            .title(title.clone())
             .w(rems(26.).to_pixels(window.rem_size()))
             .child(view.clone())
     });
@@ -159,7 +160,7 @@ impl ReportView {
                     Ok(()) => this.stage = Stage::Sent,
                     Err(e) => {
                         this.stage = Stage::Choosing;
-                        this.error = Some(format!("The report was not sent: {e}").into());
+                        this.error = Some(tr!("The report was not sent: {error}", error = e));
                     }
                 }
                 cx.notify();
@@ -184,9 +185,13 @@ impl ReportView {
                 api::delete_blocked_user_content(&state, pubkey)
                     .await
                     .map_err(|e| {
-                        AppError::Other(format!(
-                            "the user is blocked, but their posts were not deleted: {e}"
-                        ))
+                        AppError::Other(
+                            tr!(
+                                "the user is blocked, but their posts were not deleted: {error}",
+                                error = e
+                            )
+                            .to_string(),
+                        )
                     })?;
             }
             Ok(())
@@ -207,7 +212,7 @@ impl ReportView {
                 Err(e) => {
                     this.stage = Stage::Sent;
                     this.blocked = true;
-                    this.error = Some(format!("That failed: {e}").into());
+                    this.error = Some(tr!("That failed: {error}", error = e));
                     cx.notify();
                 }
             });
@@ -242,7 +247,7 @@ impl ReportView {
                         .border_color(if chosen { primary } else { border })
                         .when(chosen, |mark| mark.bg(primary)),
                 )
-                .child(div().flex_1().min_w_0().child(reason.label()))
+                .child(div().flex_1().min_w_0().child(reason_label(reason)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.stage == Stage::Choosing {
                         this.reason = Some(reason);
@@ -251,13 +256,14 @@ impl ReportView {
                 }))
         });
         let destination = match &self.destination {
-            Some(destination) => format!(
-                "The report goes to the operator of the discovery server {}, who can remove \
-                 the post or the user from that server only. It names neither you nor this \
-                 device. To stop seeing {} on your devices, block them.",
-                destination.name, self.name
+            Some(destination) => tr!(
+                "The report goes to the operator of the discovery server {server}, who can \
+                 remove the post or the user from that server only. It names neither you nor \
+                 this device. To stop seeing {name} on your devices, block them.",
+                server = destination.name,
+                name = self.name
             ),
-            None => "Loading...".to_string(),
+            None => tr!("Loading..."),
         };
         v_flex()
             .gap_3()
@@ -265,7 +271,7 @@ impl ReportView {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child(format!("Why are you reporting {}?", self.name)),
+                    .child(tr!("Why are you reporting {name}?", name = self.name)),
             )
             .child(v_flex().text_sm().children(reasons))
             .child(
@@ -282,13 +288,17 @@ impl ReportView {
                     .justify_end()
                     .child(
                         Button::new("report-cancel")
-                            .label("Cancel")
+                            .label(tr!("Cancel"))
                             .outline()
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("report-send")
-                            .label(if sending { "Sending..." } else { "Send report" })
+                            .label(if sending {
+                                tr!("Sending...")
+                            } else {
+                                tr!("Send report")
+                            })
                             .primary()
                             .disabled(
                                 sending || self.reason.is_none() || self.destination.is_none(),
@@ -309,19 +319,17 @@ impl ReportView {
             .unwrap_or_default();
         v_flex()
             .gap_3()
-            .child(
-                div()
-                    .id("report-sent")
-                    .test_support()
-                    .child(format!("Report sent to the discovery server {server}.")),
-            )
+            .child(div().id("report-sent").test_support().child(tr!(
+                "Report sent to the discovery server {server}.",
+                server = server
+            )))
             .when(!self.blocked, |this| {
-                this.child(div().text_sm().text_color(muted).child(format!(
-                    "You can also block {}: their posts are hidden, and your devices stop \
+                this.child(div().text_sm().text_color(muted).child(tr!(
+                    "You can also block {name}: their posts are hidden, and your devices stop \
                      exchanging content with them. With their posts, the media of those \
                      posts, their likes and their profile picture are deleted from this \
                      device.",
-                    self.name
+                    name = self.name
                 )))
             })
             .child(
@@ -331,14 +339,14 @@ impl ReportView {
                     .justify_end()
                     .child(
                         Button::new("report-close")
-                            .label("Close")
+                            .label(tr!("Close"))
                             .outline()
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .when(!self.blocked, |row| {
                         row.child(
                             Button::new("report-block")
-                                .label("Block")
+                                .label(tr!("Block"))
                                 .outline()
                                 .disabled(blocking)
                                 .on_click(
@@ -349,7 +357,7 @@ impl ReportView {
                         )
                         .child(
                             Button::new("report-block-delete")
-                                .label("Block and delete posts")
+                                .label(tr!("Block and delete posts"))
                                 .primary()
                                 .disabled(blocking)
                                 .on_click(
@@ -358,6 +366,22 @@ impl ReportView {
                         )
                     }),
             )
+    }
+}
+
+/// What `reason` is called where it is chosen: the texts of `ReportReason::label`.
+fn reason_label(reason: ReportReason) -> SharedString {
+    match reason {
+        ReportReason::ChildSafety => tr!("Sexual exploitation or endangerment of a child"),
+        ReportReason::Harassment => tr!("Threats, harassment or bullying"),
+        ReportReason::Hate => tr!("Violence, terrorism or hatred against a group"),
+        ReportReason::SexualContent => tr!("Sexual content without consent"),
+        ReportReason::PrivateInformation => tr!("Private information of a person"),
+        ReportReason::Impersonation => tr!("Impersonation"),
+        ReportReason::Scam => tr!("Scam, phishing or fraud"),
+        ReportReason::Spam => tr!("Spam or malware"),
+        ReportReason::Illegal => tr!("Other illegal content"),
+        ReportReason::Other => tr!("Something else"),
     }
 }
 
@@ -405,6 +429,15 @@ mod tests {
     /// Report is offered on the posts and the profile of another user, except to a user
     /// with a Private profile and no server; the report goes to the user's server, and
     /// the dialog then blocks the reported user.
+    /// The reasons are named here as the protocol names them, which is what a server's
+    /// report form shows.
+    #[test]
+    fn the_reasons_have_the_protocols_names() {
+        for reason in protocol::ReportReason::ALL {
+            assert_eq!(super::reason_label(reason), reason.label());
+        }
+    }
+
     #[gpui_kit::test]
     fn a_post_and_a_user_are_reported_and_the_user_blocked(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);

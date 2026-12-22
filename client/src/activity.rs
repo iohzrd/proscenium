@@ -9,6 +9,7 @@ use crate::clock::{date_time_tooltip, time_ago};
 use crate::post::{CardActions, avatar, post_card};
 use crate::post_list::load_related;
 use crate::scale::ScaledAvatar;
+use crate::translate::{tr, tr_key};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Sizable, Size, h_flex, v_flex};
@@ -29,25 +30,25 @@ const REFRESH_MAX: usize = 90;
 
 /// The filters, by the kind they show, with their labels; `None` shows every kind.
 const FILTERS: [(Option<&str>, &str); 7] = [
-    (None, "All"),
-    (Some("mention"), "Mentions"),
-    (Some("like"), "Likes"),
-    (Some("reply"), "Replies"),
-    (Some("quote"), "Quotes"),
-    (Some("follower"), "Followers"),
-    (Some("follow_request"), "Requests"),
+    (None, tr_key!("All")),
+    (Some("mention"), tr_key!("Mentions")),
+    (Some("like"), tr_key!("Likes")),
+    (Some("reply"), tr_key!("Replies")),
+    (Some("quote"), tr_key!("Quotes")),
+    (Some("follower"), tr_key!("Followers")),
+    (Some("follow_request"), tr_key!("Requests")),
 ];
 
 /// What a notification of `kind` says its actor did.
-fn label(kind: &str) -> &'static str {
+fn label(kind: &str) -> SharedString {
     match kind {
-        "mention" => "mentioned you",
-        "like" => "liked your post",
-        "reply" => "replied to your post",
-        "quote" => "quoted your post",
-        "follower" => "started following you",
-        "follow_request" => "requested to follow you",
-        _ => "",
+        "mention" => tr!("mentioned you"),
+        "like" => tr!("liked your post"),
+        "reply" => tr!("replied to your post"),
+        "quote" => tr!("quoted your post"),
+        "follower" => tr!("started following you"),
+        "follow_request" => tr!("requested to follow you"),
+        _ => "".into(),
     }
 }
 
@@ -217,7 +218,7 @@ impl ActivityView {
                         }
                         Err(e) => {
                             log::warn!("loading notifications: {e}");
-                            this.error = Some("Failed to load notifications".into());
+                            this.error = Some(tr!("Failed to load notifications"));
                         }
                     }
                     cx.notify();
@@ -364,7 +365,7 @@ impl ActivityView {
                     }
                     Err(e) => {
                         log::warn!("loading older notifications: {e}");
-                        this.error = Some("Failed to load more notifications".into());
+                        this.error = Some(tr!("Failed to load more notifications"));
                     }
                 }
                 cx.notify();
@@ -440,9 +441,9 @@ impl ActivityView {
                 .text_sm()
                 .text_color(theme.muted_foreground)
                 .child(if self.error.is_some() {
-                    ""
+                    "".into()
                 } else {
-                    "Loading..."
+                    tr!("Loading...")
                 })
                 .into_any_element();
         };
@@ -451,7 +452,7 @@ impl ActivityView {
         let own = Node::global(cx).pubkey().clone();
         let nid = &notification.id;
         let name = if notification.actor == own {
-            SharedString::from("You")
+            tr!("You")
         } else {
             cache.display_name(&notification.actor)
         };
@@ -501,7 +502,7 @@ impl ActivityView {
                     .tooltip(date_time_tooltip(notification.timestamp))
                     .child(time_ago(notification.timestamp, cx)),
             );
-        let link = |id: String, text: &'static str, open: Box<dyn Fn(&mut App)>| {
+        let link = |id: String, text: SharedString, open: Box<dyn Fn(&mut App)>| {
             div()
                 .id(SharedString::from(id))
                 .test_support()
@@ -520,13 +521,13 @@ impl ActivityView {
                 let actor = notification.actor.clone();
                 link(
                     format!("view-profile-{nid}"),
-                    "View profile",
+                    tr!("View profile"),
                     Box::new(move |cx| open_profile(actor.clone(), cx)),
                 )
             }
             "follow_request" => link(
                 format!("review-request-{nid}"),
-                "Review in Requests",
+                tr!("Review in Requests"),
                 Box::new(crate::app::open_follow_requests),
             ),
             _ => match shown_post(notification).and_then(|id| self.posts.get(id)) {
@@ -552,7 +553,7 @@ impl ActivityView {
                     .text_sm()
                     .italic()
                     .text_color(theme.muted_foreground)
-                    .child("Post no longer available")
+                    .child(tr!("Post no longer available"))
                     .into_any_element(),
             },
         };
@@ -589,19 +590,22 @@ impl ActivityView {
     }
 
     /// The text shown when no notification passes the filter.
-    fn empty_text(&self) -> (&'static str, Option<&'static str>) {
+    fn empty_text(&self) -> (SharedString, Option<SharedString>) {
         if self.filter.is_none() {
             (
-                "No notifications yet.",
-                Some(
+                tr!("No notifications yet."),
+                Some(tr!(
                     "Mentions, likes, replies, quotes, new followers, and follow requests will \
-                     appear here.",
-                ),
+                     appear here."
+                )),
             )
         } else if self.has_more() {
-            ("No notifications of this type in the loaded range.", None)
+            (
+                tr!("No notifications of this type in the loaded range."),
+                None,
+            )
         } else {
-            ("No notifications of this type.", None)
+            (tr!("No notifications of this type."), None)
         }
     }
 
@@ -620,7 +624,7 @@ impl Render for ActivityView {
             .border_b_1()
             .border_color(theme.border)
             .font_weight(FontWeight::SEMIBOLD)
-            .child("Notifications");
+            .child(tr!("Notifications"));
         let filters = h_flex()
             .gap_1()
             .px_4()
@@ -631,7 +635,7 @@ impl Render for ActivityView {
                     "filter-{}",
                     kind.unwrap_or("all")
                 )))
-                .label(text)
+                .label(crate::translate::text(text))
                 .small()
                 .on_click(cx.listener(move |this, _, _, cx| this.select_filter(kind, cx)));
                 if self.filter == kind {
@@ -650,7 +654,7 @@ impl Render for ActivityView {
                     .child(div().text_color(theme.danger).child(error))
                     .child(
                         Button::new("retry-notifications")
-                            .label("Retry")
+                            .label(tr!("Retry"))
                             .small()
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     )
@@ -658,7 +662,7 @@ impl Render for ActivityView {
                 None => div()
                     .p_4()
                     .text_color(muted)
-                    .child("Loading notifications...")
+                    .child(tr!("Loading notifications..."))
                     .into_any_element(),
             }
         } else if self.entries.is_empty() {

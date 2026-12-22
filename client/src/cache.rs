@@ -2,6 +2,7 @@ use crate::bridge::Node;
 use crate::pictures::{self, Fit, Pictures};
 #[cfg(not(target_os = "ios"))]
 use crate::player::{Player, PlayerEvent};
+use crate::translate::tr;
 use crate::util::auto_loaded_pictures;
 use crate::util::probe_image;
 use gpui_kit::{AppContext, ClipboardItem, Context, Entity, ImageSource, SharedString, Size, Task};
@@ -267,7 +268,9 @@ impl Cache {
             let dir = tempfile::Builder::new()
                 .prefix(MEDIA_DIR_PREFIX)
                 .tempdir()
-                .map_err(|e| format!("Cannot create a directory to play from: {e}"))?;
+                .map_err(|e| {
+                    tr!("Cannot create a directory to play from: {error}", error = e).to_string()
+                })?;
             let on_quit = cx.on_app_quit(|cache, _| {
                 cache.players.clear();
                 cache.media_dir = None;
@@ -566,15 +569,17 @@ impl Cache {
                     }
                     Ok(()) => {}
                     Err(e) => {
-                        let name = match (action, undo) {
-                            (PostAction::Like, false) => "Like",
-                            (PostAction::Like, true) => "Unlike",
-                            (PostAction::Repost, false) => "Repost",
-                            (PostAction::Repost, true) => "Undoing the repost",
-                            (PostAction::Bookmark, _) => "Bookmark",
+                        let error = match (action, undo) {
+                            (PostAction::Like, false) => tr!("Like failed: {error}", error = e),
+                            (PostAction::Like, true) => tr!("Unlike failed: {error}", error = e),
+                            (PostAction::Repost, false) => tr!("Repost failed: {error}", error = e),
+                            (PostAction::Repost, true) => {
+                                tr!("Undoing the repost failed: {error}", error = e)
+                            }
+                            (PostAction::Bookmark, _) => tr!("Bookmark failed: {error}", error = e),
                         };
                         if let Some(engagement) = this.engagement.get_mut(&id) {
-                            engagement.error = Some(format!("{name} failed: {e}").into());
+                            engagement.error = Some(error);
                         }
                     }
                 }
@@ -751,7 +756,7 @@ impl Cache {
             let media = match fetch.await {
                 Ok(bytes) => match probe_image(&bytes) {
                     Some((_, size)) => Media::Ready(size),
-                    None => Media::Failed("unsupported image format".into()),
+                    None => Media::Failed(tr!("unsupported image format")),
                 },
                 Err(e) => Media::Failed(e.to_string().into()),
             };
@@ -784,7 +789,7 @@ impl Cache {
                                 .update(cx, |pictures, _| pictures.replace(&ticket, bytes));
                             Media::Ready(size)
                         }
-                        None => Media::Failed("unsupported image format".into()),
+                        None => Media::Failed(tr!("unsupported image format")),
                     },
                     Err(e) => Media::Failed(e.to_string().into()),
                 };

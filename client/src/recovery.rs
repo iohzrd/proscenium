@@ -2,6 +2,7 @@
 //! grid, and the check that the phrase was written down.
 
 use crate::bridge::Node;
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -82,7 +83,7 @@ impl Verification {
         positions.sort_unstable();
         let inputs: Vec<_> = positions
             .iter()
-            .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("Enter word")))
+            .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Enter word"))))
             .collect();
         let subscriptions = inputs
             .iter()
@@ -146,10 +147,9 @@ impl Verification {
                 match result {
                     Ok(true) => cx.emit(VerificationEvent::Verified),
                     Ok(false) => {
-                        this.error =
-                            Some("One or more words are incorrect. Please try again.".into())
+                        this.error = Some(tr!("One or more words are incorrect. Please try again."))
                     }
-                    Err(e) => this.error = Some(format!("Verification failed: {e}").into()),
+                    Err(e) => this.error = Some(tr!("Verification failed: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -188,16 +188,16 @@ impl Render for Verification {
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(muted)
-                                .child(format!("Word #{}", position + 1)),
+                                .child(tr!("Word #{number}", number = position + 1)),
                         )
                         .child(Input::new(input))
                 });
         v_flex()
             .gap_3()
-            .child(div().text_sm().text_color(muted).child(
+            .child(div().text_sm().text_color(muted).child(tr!(
                 "Enter the following words from your recovery phrase to confirm you've saved \
-                 it correctly.",
-            ))
+                 it correctly."
+            )))
             .children(fields)
             .when_some(self.error.clone(), |this, error| {
                 this.child(
@@ -215,16 +215,16 @@ impl Render for Verification {
                     .justify_end()
                     .child(
                         Button::new("verify-back")
-                            .label("Back")
+                            .label(tr!("Back"))
                             .outline()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(VerificationEvent::Back))),
                     )
                     .child(
                         Button::new("verify-submit")
                             .label(if self.verifying {
-                                "Verifying..."
+                                tr!("Verifying...")
                             } else {
-                                "Verify"
+                                tr!("Verify")
                             })
                             .primary()
                             .disabled(!self.ready(cx))

@@ -4,6 +4,7 @@ use super::PreferencesView;
 use crate::accent::{self, ACCENTS};
 use crate::bridge::Node;
 use crate::scale::{self, SCALES};
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex};
@@ -45,10 +46,12 @@ impl PreferencesView {
                 .border_2()
                 .border_color(if self.accent == name { ring } else { border })
                 .cursor_pointer()
-                .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                .tooltip(move |window, cx| {
+                    Tooltip::new(crate::translate::text(label)).build(window, cx)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_accent(name, cx)))
         });
-        Self::section("Accent Color", cx)
+        Self::section(&tr!("Accent Color"), cx)
             .child(h_flex().gap_2().flex_wrap().children(swatches))
             .into_any_element()
     }
@@ -58,7 +61,7 @@ impl PreferencesView {
         let current = scale::current(cx);
         let sizes = SCALES.into_iter().map(|percent| {
             let button = Button::new(SharedString::from(format!("scale-{percent}")))
-                .label(format!("{percent}%"))
+                .label(tr!("{percent}%", percent = percent))
                 .small();
             let button = if percent == current {
                 button.primary()
@@ -71,16 +74,16 @@ impl PreferencesView {
             }))
         });
         let shortcuts = if cfg!(target_os = "macos") {
-            "Cmd and + or - also change it, and Cmd and 0 restores the default."
+            tr!("Cmd and + or - also change it, and Cmd and 0 restores the default.")
         } else {
-            "Ctrl and + or - also change it, and Ctrl and 0 restores the default."
+            tr!("Ctrl and + or - also change it, and Ctrl and 0 restores the default.")
         };
-        Self::section("Interface Size", cx)
+        Self::section(&tr!("Interface Size"), cx)
             .child(
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("The size of text and everything else in the window.")
+                    .child(tr!("The size of text and everything else in the window."))
                     .when(!gpui_kit::is_mobile(), |text| {
                         text.child(" ").child(shortcuts)
                     }),

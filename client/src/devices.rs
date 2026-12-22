@@ -9,6 +9,7 @@ use crate::clock::{date_time_tooltip, time_ago};
 use crate::haptics;
 use crate::qr::{QrMatrix, code_element};
 use crate::scanner::{self, ScanEvent, Scanner};
+use crate::translate::{tr, tr_key, tr_n};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -52,7 +53,7 @@ fn is_relay_url(url: &str) -> bool {
 /// The link code in `text`, or the reason it is refused. The node checks it again before
 /// linking.
 pub fn parse_link_code(text: &str, now: u64) -> Result<LinkQrPayload, &'static str> {
-    const NOT_A_CODE: &str = "Not a device link code.";
+    const NOT_A_CODE: &str = tr_key!("Not a device link code.");
     let payload: LinkQrPayload = serde_json::from_str(text).map_err(|_| NOT_A_CODE)?;
     if !is_secret(&payload.secret)
         || !payload.relay_url.as_deref().is_none_or(is_relay_url)
@@ -61,7 +62,9 @@ pub fn parse_link_code(text: &str, now: u64) -> Result<LinkQrPayload, &'static s
         return Err(NOT_A_CODE);
     }
     if payload.expires_at <= now {
-        return Err("This link code has expired. Generate a new code on the other device.");
+        return Err(tr_key!(
+            "This link code has expired. Generate a new code on the other device."
+        ));
     }
     Ok(payload)
 }
@@ -118,7 +121,7 @@ impl DevicesView {
                         this.devices = devices;
                         this.own_node_id = Some(own_node_id);
                     }
-                    Err(e) => this.error = Some(format!("Failed to load devices: {e}").into()),
+                    Err(e) => this.error = Some(tr!("Failed to load devices: {error}", error = e)),
                 }
                 this.loaded = true;
                 cx.notify();
@@ -138,27 +141,26 @@ impl DevicesView {
             LinkProgress::Confirming => {
                 self.hide_code(window, cx);
                 self.error = None;
-                self.status = Some(
+                self.status = Some(tr!(
                     "A device presented the link code. Compare the code in the dialog with \
                      the code on the new device."
-                        .into(),
-                );
+                ));
             }
             LinkProgress::Declined => {
                 self.status = None;
-                self.error =
-                    Some("The link was declined. Generate a new code to link a device.".into());
+                self.error = Some(tr!(
+                    "The link was declined. Generate a new code to link a device."
+                ));
             }
             LinkProgress::Failed => {
                 self.status = None;
-                self.error = Some("The link failed. Generate a new code to try again.".into());
+                self.error = Some(tr!("The link failed. Generate a new code to try again."));
             }
             LinkProgress::BundleSent => {
-                self.status = Some(
+                self.status = Some(tr!(
                     "Link bundle sent. The new device appears in this list after its first \
                      device sync."
-                        .into(),
-                );
+                ));
             }
         }
         cx.notify();
@@ -167,8 +169,10 @@ impl DevicesView {
     /// The code that this device, joining another, is to show on the other device.
     pub fn on_link_code(&mut self, code: String, cx: &mut Context<Self>) {
         if self.linking {
-            self.status =
-                Some(format!("Confirm on your other device that it shows the code {code}.").into());
+            self.status = Some(tr!(
+                "Confirm on your other device that it shows the code {code}.",
+                code = code
+            ));
             cx.notify();
         }
     }
@@ -188,18 +192,15 @@ impl DevicesView {
                 this.removing = None;
                 match result {
                     Ok(()) => {
-                        this.status = Some(
-                            format!(
-                                "{} was removed. The next time it connects to one of your \
-                                 devices, it asks whether to delete its data.",
-                                device.device_name
-                            )
-                            .into(),
-                        );
+                        this.status = Some(tr!(
+                            "{name} was removed. The next time it connects to one of your \
+                             devices, it asks whether to delete its data.",
+                            name = device.device_name
+                        ));
                         this.reload(cx);
                     }
                     Err(e) if e.to_string() == "cancelled" => {}
-                    Err(e) => this.error = Some(format!("Failed to remove device: {e}").into()),
+                    Err(e) => this.error = Some(tr!("Failed to remove device: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -224,7 +225,7 @@ impl DevicesView {
                 match result {
                     Ok(payload) => this.show_code(payload, window, cx),
                     Err(e) if e.to_string() == "cancelled" => {}
-                    Err(e) => this.error = Some(format!("Failed to start link: {e}").into()),
+                    Err(e) => this.error = Some(tr!("Failed to start link: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -244,12 +245,12 @@ impl DevicesView {
         window.open_dialog(cx, move |dialog, window, _| {
             let (cancel, close) = (view.clone(), view.clone());
             dialog
-                .title("Device link QR code")
+                .title(tr!("Device link QR code"))
                 .w(rems(20.).to_pixels(window.rem_size()))
                 .child(code.clone())
                 .footer(
                     Button::new("link-cancel")
-                        .label("Cancel")
+                        .label(tr!("Cancel"))
                         .outline()
                         .on_click(move |_, window, cx| {
                             let _ = cancel.update(cx, |this, cx| this.cancel_code(window, cx));
@@ -295,7 +296,7 @@ impl DevicesView {
         if self.linking || self.join.is_some() || self.scan.is_some() {
             return;
         }
-        let scanner = cx.new(|cx| Scanner::new("Scan device link QR code", cx));
+        let scanner = cx.new(|cx| Scanner::new(tr!("Scan device link QR code"), cx));
         let events = cx.subscribe_in(
             &scanner,
             window,
@@ -349,7 +350,7 @@ impl DevicesView {
         window.open_dialog(cx, move |dialog, window, _| {
             let view = view.clone();
             dialog
-                .title("Link with device")
+                .title(tr!("Link with device"))
                 .w(rems(27.5).to_pixels(window.rem_size()))
                 .child(content.clone())
                 .on_close(move |_, _, cx| {
@@ -366,13 +367,14 @@ impl DevicesView {
             return;
         }
         if payload.expires_at <= now_millis() {
-            self.error =
-                Some("The link code expired. Generate a new code on the other device.".into());
+            self.error = Some(tr!(
+                "The link code expired. Generate a new code on the other device."
+            ));
             return;
         }
         self.linking = true;
         self.error = None;
-        self.status = Some("Connecting to device...".into());
+        self.status = Some(tr!("Connecting to device..."));
         let link = Node::global(cx)
             .call(|state| async move { api::link_with_device(&state, payload).await });
         cx.spawn(async move |this, cx| {
@@ -385,7 +387,7 @@ impl DevicesView {
                         this.linking = false;
                         this.status = None;
                         if e.to_string() != "cancelled" {
-                            this.error = Some(format!("Link failed: {e}").into());
+                            this.error = Some(tr!("Link failed: {error}", error = e));
                         }
                     }
                 }
@@ -432,7 +434,7 @@ impl DevicesView {
                                         .test_support()
                                         .text_xs()
                                         .text_color(accent)
-                                        .child("This device"),
+                                        .child(tr!("This device")),
                                 )
                             }),
                     )
@@ -452,7 +454,10 @@ impl DevicesView {
                                     )))
                                     .test_support()
                                     .tooltip(date_time_tooltip(device.added_at))
-                                    .child(format!("Added {}", time_ago(device.added_at, cx))),
+                                    .child(tr!(
+                                        "Added {time}",
+                                        time = time_ago(device.added_at, cx)
+                                    )),
                             ),
                     ),
             )
@@ -462,7 +467,11 @@ impl DevicesView {
                         "remove-device-{}",
                         device.node_id
                     )))
-                    .label(if removing { "Removing..." } else { "Remove" })
+                    .label(if removing {
+                        tr!("Removing...")
+                    } else {
+                        tr!("Remove")
+                    })
                     .small()
                     .outline()
                     .disabled(self.removing.is_some())
@@ -532,7 +541,7 @@ impl Render for DevicesView {
             div()
                 .text_sm()
                 .text_color(muted)
-                .child("Loading...")
+                .child(tr!("Loading..."))
                 .into_any_element()
         } else if self.devices.is_empty() {
             div()
@@ -540,7 +549,7 @@ impl Render for DevicesView {
                 .test_support()
                 .text_sm()
                 .text_color(muted)
-                .child("No linked devices yet.")
+                .child(tr!("No linked devices yet."))
                 .into_any_element()
         } else {
             let rows: Vec<_> = self
@@ -551,18 +560,18 @@ impl Render for DevicesView {
             v_flex().children(rows).into_any_element()
         };
         let enroll = Button::new("start-link")
-            .label("Generate link code")
+            .label(tr!("Generate link code"))
             .primary()
             .disabled(self.linking || self.starting)
             .on_click(cx.listener(|this, _, window, cx| this.start_link(window, cx)));
         let can_scan = scanner::available(cx);
         let join = Button::new("join-device")
             .label(if self.linking {
-                "Linking..."
+                tr!("Linking...")
             } else if can_scan {
-                "Scan / Paste"
+                tr!("Scan / Paste")
             } else {
-                "Paste link code"
+                tr!("Paste link code")
             })
             .primary()
             .disabled(self.linking)
@@ -595,37 +604,39 @@ impl Render for DevicesView {
                         .child(status),
                 )
             })
-            .child(Self::section("Your Devices", cx).child(list))
+            .child(Self::section(&tr!("Your Devices"), cx).child(list))
             .child(
-                Self::section("Link a Device", cx)
-                    .child(div().text_sm().text_color(muted).child(
+                Self::section(&tr!("Link a Device"), cx)
+                    .child(div().text_sm().text_color(muted).child(tr!(
                         "Share your identity across multiple devices. Your posts, follows, and \
-                         messages will be available on all linked devices.",
-                    ))
+                         messages will be available on all linked devices."
+                    )))
                     .child(
                         h_flex()
                             .gap_3()
                             .flex_wrap()
                             .items_stretch()
                             .child(Self::link_card(
-                                "Enroll a new device",
-                                "Generate a QR code on this device, then scan it on the new \
-                                 device. Both devices then show a 6-digit code; confirm on this \
-                                 device only if the codes match. The new device receives the \
-                                 master key of this identity and can post, interact, message, \
-                                 and enroll further devices as you.",
+                                &tr!("Enroll a new device"),
+                                &tr!(
+                                    "Generate a QR code on this device, then scan it on the new \
+                                     device. Both devices then show a 6-digit code; confirm on \
+                                     this device only if the codes match. The new device receives \
+                                     the master key of this identity and can post, interact, \
+                                     message, and enroll further devices as you."
+                                ),
                                 enroll,
                                 cx,
                             ))
                             .child(Self::link_card(
-                                "Join from another device",
-                                if can_scan {
-                                    "Scan or paste the link code shown on your existing \
-                                     device. The identity and all data stored on this device \
-                                     are replaced."
+                                &tr!("Join from another device"),
+                                &if can_scan {
+                                    tr!("Scan or paste the link code shown on your existing \
+                                         device. The identity and all data stored on this device \
+                                         are replaced.")
                                 } else {
-                                    "Paste the link code shown on your existing device. The \
-                                     identity and all data stored on this device are replaced."
+                                    tr!("Paste the link code shown on your existing device. The \
+                                         identity and all data stored on this device are replaced.")
                                 },
                                 join,
                                 cx,
@@ -643,7 +654,7 @@ impl Render for DevicesView {
                     .border_color(border)
                     .child(
                         Button::new("devices-back")
-                            .label("Back")
+                            .label(tr!("Back"))
                             .ghost()
                             .label_at_start(Size::Small)
                             .on_click(|_, _, cx| go_back(cx)),
@@ -651,7 +662,7 @@ impl Render for DevicesView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Linked Devices"),
+                            .child(tr!("Linked Devices")),
                     ),
             )
             .child(
@@ -738,7 +749,7 @@ impl Render for LinkCode {
             None => div()
                 .text_sm()
                 .text_color(danger)
-                .child("The link code is too long for a QR code.")
+                .child(tr!("The link code is too long for a QR code."))
                 .into_any_element(),
         };
         let seconds = self.seconds_left();
@@ -748,7 +759,7 @@ impl Render for LinkCode {
             .child(
                 div()
                     .text_color(muted)
-                    .child("Scan with new device to pair"),
+                    .child(tr!("Scan with new device to pair")),
             )
             .child(code)
             .child(
@@ -757,18 +768,20 @@ impl Render for LinkCode {
                     .test_support()
                     .text_sm()
                     .text_color(muted)
-                    .child(format!(
-                        "This code expires in {seconds} {}. Show it only to your own device: \
+                    .child(tr_n!(
+                        "This code expires in {n} second. Show it only to your own device: it \
+                         transfers your identity keys.",
+                        "This code expires in {n} seconds. Show it only to your own device: \
                          it transfers your identity keys.",
-                        if seconds == 1 { "second" } else { "seconds" }
+                        n = seconds
                     )),
             )
             .child(
                 Button::new("copy-link-code")
                     .label(if self.copied {
-                        "Copied"
+                        tr!("Copied")
                     } else {
-                        "Copy code as text"
+                        tr!("Copy code as text")
                     })
                     .small()
                     .outline()
@@ -778,10 +791,10 @@ impl Render for LinkCode {
                         cx.notify();
                     })),
             )
-            .child(div().text_sm().text_color(muted).child(
+            .child(div().text_sm().text_color(muted).child(tr!(
                 "For a device without a camera: paste the text there. The clipboard is \
-                 cleared when this dialog closes.",
-            ))
+                 cleared when this dialog closes."
+            )))
     }
 }
 
@@ -812,7 +825,7 @@ impl JoinDevice {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(4, 8)
-                .placeholder("JSON with node_id, secret, relay_url, expires_at")
+                .placeholder(tr!("JSON with node_id, secret, relay_url, expires_at"))
         });
         let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
@@ -843,7 +856,7 @@ impl JoinDevice {
         let payload = match parse_link_code(&text, now_millis()) {
             Ok(payload) => payload,
             Err(reason) => {
-                self.error = Some(reason.into());
+                self.error = Some(crate::translate::text(reason));
                 cx.notify();
                 return;
             }
@@ -889,7 +902,7 @@ impl JoinDevice {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Paste the link code from your other device:"),
+                    .child(tr!("Paste the link code from your other device:")),
             )
             .child(Textarea::new(&self.input))
             .child(
@@ -898,13 +911,13 @@ impl JoinDevice {
                     .justify_end()
                     .child(
                         Button::new("join-cancel")
-                            .label("Cancel")
+                            .label(tr!("Cancel"))
                             .outline()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(JoinEvent::Cancel))),
                     )
                     .child(
                         Button::new("join-continue")
-                            .label("Continue")
+                            .label(tr!("Continue"))
                             .primary()
                             .disabled(empty || self.checking)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -932,26 +945,26 @@ impl JoinDevice {
                         h_flex()
                             .flex_wrap()
                             .gap_1()
-                            .child("Linking replaces the identity on this device with the identity of the device with Node ID")
+                            .child(tr!("Linking replaces the identity on this device with the identity of the device with Node ID"))
                             .child(div().font_family(mono).child(short_id(&payload.node_id).to_string())),
                     ),
             )
-            .child("The keys, posts, messages and follows stored on this device are deleted.")
+            .child(tr!("The keys, posts, messages and follows stored on this device are deleted."))
             .when(self.unrecoverable, |step| {
                 step.child(
                     div()
                         .id("join-warning")
                         .test_support()
                         .text_color(warning)
-                        .child(
+                        .child(tr!(
                             "The recovery phrase of the current identity is not marked as backed \
                              up. Without it, the current identity cannot be restored after \
-                             linking.",
-                        ),
+                             linking."
+                        )),
                 )
                 .child(
                     Checkbox::new("join-acknowledge")
-                        .label("I understand that the current identity will be lost.")
+                        .label(tr!("I understand that the current identity will be lost."))
                         .checked(self.acknowledged)
                         .on_change(cx.listener(|this, checked: &bool, _, cx| {
                             this.acknowledged = *checked;
@@ -965,13 +978,13 @@ impl JoinDevice {
                     .justify_end()
                     .child(
                         Button::new("join-cancel")
-                            .label("Cancel")
+                            .label(tr!("Cancel"))
                             .outline()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(JoinEvent::Cancel))),
                     )
                     .child(
                         Button::new("join-confirm")
-                            .label("Replace identity")
+                            .label(tr!("Replace identity"))
                             .danger()
                             .disabled(blocked)
                             .on_click(cx.listener(move |this, _, _, cx| {

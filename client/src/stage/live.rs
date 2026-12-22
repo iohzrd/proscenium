@@ -2,6 +2,7 @@
 
 use super::model::*;
 use crate::app::open_stage;
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -54,7 +55,7 @@ pub fn live_panel(model: &StageModel, cx: &App) -> Option<AnyElement> {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted_foreground)
-                    .child("LIVE STAGES"),
+                    .child(tr!("LIVE STAGES")),
             )
             .children(cards(model, "panel", cx))
             .into_any_element(),
@@ -88,7 +89,7 @@ pub(super) fn cards<'a>(
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(danger)
-                    .child("LIVE"),
+                    .child(tr!("LIVE")),
             )
             .child(
                 v_flex()
@@ -123,7 +124,7 @@ pub(super) fn cards<'a>(
                     "{prefix}-join-{}",
                     live.stage_id
                 )))
-                .label("Join")
+                .label(tr!("Join"))
                 .small()
                 .primary()
                 .on_click(move |_, _, cx| open_stage(Some(ticket.clone()), cx)),

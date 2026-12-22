@@ -4,6 +4,7 @@ use super::PreferencesView;
 use crate::align::AlignLabel;
 use crate::app::open_servers;
 use crate::bridge::Node;
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, Size, h_flex};
 use gpui_kit::{
@@ -17,7 +18,7 @@ impl PreferencesView {
         let (muted, mono) = (theme.muted_foreground, theme.mono_font_family.clone());
         let row =
             |key: &'static str,
-             label: &'static str,
+             label: SharedString,
              value: Option<String>,
              cx: &mut Context<Self>| {
                 let copied = self.copied == Some(key);
@@ -47,7 +48,7 @@ impl PreferencesView {
                     .when_some(value, |row, value| {
                         row.child(
                             Button::new(SharedString::from(format!("copy-{key}")))
-                                .label(if copied { "Copied" } else { "Copy" })
+                                .label(if copied { tr!("Copied") } else { tr!("Copy") })
                                 .ghost()
                                 .label_at_end(Size::Small)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -58,13 +59,13 @@ impl PreferencesView {
             };
         let pubkey = Node::global(cx).pubkey().to_string();
         let node_id = self.node_id.as_ref().map(ToString::to_string);
-        Self::section("Identity", cx)
-            .child(row("node-id", "Node ID", node_id, cx))
-            .child(row("pubkey", "Public Key", Some(pubkey), cx))
-            .child(div().text_xs().text_color(muted).child(
+        Self::section(&tr!("Identity"), cx)
+            .child(row("node-id", tr!("Node ID"), node_id, cx))
+            .child(row("pubkey", tr!("Public Key"), Some(pubkey), cx))
+            .child(div().text_xs().text_color(muted).child(tr!(
                 "Node ID is your transport address (share to connect). Public Key is your \
-                 permanent identity.",
-            ))
+                 permanent identity."
+            )))
             .into_any_element()
     }
 
@@ -75,7 +76,7 @@ impl PreferencesView {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("No servers added.")
+                    .child(tr!("No servers added."))
                     .into_any_element(),
             ]
         } else {
@@ -92,17 +93,17 @@ impl PreferencesView {
                         .text_sm()
                         .child(div().child(name))
                         .when(server.registered_at.is_some(), |row| {
-                            row.child(div().text_xs().text_color(muted).child("Registered"))
+                            row.child(div().text_xs().text_color(muted).child(tr!("Registered")))
                         })
                         .into_any_element()
                 })
                 .collect()
         };
-        Self::section("Discovery Servers", cx)
+        Self::section(&tr!("Discovery Servers"), cx)
             .children(list)
             .child(
                 Button::new("manage-servers")
-                    .label("Manage servers")
+                    .label(tr!("Manage servers"))
                     .small()
                     .outline()
                     .on_click(|_, _, cx| open_servers(cx)),

@@ -1,6 +1,7 @@
 use crate::cache::Cache;
 use crate::composer::{ComposeTarget, Composer, ComposerEvent};
 use crate::post::{CardActions, ClickHandler, is_repost, post_card};
+use crate::translate::tr;
 use crate::util::{auto_loaded_pictures, mentions};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, v_flex};
@@ -424,7 +425,7 @@ impl PostList {
                         .text_sm()
                         .cursor_pointer()
                         .hover(|style| style.bg(theme.secondary_hover))
-                        .child("Top")
+                        .child(tr!("Top"))
                         .on_click(cx.listener(|this: &mut V, _, _, cx| {
                             this.posts_mut().scroll_to_top();
                             cx.notify();
@@ -484,9 +485,9 @@ fn replies_heading(id: &Id, cache: &Entity<Cache>, cx: &App) -> impl IntoElement
         .engagement(id)
         .map(|engagement| engagement.counts.replies);
     let text = match replies {
-        Some(0) => "No replies yet.".to_string(),
-        Some(n) => format!("Replies ({n})"),
-        None => "Replies".to_string(),
+        Some(0) => tr!("No replies yet."),
+        Some(n) => tr!("Replies ({count})", count = n),
+        None => tr!("Replies"),
     };
     div()
         .px_4()

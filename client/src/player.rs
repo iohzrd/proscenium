@@ -23,6 +23,7 @@ use gstreamer::{Clip, poster_frame};
 
 use crate::bridge::Node;
 use crate::scale;
+use crate::translate::tr;
 use crate::util::fit;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
@@ -267,7 +268,7 @@ impl Player {
             Ok(clip) => clip,
             Err(error) => {
                 log::warn!("opening {}: {error}", self.attachment.filename);
-                self.state = State::Failed(format!("Cannot play this file: {error}").into());
+                self.state = State::Failed(tr!("Cannot play this file: {error}", error = error));
                 cx.notify();
                 return false;
             }
@@ -315,7 +316,7 @@ impl Player {
         };
         if let Some(error) = ready.clip.poll() {
             log::warn!("playing {}: {error}", self.attachment.filename);
-            self.state = State::Failed(format!("Cannot play this file: {error}").into());
+            self.state = State::Failed(tr!("Cannot play this file: {error}", error = error));
             cx.notify();
             return;
         }
@@ -590,7 +591,7 @@ impl Render for Player {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let hash = self.attachment.hash.clone();
-        let control = |id: String, label: &'static str| {
+        let control = |id: String, label: SharedString| {
             div()
                 .id(SharedString::from(id))
                 .test_support()
@@ -599,7 +600,7 @@ impl Render for Player {
                 .cursor_pointer()
                 .child(label)
         };
-        let close = control(format!("player-close-{hash}"), "Close").on_click(cx.listener(
+        let close = control(format!("player-close-{hash}"), tr!("Close")).on_click(cx.listener(
             |this, _, window, cx| {
                 this.set_fullscreen(false, window, cx);
                 cx.emit(PlayerEvent::Closed);
@@ -610,7 +611,7 @@ impl Render for Player {
                 return div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Loading...")
+                    .child(tr!("Loading..."))
                     .into_any_element();
             }
             State::Failed(error) => {
@@ -638,62 +639,69 @@ impl Render for Player {
             Some(duration) => format!("{} / {}", clock(position), clock(duration)),
             None => clock(position),
         };
-        let controls =
-            h_flex()
-                .gap_2()
-                .items_center()
-                .text_xs()
-                .child(
-                    control(
-                        format!("player-toggle-{hash}"),
-                        if self.shown.playing { "Pause" } else { "Play" },
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+        let controls = h_flex()
+            .gap_2()
+            .items_center()
+            .text_xs()
+            .child(
+                control(
+                    format!("player-toggle-{hash}"),
+                    if self.shown.playing {
+                        tr!("Pause")
+                    } else {
+                        tr!("Play")
+                    },
                 )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("seek-{hash}")))
-                        .test_support()
-                        .flex_1()
-                        .min_w(rems(3.))
-                        .children(ready.seek.as_ref().map(|(slider, _)| {
-                            Slider::new(slider).accessibility_label("Position")
-                        })),
+                .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("seek-{hash}")))
+                    .test_support()
+                    .flex_1()
+                    .min_w(rems(3.))
+                    .children(ready.seek.as_ref().map(|(slider, _)| {
+                        Slider::new(slider).accessibility_label(tr!("Position"))
+                    })),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(theme.muted_foreground)
+                    .child(time),
+            )
+            .child(
+                control(
+                    format!("player-mute-{hash}"),
+                    if self.shown.muted {
+                        tr!("Unmute")
+                    } else {
+                        tr!("Mute")
+                    },
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(theme.muted_foreground)
-                        .child(time),
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("volume-{hash}")))
+                    .test_support()
+                    .flex_shrink_0()
+                    .w(rems(3.5))
+                    .child(Slider::new(&ready.volume.0).accessibility_label(tr!("Volume"))),
+            )
+            .children(video_size.map(|_| {
+                control(
+                    format!("player-fullscreen-{hash}"),
+                    if fullscreen {
+                        tr!("Exit full screen")
+                    } else {
+                        tr!("Full screen")
+                    },
                 )
-                .child(
-                    control(
-                        format!("player-mute-{hash}"),
-                        if self.shown.muted { "Unmute" } else { "Mute" },
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("volume-{hash}")))
-                        .test_support()
-                        .flex_shrink_0()
-                        .w(rems(3.5))
-                        .child(Slider::new(&ready.volume.0).accessibility_label("Volume")),
-                )
-                .children(video_size.map(|_| {
-                    control(
-                        format!("player-fullscreen-{hash}"),
-                        if fullscreen {
-                            "Exit full screen"
-                        } else {
-                            "Full screen"
-                        },
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_fullscreen(!fullscreen, window, cx);
-                    }))
-                }));
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_fullscreen(!fullscreen, window, cx);
+                }))
+            }));
         let Some((width, height)) = video_size else {
             return v_flex()
                 .min_w_0()

@@ -7,6 +7,7 @@ use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::profile_editor::{EditorEvent, ProfileEditor};
 use crate::recovery::{Verification, VerificationEvent, word_grid};
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
@@ -71,7 +72,7 @@ impl WelcomeView {
         let phrase_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(4, 6)
-                .placeholder("Enter your 24 words separated by spaces")
+                .placeholder(tr!("Enter your 24 words separated by spaces"))
         });
         let subscription = cx.subscribe(&phrase_input, |_, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
@@ -102,7 +103,7 @@ impl WelcomeView {
                             this.show_profile(window, cx);
                         }
                     }
-                    Err(e) => this.error = Some(format!("Starting failed: {e}").into()),
+                    Err(e) => this.error = Some(tr!("Starting failed: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -171,7 +172,10 @@ impl WelcomeView {
                     }
                     Err(e) if e.to_string() == "cancelled" => {}
                     Err(e) => {
-                        this.error = Some(format!("Could not load the recovery phrase: {e}").into())
+                        this.error = Some(tr!(
+                            "Could not load the recovery phrase: {error}",
+                            error = e
+                        ))
                     }
                 }
                 cx.notify();
@@ -230,7 +234,7 @@ impl WelcomeView {
         let text = self.phrase_input.read(cx).value().to_lowercase();
         let words: Vec<&str> = text.split_whitespace().collect();
         if words.len() != 24 {
-            self.recovery_error = Some("Recovery phrase must be exactly 24 words.".into());
+            self.recovery_error = Some(tr!("Recovery phrase must be exactly 24 words."));
             cx.notify();
             return;
         }
@@ -252,7 +256,7 @@ impl WelcomeView {
                     Err(e) => {
                         this.recovering = false;
                         if e.to_string() != "cancelled" {
-                            this.recovery_error = Some(format!("Recovery failed: {e}").into());
+                            this.recovery_error = Some(tr!("Recovery failed: {error}", error = e));
                         }
                     }
                 }
@@ -299,7 +303,7 @@ impl WelcomeView {
             theme.primary,
         );
         let key =
-            |key: &'static str, label: &'static str, value: String, cx: &mut Context<Self>| {
+            |key: &'static str, label: SharedString, value: String, cx: &mut Context<Self>| {
                 let chars: Vec<char> = value.chars().collect();
                 let short: String = if chars.len() > 24 {
                     let head: String = chars[..16].iter().collect();
@@ -328,7 +332,7 @@ impl WelcomeView {
                                     })),
                             )
                             .when(self.copied == Some(key), |row| {
-                                row.child(div().text_sm().text_color(accent).child("Copied!"))
+                                row.child(div().text_sm().text_color(accent).child(tr!("Copied!")))
                             }),
                     )
             };
@@ -336,35 +340,34 @@ impl WelcomeView {
         v_flex()
             .gap_4()
             .items_center()
-            .child(Self::heading("Welcome"))
-            .child(
-                div()
-                    .text_lg()
-                    .text_center()
-                    .child("A peer-to-peer social network. No servers, no middlemen."),
-            )
+            .child(Self::heading(&tr!("Welcome")))
+            .child(div().text_lg().text_center().child(tr!(
+                "A peer-to-peer social network. No servers, no middlemen."
+            )))
             .child(Self::description(
-                "Your identity is a cryptographic key pair stored on your device. You own your \
-                 data.",
+                &tr!(
+                    "Your identity is a cryptographic key pair stored on your device. You own \
+                     your data."
+                ),
                 cx,
             ))
             .children(self.node_id.clone().map(|node_id| {
                 key(
                     "node-id",
-                    "Your Node ID (transport address)",
+                    tr!("Your Node ID (transport address)"),
                     node_id.to_string(),
                     cx,
                 )
             }))
             .child(key(
                 "pubkey",
-                "Your Public Key (permanent identity)",
+                tr!("Your Public Key (permanent identity)"),
                 pubkey,
                 cx,
             ))
             .child(
                 Button::new("welcome-continue")
-                    .label("Continue")
+                    .label(tr!("Continue"))
                     .primary()
                     .w_full()
                     .disabled(self.loading_phrase)
@@ -374,7 +377,7 @@ impl WelcomeView {
             )
             .child(
                 Button::new("welcome-recover")
-                    .label("Recover existing identity")
+                    .label(tr!("Recover existing identity"))
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.go(Step::Recovery, cx))),
             )
@@ -395,12 +398,12 @@ impl WelcomeView {
             .map(|account| {
                 let id = account.id.clone();
                 Button::new(SharedString::from(format!("welcome-switch-{id}")))
-                    .label(format!("Switch to {}", account.label()))
+                    .label(tr!("Switch to {account}", account = account.label()))
                     .ghost()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Err(e) = accounts::switch_to(&id, cx) {
                             this.error =
-                                Some(format!("The account could not be opened: {e}").into());
+                                Some(tr!("The account could not be opened: {error}", error = e));
                             cx.notify();
                         }
                     }))
@@ -422,15 +425,12 @@ impl WelcomeView {
                 .rounded_lg()
                 .border_1()
                 .border_color(theme.border)
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(warning)
-                        .child("Make sure no one is looking at your screen before revealing."),
-                )
+                .child(div().text_sm().text_color(warning).child(tr!(
+                    "Make sure no one is looking at your screen before revealing."
+                )))
                 .child(
                     Button::new("reveal-phrase")
-                        .label("Reveal Recovery Phrase")
+                        .label(tr!("Reveal Recovery Phrase"))
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Step::Phrase { revealed, .. } = &mut this.step {
@@ -443,12 +443,14 @@ impl WelcomeView {
         };
         v_flex()
             .gap_4()
-            .child(Self::heading("Back Up Your Recovery Phrase"))
+            .child(Self::heading(&tr!("Back Up Your Recovery Phrase")))
             .child(Self::description(
-                "This 24-word phrase is the only way to recover your identity. Write it down \
-                 on paper and store it somewhere safe. If you lose it, your identity cannot be \
-                 recovered. Do not copy it to the clipboard, a screenshot or a file: other \
-                 applications can read those.",
+                &tr!(
+                    "This 24-word phrase is the only way to recover your identity. Write it \
+                     down on paper and store it somewhere safe. If you lose it, your identity \
+                     cannot be recovered. Do not copy it to the clipboard, a screenshot or a \
+                     file: other applications can read those."
+                ),
                 cx,
             ))
             .child(shown)
@@ -457,14 +459,14 @@ impl WelcomeView {
                     .gap_2()
                     .child(
                         Button::new("seed-back")
-                            .label("Back")
+                            .label(tr!("Back"))
                             .outline()
                             .on_click(cx.listener(|this, _, _, cx| this.go(Step::Intro, cx))),
                     )
                     .when(revealed, |row| {
                         row.child(
                             Button::new("seed-written")
-                                .label("I've Written It Down")
+                                .label(tr!("I've Written It Down"))
                                 .primary()
                                 .flex_1()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -475,7 +477,7 @@ impl WelcomeView {
             )
             .child(
                 Button::new("seed-skip")
-                    .label("Skip for now (not recommended)")
+                    .label(tr!("Skip for now (not recommended)"))
                     .ghost()
                     .on_click(cx.listener(|this, _, window, cx| this.show_profile(window, cx))),
             )
@@ -487,23 +489,29 @@ impl WelcomeView {
         let empty = self.phrase_input.read(cx).value().trim().is_empty();
         v_flex()
             .gap_4()
-            .child(Self::heading("Recover Your Identity"))
+            .child(Self::heading(&tr!("Recover Your Identity")))
             .child(Self::description(
-                "Enter your 24-word recovery phrase to restore your identity on this device. \
-                 This replaces the identity and deletes all data stored on this device.",
+                &tr!(
+                    "Enter your 24-word recovery phrase to restore your identity on this \
+                     device. This replaces the identity and deletes all data stored on this \
+                     device."
+                ),
                 cx,
             ))
             .child(Self::description(
-                "Use recovery when your other devices are lost. The recovered device announces \
-                 itself as your only device, so others stop reaching your other devices. To \
-                 add a device while you still have one, link it from Linked Devices instead.",
+                &tr!(
+                    "Use recovery when your other devices are lost. The recovered device \
+                     announces itself as your only device, so others stop reaching your other \
+                     devices. To add a device while you still have one, link it from Linked \
+                     Devices instead."
+                ),
                 cx,
             ))
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Recovery Phrase"),
+                    .child(tr!("Recovery Phrase")),
             )
             .child(Textarea::new(&self.phrase_input).disabled(self.recovering))
             .when_some(self.recovery_error.clone(), |step, error| {
@@ -521,7 +529,7 @@ impl WelcomeView {
                     .gap_2()
                     .child(
                         Button::new("recovery-back")
-                            .label("Back")
+                            .label(tr!("Back"))
                             .outline()
                             .disabled(self.recovering)
                             .on_click(cx.listener(|this, _, _, cx| this.go(Step::Intro, cx))),
@@ -529,9 +537,9 @@ impl WelcomeView {
                     .child(
                         Button::new("recover-identity")
                             .label(if self.recovering {
-                                "Recovering..."
+                                tr!("Recovering...")
                             } else {
-                                "Recover Identity"
+                                tr!("Recover Identity")
                             })
                             .primary()
                             .flex_1()
@@ -577,7 +585,7 @@ impl Render for WelcomeView {
             }
             Step::Verification { view, .. } => v_flex()
                 .gap_4()
-                .child(Self::heading("Verify Your Phrase"))
+                .child(Self::heading(&tr!("Verify Your Phrase")))
                 .child(view.clone())
                 .into_any_element(),
             Step::Profile { editor, .. } => editor.clone().into_any_element(),
@@ -605,12 +613,12 @@ impl Render for WelcomeView {
                                         .test_support()
                                         .text_color(muted)
                                         .text_center()
-                                        .child(
+                                        .child(tr!(
                                             "Another device of your identity removed this \
                                              device, so its data and its copy of the identity \
                                              were deleted. Create a new identity, recover one, \
-                                             or link this device again.",
-                                        ),
+                                             or link this device again."
+                                        )),
                                 )
                             })
                             .when_some(self.error.clone(), |page, error| {

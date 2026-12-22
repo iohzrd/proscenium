@@ -3,6 +3,7 @@
 use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::microphone;
+use crate::translate::tr;
 use gpui_kit::{Context, Entity, SharedString, Task};
 use node::api;
 use node::error::CmdResult;
@@ -72,6 +73,16 @@ pub(super) fn can_speak(role: StageRole) -> bool {
         role,
         StageRole::Host | StageRole::CoHost | StageRole::Speaker
     )
+}
+
+/// The name of `role`, as the stage shows it.
+pub(super) fn role_label(role: StageRole) -> SharedString {
+    match role {
+        StageRole::Host => tr!("Host"),
+        StageRole::CoHost => tr!("CoHost"),
+        StageRole::Speaker => tr!("Speaker"),
+        StageRole::Listener => tr!("Listener"),
+    }
 }
 
 /// The stage the user is in, its chat and reactions, and the stages followed users
@@ -279,26 +290,24 @@ impl StageModel {
             StageEvent::Ended { stage_id } => {
                 if stage_id == stage.stage_id {
                     if !self.leaving {
-                        self.notice = Some("The stage ended.".into());
+                        self.notice = Some(tr!("The stage ended."));
                     }
                     self.clear();
                 }
             }
             StageEvent::Kicked => {
-                self.notice = Some("You were removed from the stage.".into());
+                self.notice = Some(tr!("You were removed from the stage."));
                 self.clear();
             }
             StageEvent::AuthFailed { source, reason } => {
                 log::warn!("stage audio authentication failed from {source}: {reason}");
             }
             StageEvent::MicrophoneUnavailable { reason } => {
-                self.warning = Some(
-                    format!(
-                        "Your microphone could not be opened, so the stage does not hear you: \
-                         {reason}"
-                    )
-                    .into(),
-                );
+                self.warning = Some(tr!(
+                    "Your microphone could not be opened, so the stage does not hear you: \
+                     {reason}",
+                    reason = reason
+                ));
             }
         }
     }
@@ -520,14 +529,18 @@ impl LiveStage {
 }
 
 /// How long ago a stage started, as a stage card shows it.
-pub fn elapsed_label(started_at: u64, now: u64) -> String {
+pub fn elapsed_label(started_at: u64, now: u64) -> SharedString {
     let secs = now.saturating_sub(started_at) / 1000;
     if secs < 60 {
-        return "just started".into();
+        return tr!("just started");
     }
     let mins = secs / 60;
     if mins < 60 {
-        return format!("{mins}m");
+        return tr!("{minutes}m", minutes = mins);
     }
-    format!("{}h {}m", mins / 60, mins % 60)
+    tr!(
+        "{hours}h {minutes}m",
+        hours = mins / 60,
+        minutes = mins % 60
+    )
 }

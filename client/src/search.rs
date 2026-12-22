@@ -7,13 +7,14 @@ use crate::app::go_back;
 use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::post_list::{PostList, PostListOwner, load_related};
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Size, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
-    Subscription, TestSupportExt, Window, div, prelude::*,
+    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString,
+    Styled, Subscription, TestSupportExt, Window, div, prelude::*,
 };
 use node::api;
 
@@ -51,7 +52,7 @@ pub struct SearchView {
 
 impl SearchView {
     pub fn new(cache: Entity<Cache>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search posts..."));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Search posts...")));
         let subscriptions = vec![
             cx.observe(&cache, |_, _, cx| cx.notify()),
             cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
@@ -206,12 +207,12 @@ impl Render for SearchView {
             .border_color(theme.border)
             .child(
                 Button::new("search-back")
-                    .label("Back")
+                    .label(tr!("Back"))
                     .ghost()
                     .label_at_start(Size::Small)
                     .on_click(|_, _, cx| go_back(cx)),
             )
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Search"));
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr!("Search")));
         let selected = SCOPES
             .iter()
             .position(|scope| *scope == self.scope)
@@ -219,10 +220,10 @@ impl Render for SearchView {
         let tabs = TabBar::new("search-tabs")
             .underline()
             .selected_index(selected)
-            .child(Tab::new().label("All posts"))
-            .child(Tab::new().label("My posts"))
+            .child(Tab::new().label(tr!("All posts")))
+            .child(Tab::new().label(tr!("My posts")))
             .on_click(cx.listener(|this, ix: &usize, _, cx| this.set_scope(SCOPES[*ix], cx)));
-        let note = |id: &'static str, text: &'static str| {
+        let note = |id: &'static str, text: SharedString| {
             div()
                 .id(id)
                 .test_support()
@@ -234,14 +235,14 @@ impl Render for SearchView {
         let body = if self.query.is_empty() {
             note(
                 "search-hint",
-                "Finds the posts on this device that contain every word you type.",
+                tr!("Finds the posts on this device that contain every word you type."),
             )
         } else if !self.posts.is_empty() {
             self.posts.element(cx)
         } else if self.searching {
             div().into_any_element()
         } else {
-            note("search-empty", "No posts contain these words.")
+            note("search-empty", tr!("No posts contain these words."))
         };
         v_flex()
             .size_full()

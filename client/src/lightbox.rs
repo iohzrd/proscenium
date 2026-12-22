@@ -1,6 +1,7 @@
 use crate::bridge::Node;
 use crate::cache::{Cache, Media};
 use crate::pictures::Fit;
+use crate::translate::tr;
 use crate::util::{fit, sanitize_filename};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
@@ -65,10 +66,10 @@ impl Render for Lightbox {
             }
             _ => div()
                 .text_color(theme.muted_foreground)
-                .child("Loading image...")
+                .child(tr!("Loading image..."))
                 .into_any_element(),
         };
-        let link = |id: &'static str, label: &'static str| {
+        let link = |id: &'static str, label: SharedString| {
             div()
                 .id(id)
                 .test_support()
@@ -104,18 +105,18 @@ impl Render for Lightbox {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        link("lightbox-save", "Save as...").on_click(move |_, window, cx| {
+                    .child(link("lightbox-save", tr!("Save as...")).on_click(
+                        move |_, window, cx| {
                             cx.stop_propagation();
                             save_attachment(&attachment, window, cx);
-                        }),
-                    )
-                    .child(
-                        link("lightbox-close", "Close").on_click(cx.listener(|_, _, _, cx| {
+                        },
+                    ))
+                    .child(link("lightbox-close", tr!("Close")).on_click(cx.listener(
+                        |_, _, _, cx| {
                             cx.stop_propagation();
                             cx.emit(LightboxEvent::Close);
-                        })),
-                    ),
+                        },
+                    ))),
             )
             .child(picture)
             .child(
@@ -157,9 +158,9 @@ pub fn save_attachment(attachment: &MediaAttachment, window: &mut Window, cx: &m
                 // The answer is not needed: the dialog only reports.
                 drop(window.prompt(
                     PromptLevel::Critical,
-                    "Saving failed",
+                    &tr!("Saving failed"),
                     Some(&detail),
-                    &["OK"],
+                    &[tr!("OK").as_ref()],
                     cx,
                 ));
             });
@@ -183,14 +184,14 @@ impl Destination {
     fn write(self, bytes: &[u8]) -> Result<(), String> {
         match self {
             #[cfg(not(target_os = "android"))]
-            Self::Path(path) => {
-                std::fs::write(&path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))
-            }
+            Self::Path(path) => std::fs::write(&path, bytes).map_err(|e| {
+                tr!("writing {path}: {error}", path = path.display(), error = e).to_string()
+            }),
             // No `sync_all`: a provider can hand out a pipe, on which it fails after the
             // bytes were written. Closing the file completes the document.
             #[cfg(target_os = "android")]
             Self::Document(mut file) => std::io::Write::write_all(&mut file, bytes)
-                .map_err(|e| format!("writing the document: {e}")),
+                .map_err(|e| tr!("writing the document: {error}", error = e).to_string()),
         }
     }
 }
@@ -210,7 +211,7 @@ fn ask_destination(
     async move {
         match chosen.await {
             Ok(Ok(path)) => Ok(path.map(Destination::Path)),
-            Ok(Err(e)) => Err(format!("the save dialog failed: {e}")),
+            Ok(Err(e)) => Err(tr!("the save dialog failed: {error}", error = e).to_string()),
             Err(_) => Ok(None),
         }
     }
@@ -229,7 +230,7 @@ fn ask_destination(
     async move {
         match chosen.await {
             Ok(Ok(file)) => Ok(file.map(Destination::Document)),
-            Ok(Err(e)) => Err(format!("the save dialog failed: {e}")),
+            Ok(Err(e)) => Err(tr!("the save dialog failed: {error}", error = e).to_string()),
             Err(_) => Ok(None),
         }
     }

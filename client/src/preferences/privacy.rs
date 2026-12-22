@@ -2,6 +2,7 @@
 
 use super::PreferencesView;
 use crate::bridge::Node;
+use crate::translate::tr;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::{
@@ -44,43 +45,43 @@ impl Privacy {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self) -> SharedString {
         match self {
-            Privacy::Mdns => "Local network discovery (mDNS)",
-            Privacy::Dht => "Global discovery (DHT)",
-            Privacy::ShareFollows => "Share follow list",
-            Privacy::ShareFollowers => "Share followers list",
-            Privacy::StageRelay => "Relay stages you speak in",
-            Privacy::KeepDeletedPosts => "Keep posts their authors delete",
+            Privacy::Mdns => tr!("Local network discovery (mDNS)"),
+            Privacy::Dht => tr!("Global discovery (DHT)"),
+            Privacy::ShareFollows => tr!("Share follow list"),
+            Privacy::ShareFollowers => tr!("Share followers list"),
+            Privacy::StageRelay => tr!("Relay stages you speak in"),
+            Privacy::KeepDeletedPosts => tr!("Keep posts their authors delete"),
         }
     }
 
-    fn description(self) -> &'static str {
+    fn description(self) -> SharedString {
         match self {
-            Privacy::Mdns => {
+            Privacy::Mdns => tr!(
                 "Announce on your local network so nearby peers can discover and connect \
                  directly. Only exposes your IP to devices on the same LAN."
-            }
-            Privacy::Dht => {
+            ),
+            Privacy::Dht => tr!(
                 "Publish your IP address to the Mainline DHT so any peer who knows your \
                  public key can connect directly without a relay. Exposes your IP globally."
-            }
+            ),
             Privacy::ShareFollows => {
-                "Allow others to see who you follow when they visit your profile."
+                tr!("Allow others to see who you follow when they visit your profile.")
             }
             Privacy::ShareFollowers => {
-                "Allow others to see who follows you when they visit your profile."
+                tr!("Allow others to see who follows you when they visit your profile.")
             }
-            Privacy::StageRelay => {
+            Privacy::StageRelay => tr!(
                 "When a stage you speak in has more listeners than its host can serve, pass \
                  the stage audio on to up to 64 of them. Uses up to 4 Mbit/s of upload, and \
                  those listeners connect to your device directly."
-            }
-            Privacy::KeepDeletedPosts => {
+            ),
+            Privacy::KeepDeletedPosts => tr!(
                 "When someone deletes a post that this device has, keep it here, marked as \
                  deleted. A kept post is not passed on to others. Turning this off removes \
                  the posts kept so far."
-            }
+            ),
         }
     }
 
@@ -127,7 +128,7 @@ impl PreferencesView {
                     }
                     Err(e) => {
                         this.privacy_error =
-                            Some(format!("Failed to load privacy settings: {e}").into())
+                            Some(tr!("Failed to load privacy settings: {error}", error = e))
                     }
                 }
                 cx.notify();
@@ -163,8 +164,11 @@ impl PreferencesView {
                         this.privacy.insert(privacy, next);
                     }
                     Err(e) => {
-                        this.privacy_error =
-                            Some(format!("Failed to change \"{}\": {e}", privacy.label()).into())
+                        this.privacy_error = Some(tr!(
+                            "Failed to change \"{label}\": {error}",
+                            label = privacy.label(),
+                            error = e
+                        ))
                     }
                 }
                 cx.notify();
@@ -203,14 +207,14 @@ impl PreferencesView {
                         .on_click(cx.listener(move |this, _, _, cx| this.flip(privacy, cx))),
                 )
         };
-        Self::section("Privacy", cx)
+        Self::section(&tr!("Privacy"), cx)
             .child(row(Privacy::Mdns, cx))
             .child(row(Privacy::Dht, cx))
             .child(
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("Changes take effect on next restart."),
+                    .child(tr!("Changes take effect on next restart.")),
             )
             .child(row(Privacy::ShareFollows, cx))
             .child(row(Privacy::ShareFollowers, cx))

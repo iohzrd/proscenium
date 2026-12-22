@@ -8,6 +8,7 @@
 //! `rxing` (ZXing's readers) and turned into the picture on background threads, the
 //! latest frame each time.
 
+use crate::translate::tr;
 use futures_lite::future::BoxedLocal;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::{h_flex, v_flex};
@@ -273,7 +274,7 @@ async fn scan(
 ) -> Option<ScanEvent> {
     let unavailable = |reason: &str| ScanEvent::Unavailable(Unavailable::Error(reason.into()));
     let Some(Camera(start)) = camera else {
-        return Some(unavailable("there is no camera"));
+        return Some(unavailable(&tr!("there is no camera")));
     };
     let (sender, mut feed) = watch::channel(None);
     let _camera = match start(sender).await {
@@ -282,7 +283,7 @@ async fn scan(
     };
     loop {
         if feed.changed().await.is_err() {
-            return Some(unavailable("the camera stopped"));
+            return Some(unavailable(&tr!("the camera stopped")));
         }
         let frame = match feed.borrow_and_update().clone() {
             Some(Feed::Frame(frame)) => frame,
@@ -384,7 +385,7 @@ impl Render for Scanner {
                                     .cursor_pointer()
                                     .hover(move |style| style.bg(dim))
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ScanEvent::Cancel)))
-                                    .child("Cancel"),
+                                    .child(tr!("Cancel")),
                             ),
                     ),
             )

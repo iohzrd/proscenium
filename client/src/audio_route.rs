@@ -4,6 +4,7 @@
 //! API 31; below that the list is empty.
 
 use crate::bridge::Node;
+use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::{
@@ -49,7 +50,7 @@ impl AudioRoute {
                     }
                     Err(e) => {
                         this.outputs = Some(Vec::new());
-                        this.error = Some(format!("Failed to load audio devices: {e}").into());
+                        this.error = Some(tr!("Failed to load audio devices: {error}", error = e));
                     }
                 }
                 cx.notify();
@@ -89,7 +90,9 @@ impl AudioRoute {
                 this.switching = false;
                 match result {
                     Ok(()) => this.chosen = Some(id),
-                    Err(e) => this.error = Some(format!("Failed to set audio device: {e}").into()),
+                    Err(e) => {
+                        this.error = Some(tr!("Failed to set audio device: {error}", error = e))
+                    }
                 }
                 cx.notify();
             });
@@ -107,12 +110,12 @@ impl Render for AudioRoute {
             None => div()
                 .text_sm()
                 .text_color(muted)
-                .child("Loading audio devices...")
+                .child(tr!("Loading audio devices..."))
                 .into_any_element(),
             Some(outputs) if outputs.is_empty() => div()
                 .text_sm()
                 .text_color(muted)
-                .child("No audio outputs to choose from.")
+                .child(tr!("No audio outputs to choose from."))
                 .into_any_element(),
             Some(outputs) => h_flex()
                 .gap_1()
@@ -138,7 +141,7 @@ impl Render for AudioRoute {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Audio output"),
+                    .child(tr!("Audio output")),
             )
             .child(body)
             .when_some(self.error.clone(), |this, error| {

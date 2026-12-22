@@ -4,6 +4,7 @@ use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::post::avatar;
 use crate::scale::ScaledAvatar;
+use crate::translate::{tr, tr_as};
 use crate::util::mention_query;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
@@ -92,9 +93,9 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Self {
         let placeholder = match target {
-            None => "What's happening? Type @ to mention someone.",
-            Some(ComposeTarget::Reply { .. }) => "Write a reply...",
-            Some(ComposeTarget::Quote { .. }) => "Add your commentary (optional)...",
+            None => tr!("What's happening? Type @ to mention someone."),
+            Some(ComposeTarget::Reply { .. }) => tr!("Write a reply..."),
+            Some(ComposeTarget::Quote { .. }) => tr!("Add your commentary (optional)..."),
         };
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -416,10 +417,10 @@ impl Render for Composer {
             let cache = self.cache.read(cx);
             let text = match target {
                 ComposeTarget::Reply { author, .. } => {
-                    format!("Replying to {}", cache.display_name(author))
+                    tr!("Replying to {name}", name = cache.display_name(author))
                 }
                 ComposeTarget::Quote { author, .. } => {
-                    format!("Quoting {}", cache.display_name(author))
+                    tr!("Quoting {name}", name = cache.display_name(author))
                 }
             };
             h_flex()
@@ -431,7 +432,7 @@ impl Render for Composer {
                 .when(self.cancellable, |this| {
                     this.child(
                         Button::new("cancel-compose")
-                            .label("Cancel")
+                            .label(tr!("Cancel"))
                             .ghost()
                             .label_at_end(Size::XSmall)
                             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
@@ -439,9 +440,9 @@ impl Render for Composer {
                 })
         });
         let submit_label = match self.target {
-            None => "Post",
-            Some(ComposeTarget::Reply { .. }) => "Reply",
-            Some(ComposeTarget::Quote { .. }) => "Quote",
+            None => tr_as!("the button that publishes", "Post"),
+            Some(ComposeTarget::Reply { .. }) => tr!("Reply"),
+            Some(ComposeTarget::Quote { .. }) => tr!("Quote"),
         };
         let popup = self
             .popup
@@ -514,13 +515,17 @@ impl Render for Composer {
                     .justify_between()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Shift+Enter for a new line")
+                    .child(tr!("Shift+Enter for a new line"))
                     .child(
                         div()
                             .id("content-bytes")
                             .test_support()
                             .text_color(count_color)
-                            .child(format!("{bytes}/{MAX_POST_CONTENT_LEN} bytes")),
+                            .child(tr!(
+                                "{count}/{limit} bytes",
+                                count = bytes,
+                                limit = MAX_POST_CONTENT_LEN
+                            )),
                     ),
             )
             .child(self.attachments.clone())
@@ -533,7 +538,7 @@ impl Render for Composer {
                     .items_center()
                     .child(
                         Button::new("attach")
-                            .label("Attach")
+                            .label(tr!("Attach"))
                             .ghost()
                             .label_at_start(Size::Medium)
                             .on_click(cx.listener(|this, _, _, cx| {

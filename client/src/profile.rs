@@ -7,6 +7,7 @@ use crate::post::{author, avatar, body};
 use crate::post_list::{PostList, PostListOwner, load_related};
 use crate::profile_editor::{EditorEvent, ProfileEditor};
 use crate::scale::ScaledAvatar;
+use crate::translate::{tr, tr_key};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
@@ -98,12 +99,12 @@ impl MediaFilter {
 
     fn label(self) -> &'static str {
         match self {
-            MediaFilter::All => "All",
-            MediaFilter::Images => "Images",
-            MediaFilter::Videos => "Videos",
-            MediaFilter::Audio => "Audio",
-            MediaFilter::Files => "Files",
-            MediaFilter::Text => "Text",
+            MediaFilter::All => tr_key!("All"),
+            MediaFilter::Images => tr_key!("Images"),
+            MediaFilter::Videos => tr_key!("Videos"),
+            MediaFilter::Audio => tr_key!("Audio"),
+            MediaFilter::Files => tr_key!("Files"),
+            MediaFilter::Text => tr_key!("Text"),
         }
     }
 
@@ -236,15 +237,13 @@ impl ProfileView {
     /// The toggle of a social list and, when open, its users.
     fn social_list(&self, kind: SocialKind, list: &SocialList, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let title = match kind {
-            SocialKind::Follows => "Following",
-            SocialKind::Followers => "Followers",
-        };
         let open = self.social_open == Some(kind) && !list.hidden;
-        let label = if list.hidden {
-            format!("{title} (hidden)")
-        } else {
-            format!("{title} ({})", list.pubkeys.len())
+        let count = list.pubkeys.len();
+        let label = match (kind, list.hidden) {
+            (SocialKind::Follows, true) => tr!("Following (hidden)"),
+            (SocialKind::Follows, false) => tr!("Following ({count})", count = count),
+            (SocialKind::Followers, true) => tr!("Followers (hidden)"),
+            (SocialKind::Followers, false) => tr!("Followers ({count})", count = count),
         };
         let cache = self.cache.read(cx);
         v_flex()
@@ -312,7 +311,7 @@ impl ProfileView {
         let events = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
             this.editor = None;
             if let EditorEvent::Saved = event {
-                this.notice = Some("Profile saved.".into());
+                this.notice = Some(tr!("Profile saved."));
             }
             cx.notify();
         });
@@ -479,19 +478,19 @@ impl ProfileView {
     }
 
     /// What `access` means for the user, shown while they follow this profile.
-    fn access_note(access: FollowAccess) -> &'static str {
+    fn access_note(access: FollowAccess) -> SharedString {
         match access {
-            FollowAccess::Pending => {
+            FollowAccess::Pending => tr!(
                 "Your follow request is waiting for their approval. Their posts arrive \
                  once they approve it."
-            }
+            ),
             FollowAccess::Denied => {
-                "They denied your follow request, so their posts do not arrive."
+                tr!("They denied your follow request, so their posts do not arrive.")
             }
             FollowAccess::NotFollowedBack => {
-                "Their profile is Private: their posts arrive once they follow you back."
+                tr!("Their profile is Private: their posts arrive once they follow you back.")
             }
-            FollowAccess::Refused => "Their device does not share their posts with you.",
+            FollowAccess::Refused => tr!("Their device does not share their posts with you."),
         }
     }
 
@@ -531,7 +530,7 @@ impl ProfileView {
         cx.spawn(async move |this, cx| {
             if let Err(e) = call.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.notice = Some(format!("Failed to start call: {e}").into());
+                    this.notice = Some(tr!("Failed to start call: {error}", error = e));
                     cx.notify();
                 });
             }
@@ -601,15 +600,20 @@ impl ProfileView {
             );
             return;
         }
+        let (block, block_and_delete, cancel) =
+            (tr!("Block"), tr!("Block and delete posts"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Block this user?",
+            &tr!("Block this user?"),
             Some(
-                "Their posts are hidden, and your devices stop exchanging content with \
-                 them. You can also delete from this device their posts, the media of \
-                 those posts, their likes and their profile picture.",
+                tr!(
+                    "Their posts are hidden, and your devices stop exchanging content with \
+                     them. You can also delete from this device their posts, the media of \
+                     those posts, their likes and their profile picture."
+                )
+                .as_ref(),
             ),
-            &["Block", "Block and delete posts", "Cancel"],
+            &[block.as_ref(), block_and_delete.as_ref(), cancel.as_ref()],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -639,9 +643,13 @@ impl ProfileView {
                 api::delete_blocked_user_content(&state, pubkey)
                     .await
                     .map_err(|e| {
-                        AppError::Other(format!(
-                            "the user is blocked, but their posts were not deleted: {e}"
-                        ))
+                        AppError::Other(
+                            tr!(
+                                "the user is blocked, but their posts were not deleted: {error}",
+                                error = e
+                            )
+                            .to_string(),
+                        )
                     })?;
             }
             Ok(())
@@ -686,7 +694,7 @@ impl ProfileView {
                         // The feed leaves muted and blocked users out.
                         reload_feed(cx);
                     }
-                    Err(e) => this.notice = Some(format!("That failed: {e}").into()),
+                    Err(e) => this.notice = Some(tr!("That failed: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -741,7 +749,7 @@ impl ProfileView {
                             }
                         }
                     }
-                    Err(e) => this.notice = Some(format!("Loading posts failed: {e}").into()),
+                    Err(e) => this.notice = Some(tr!("Loading posts failed: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -776,10 +784,10 @@ impl ProfileView {
                         // For a followed user the follow state says why (`access_note`).
                         this.notice = match e {
                             AppError::NotAuthorized if this.following == Some(true) => None,
-                            AppError::NotAuthorized => Some(
-                                "This user shares their posts with approved followers only.".into(),
-                            ),
-                            _ => Some("This user's device could not be reached.".into()),
+                            AppError::NotAuthorized => Some(tr!(
+                                "This user shares their posts with approved followers only."
+                            )),
+                            _ => Some(tr!("This user's device could not be reached.")),
                         };
                     }
                 }
@@ -862,7 +870,9 @@ impl ProfileView {
         let follow = Node::global(cx).call(move |state| async move {
             let node_ids = api::get_peer_node_ids(&state, pubkey.clone()).await?;
             let Some(node_id) = node_ids.into_iter().next().or(hint) else {
-                return Err(AppError::Other("no device of this user is known".into()));
+                return Err(AppError::Other(
+                    tr!("no device of this user is known").to_string(),
+                ));
             };
             api::follow_user(&state, node_id, Some(pubkey)).await
         });
@@ -883,9 +893,9 @@ impl ProfileView {
                         this.load_access(cx);
                     }
                     Ok(FollowOutcome::Denied) => {
-                        this.notice = Some("Follow request denied".into());
+                        this.notice = Some(tr!("Follow request denied"));
                     }
-                    Err(e) => this.notice = Some(format!("Following failed: {e}").into()),
+                    Err(e) => this.notice = Some(tr!("Following failed: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -897,11 +907,15 @@ impl ProfileView {
     fn unfollow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggling = true;
         self.notice = None;
+        let (unfollow, cancel) = (tr!("Unfollow"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Unfollow this user?",
-            Some("Their posts and the media of those posts will be deleted from your device."),
-            &["Unfollow", "Cancel"],
+            &tr!("Unfollow this user?"),
+            Some(
+                tr!("Their posts and the media of those posts will be deleted from your device.")
+                    .as_ref(),
+            ),
+            &[unfollow.as_ref(), cancel.as_ref()],
             cx,
         );
         let pubkey = self.pubkey.clone();
@@ -931,7 +945,7 @@ impl ProfileView {
                         this.load_more(cx);
                         reload_feed(cx);
                     }
-                    Err(e) => this.notice = Some(format!("Unfollowing failed: {e}").into()),
+                    Err(e) => this.notice = Some(tr!("Unfollowing failed: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -983,7 +997,7 @@ impl Render for ProfileView {
         }
         let edit = self.own.then(|| {
             Button::new("edit-profile")
-                .label("Edit profile")
+                .label(tr!("Edit profile"))
                 .outline()
                 .small()
                 .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)))
@@ -996,7 +1010,11 @@ impl Render for ProfileView {
             let blocked = self.moderation.is_some_and(|m| m.blocked);
             let moderation_disabled = self.moderation.is_none() || self.moderating;
             let follow = Button::new("follow")
-                .label(if following { "Unfollow" } else { "Follow" })
+                .label(if following {
+                    tr!("Unfollow")
+                } else {
+                    tr!("Follow")
+                })
                 .small()
                 .disabled(self.following.is_none() || self.toggling || blocked)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_follow(window, cx)));
@@ -1008,14 +1026,14 @@ impl Render for ProfileView {
                 .max_w_full()
                 .child(
                     Button::new("profile-message")
-                        .label("Message")
+                        .label(tr!("Message"))
                         .outline()
                         .small()
                         .on_click(move |_, _, cx| open_conversation(pubkey.clone(), cx)),
                 )
                 .child(
                     Button::new("profile-call")
-                        .label("Call")
+                        .label(tr!("Call"))
                         .outline()
                         .small()
                         .disabled(blocked)
@@ -1028,7 +1046,7 @@ impl Render for ProfileView {
                 })
                 .child(
                     Button::new("mute")
-                        .label(if muted { "Unmute" } else { "Mute" })
+                        .label(if muted { tr!("Unmute") } else { tr!("Mute") })
                         .outline()
                         .small()
                         .disabled(moderation_disabled)
@@ -1036,7 +1054,11 @@ impl Render for ProfileView {
                 )
                 .child(
                     Button::new("block")
-                        .label(if blocked { "Unblock" } else { "Block" })
+                        .label(if blocked {
+                            tr!("Unblock")
+                        } else {
+                            tr!("Block")
+                        })
                         .outline()
                         .small()
                         .disabled(moderation_disabled)
@@ -1045,7 +1067,7 @@ impl Render for ProfileView {
                 .when(cache.can_report(), |row| {
                     row.child(
                         Button::new("report-user")
-                            .label("Report")
+                            .label(tr!("Report"))
                             .outline()
                             .small()
                             .on_click(cx.listener(|this, _, window, cx| this.report(window, cx))),
@@ -1073,7 +1095,7 @@ impl Render for ProfileView {
                             .items_center()
                             .child(
                                 Button::new("profile-back")
-                                    .label("Back")
+                                    .label(tr!("Back"))
                                     .ghost()
                                     .label_at_start(Size::Small)
                                     .on_click(|_, _, cx| go_back(cx)),
@@ -1133,14 +1155,14 @@ impl Render for ProfileView {
             });
         let mut ids = vec![(
             "pubkey".to_string(),
-            "Public key".to_string(),
+            tr!("Public key"),
             self.pubkey.to_string(),
         )];
         for (ix, id) in self.node_ids.iter().enumerate() {
             let label = if self.node_ids.len() > 1 {
-                format!("Node ID {}", ix + 1)
+                tr!("Node ID {number}", number = ix + 1)
             } else {
-                "Node ID".to_string()
+                tr!("Node ID")
             };
             ids.push((format!("node-{ix}"), label, id.to_string()));
         }
@@ -1157,7 +1179,7 @@ impl Render for ProfileView {
                         .flex_none()
                         .cursor_pointer()
                         .text_color(theme.link)
-                        .child("QR")
+                        .child(tr!("QR"))
                         .on_click(move |_, window, cx| {
                             crate::qr::open_profile_qr(&pubkey, node_id.as_ref(), window, cx)
                         })
@@ -1170,10 +1192,10 @@ impl Render for ProfileView {
                         .cursor_pointer()
                         .text_color(theme.link)
                         .child(match self.copied.as_deref() {
-                            _ if self.linking => "Copying...",
-                            Some("link") => "Link copied",
-                            Some("app-link") => "App link copied",
-                            _ => "Link",
+                            _ if self.linking => tr!("Copying..."),
+                            Some("link") => tr!("Link copied"),
+                            Some("app-link") => tr!("App link copied"),
+                            _ => tr!("Link"),
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
                 });
@@ -1196,7 +1218,7 @@ impl Render for ProfileView {
                             .flex_none()
                             .cursor_pointer()
                             .text_color(theme.link)
-                            .child(if copied { "Copied" } else { "Copy" })
+                            .child(if copied { tr!("Copied") } else { tr!("Copy") })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.copy(key.clone(), id.clone(), cx)
                             })),
@@ -1207,17 +1229,26 @@ impl Render for ProfileView {
         let header = header.child(ids);
 
         let mut heading = if self.posts.is_empty() {
-            "Posts".to_string()
+            tr!("Posts")
+        } else if self.exhausted {
+            tr!("Posts ({count})", count = self.posts.len())
         } else {
-            let more = if self.exhausted { "" } else { "+" };
-            format!("Posts ({}{more})", self.posts.len())
+            tr!("Posts ({count}+)", count = self.posts.len())
         };
         if let Some(stored) = self.stored {
-            let total = self
-                .remote_total
-                .map(|t| format!(" / {t}"))
-                .unwrap_or_default();
-            heading.push_str(&format!(" - {stored}{total} synced"));
+            heading = match self.remote_total {
+                Some(total) => tr!(
+                    "{posts} - {stored} / {total} synced",
+                    posts = heading,
+                    stored = stored,
+                    total = total
+                ),
+                None => tr!(
+                    "{posts} - {stored} synced",
+                    posts = heading,
+                    stored = stored
+                ),
+            };
         }
         let filters = h_flex()
             .gap_3()
@@ -1241,7 +1272,7 @@ impl Render for ProfileView {
                     .cursor_pointer()
                     .when(selected, |this| this.font_weight(FontWeight::SEMIBOLD))
                     .when(!selected, |this| this.text_color(theme.muted_foreground))
-                    .child(filter.label())
+                    .child(crate::translate::text(filter.label()))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
             }));
         let posts = if self.posts.is_empty() {
@@ -1249,11 +1280,11 @@ impl Render for ProfileView {
                 .p_4()
                 .text_color(theme.muted_foreground)
                 .child(if self.loading || self.syncing {
-                    "Loading posts..."
+                    tr!("Loading posts...")
                 } else if self.filter == MediaFilter::All {
-                    "No posts yet."
+                    tr!("No posts yet.")
                 } else {
-                    "No posts of this kind."
+                    tr!("No posts of this kind.")
                 })
                 .into_any_element()
         } else {
