@@ -234,7 +234,11 @@ plays through a fakesink.
   trending tags and recent posts. With more than one server, the details have "Use for
   links" (`api::set_link_server`): the links the user copies then name that server's pages
   before those of the others, and the list marks it "Used for links". Answers for a server no longer shown are dropped.
-- `preferences.rs`: the Preferences page: the device's Node ID and the public key with
+- `preferences.rs`, `preferences/`: the Preferences page. `preferences.rs` holds the page,
+  its state and what the sections share; each section's state, actions, drawing and tests
+  are in a file of `preferences/` (`identity.rs` with the servers, `accounts.rs`,
+  `audio.rs`, `appearance.rs`, `privacy.rs`, `storage.rs`, `security.rs`, and
+  `application.rs` with the Danger Zone). The page shows the device's Node ID and the public key with
   Copy buttons, the accounts on the device (the one in use, and for each other one
   Switch and Remove, which asks first and deletes the account's directory; "Add account"
   opens a new one at the welcome page, whose first step offers the other accounts as the
