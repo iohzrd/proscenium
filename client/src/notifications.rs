@@ -191,6 +191,17 @@ pub fn call_ended(call_id: &Id, cx: &mut App) {
     });
 }
 
+/// The follow requests were shown in the app: their notifications are dismissed.
+pub fn follow_requests_read(cx: &mut App) {
+    dismiss(cx, |shown| {
+        shown
+            .iter()
+            .filter(|tag| tag.starts_with(FOLLOW_REQUEST_TAG))
+            .cloned()
+            .collect()
+    });
+}
+
 /// Notify of the follow request of `from`.
 pub fn follow_request(from: Pubkey, cx: &mut App) {
     let tag = Subject::FollowRequest(from.clone()).tag();

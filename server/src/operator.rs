@@ -349,69 +349,63 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_of_users_and_posts_the_server_does_not_know_are_not_stored() {
+    async fn reports_of_users_the_server_does_not_know_are_not_stored() {
         let storage = Storage::open_in_memory().await.unwrap();
         let now = now_millis();
         let user = TestUser::new(1);
         let pk = &user.master_pubkey;
-        let report = |target: &TestUser, post: Option<&Post>| ReportRequest {
+        let report = |target: &TestUser, post: Option<&Post>, reason: ReportReason| ReportRequest {
             target: target.master_pubkey.clone(),
             post: post.map(|p| p.id.clone()),
-            reason: ReportReason::Spam,
+            reason,
         };
         let outcome = |request: ReportRequest| {
             let storage = &storage;
-            async move { storage.insert_report(&request, "api", 100).await.unwrap() }
+            async move { storage.insert_report(&request, "api", 2).await.unwrap() }
         };
         let stored = |outcome: ReportOutcome| matches!(outcome, ReportOutcome::Stored(_));
 
         // Neither a user without a registration nor their post.
         let post = user.post("hello", now);
-        assert_eq!(outcome(report(&user, None)).await, ReportOutcome::Unknown);
         assert_eq!(
-            outcome(report(&user, Some(&post))).await,
+            outcome(report(&user, None, ReportReason::Spam)).await,
+            ReportOutcome::Unknown
+        );
+        assert_eq!(
+            outcome(report(&user, Some(&post), ReportReason::ChildSafety)).await,
             ReportOutcome::Unknown
         );
 
-        // A registered user, their stored post, and a post they deleted.
+        // A registered user, and a post of theirs the server does not store (as for a
+        // Listed user).
         assert_eq!(register(&storage, &user, now).await, None);
-        assert!(stored(outcome(report(&user, None)).await));
-        assert_eq!(
-            outcome(report(&user, Some(&post))).await,
-            ReportOutcome::Unknown
-        );
-        insert(&storage, &post).await;
-        assert!(stored(outcome(report(&user, Some(&post))).await));
-        let deleted = user.post("deleted", now + 1);
-        storage
-            .apply_tombstones(pk, std::slice::from_ref(&deleted.id))
-            .await
-            .unwrap();
-        assert!(stored(outcome(report(&user, Some(&deleted))).await));
-        // The post of another user is not theirs.
-        let other = TestUser::new(2);
-        assert_eq!(register(&storage, &other, now).await, None);
-        assert_eq!(
-            outcome(report(&other, Some(&post))).await,
-            ReportOutcome::Unknown
-        );
+        assert!(stored(
+            outcome(report(&user, None, ReportReason::Spam)).await
+        ));
+        assert!(stored(
+            outcome(report(&user, Some(&post), ReportReason::ChildSafety)).await
+        ));
 
-        // A removed user and the posts the operator removed are known.
-        storage.remove_post(pk, &post.id).await.unwrap();
+        // A removed user is known too.
         storage.ban_user(pk, "").await.unwrap();
-        storage.resolve_reports(&[1, 2, 3]).await.unwrap();
-        assert!(stored(outcome(report(&user, None)).await));
-        assert!(stored(outcome(report(&user, Some(&post))).await));
+        assert!(stored(
+            outcome(report(&user, Some(&post), ReportReason::Spam)).await
+        ));
+        // The hourly limit of 2 is reached for the others, not for child safety.
         assert_eq!(
-            outcome(report(&user, Some(&deleted))).await,
-            ReportOutcome::Unknown
+            outcome(report(&user, Some(&post), ReportReason::Other)).await,
+            ReportOutcome::OverLimit
         );
-        assert_eq!(storage.list_reports(true).await.unwrap().len(), 5);
+        assert!(stored(
+            outcome(report(&user, None, ReportReason::ChildSafety)).await
+        ));
+        assert_eq!(storage.list_reports(true).await.unwrap().len(), 4);
 
         // Resolved reports are deleted once old enough; open ones are kept.
+        storage.resolve_reports(&[1, 2, 3]).await.unwrap();
         assert_eq!(storage.prune_resolved_reports(0).await.unwrap(), 0);
         assert_eq!(storage.prune_resolved_reports(i64::MAX).await.unwrap(), 3);
-        assert_eq!(storage.list_reports(true).await.unwrap().len(), 2);
+        assert_eq!(storage.list_reports(true).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

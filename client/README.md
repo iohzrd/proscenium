@@ -219,7 +219,9 @@ plays through a fakesink.
   seconds for a first delivery attempt); if sending fails, the text and attachments come
   back to the input, or, if another conversation was opened meanwhile, become that
   conversation's draft. Each conversation keeps its unsent text and attachments as a
-  draft while another is open, so that nothing written to one peer is sent to another.
+  draft while another is open, so that nothing written to one peer is sent to another;
+  a file still being added when another conversation opens is left out, rather than
+  added to that one.
   Messages that device sync brings take their places in an open
   conversation, which keeps its older pages and scroll position. Without an open
   conversation, errors (a pubkey that is not one) show under the pubkey field, in the
@@ -257,8 +259,8 @@ plays through a fakesink.
   the server names, checked against the key it lists, and Following, which unfollows once
   confirmed), Posts (the server's feed, or a search, with author names from the user list)
   and Trending tabs; a tag searches its posts. Clearing the search shows the server's
-  lists again, and a tab selected after another was searched is searched for the same
-  words. Answers from a server no longer selected,
+  lists again, and a tab whose list was read for other words than those typed is
+  searched again when it is selected. Answers from a server no longer selected,
   and to searches made before the latest, are dropped. The server list and follows are
   read again each time the page is shown, keeping the server shown if it is still listed;
   the view keeps its window's handle so that this reload, started by navigation, can clear
@@ -353,7 +355,7 @@ plays through a fakesink.
   you", unless the Activity page is shown in the active window; an incoming call, "Name
   is calling", while the window is not active, dismissed once the call stops coming in;
   and a follow request, unless the Follows page is shown in the active window, whose tap
-  opens the requests. A newer message from the
+  opens the requests, dismissed once the requests are shown. A newer message from the
   same peer replaces the older one's notification where the platform can (Android). The
   tag names what the notification is about, so a tap (`on_system_notification_response`)
   opens the conversation or the post. A conversation read in the app, or the Activity page

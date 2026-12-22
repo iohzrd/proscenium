@@ -23,6 +23,9 @@ pub struct Attachments {
     media: Vec<MediaAttachment>,
     /// Files being added to the blob store.
     uploading: usize,
+    /// Counts `take`s: an upload started before the last one belongs to the draft taken
+    /// then, and is discarded when it finishes rather than added to the next one.
+    epoch: u64,
     error: Option<SharedString>,
     /// Discards the attachments left when the composer goes away unsent.
     _release: Subscription,
@@ -104,6 +107,7 @@ impl Attachments {
             cache,
             media: Vec::new(),
             uploading: 0,
+            epoch: 0,
             error: None,
             _release: cx.on_release(|this, cx| discard(std::mem::take(&mut this.media), cx)),
         }
@@ -138,6 +142,8 @@ impl Attachments {
 
     /// Leave out the attachments and hand them over, to keep with a draft.
     pub fn take(&mut self, cx: &mut Context<Self>) -> Vec<MediaAttachment> {
+        self.epoch += 1;
+        self.uploading = 0;
         let media = std::mem::take(&mut self.media);
         self.clear(cx);
         media
@@ -211,6 +217,7 @@ impl Attachments {
         self.uploading += sources.len();
         cx.notify();
         let node = Node::global(cx);
+        let epoch = self.epoch;
         cx.spawn(async move |this, cx| {
             for source in sources {
                 let picked = source.picked().map(Path::to_path_buf);
@@ -237,6 +244,13 @@ impl Attachments {
                     remove_picked_copy(path, cx.background_executor());
                 }
                 let _ = this.update(cx, |this, cx| {
+                    if this.epoch != epoch {
+                        // Started for a draft taken since (another conversation opened).
+                        if let Ok(attachment) = added {
+                            discard(vec![attachment], cx);
+                        }
+                        return;
+                    }
                     this.uploading -= 1;
                     match added {
                         Ok(attachment) => {

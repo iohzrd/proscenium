@@ -118,8 +118,10 @@ impl PushPauses {
         }
     }
 
-    /// `recipients` without those whose pause has not ended.
-    fn retain_unpaused(&self, recipients: &mut Vec<Pubkey>) {
+    /// `recipients` without those whose pause has not ended; with `live`, only refusals
+    /// count, as a stage starting or ending is pushed to every follower who may be
+    /// reachable.
+    fn retain_unpaused(&self, recipients: &mut Vec<Pubkey>, live: bool) {
         let now = std::time::Instant::now();
         let mut pauses = self.lock();
         pauses.retain(|_, pause| {
@@ -130,7 +132,11 @@ impl PushPauses {
             };
             now < pause.until + kept_after
         });
-        recipients.retain(|recipient| pauses.get(recipient).is_none_or(|pause| now >= pause.until));
+        recipients.retain(|recipient| {
+            pauses
+                .get(recipient)
+                .is_none_or(|pause| now >= pause.until || (live && pause.unanswered > 0))
+        });
     }
 }
 
@@ -298,7 +304,8 @@ impl GossipService {
                 return None;
             }
         };
-        self.push_pauses.retain_unpaused(&mut recipients);
+        let live = msg.stage.is_some() || msg.stage_ended.is_some();
+        self.push_pauses.retain_unpaused(&mut recipients, live);
         if recipients.is_empty() {
             return None;
         }
@@ -332,18 +339,38 @@ impl GossipService {
                 let endpoint = endpoint.clone();
                 let storage = storage.clone();
                 let msg = msg.clone();
-                let pauses = pauses.clone();
                 deliveries.spawn(async move {
                     let _permit = permit;
-                    match push_to_recipient(&endpoint, &storage, &recipient, &msg).await {
-                        Delivery::Acknowledged => pauses.answered(&recipient),
-                        Delivery::Refused => pauses.refused(&recipient),
-                        Delivery::Unanswered => pauses.unanswered(&recipient),
-                    }
+                    let delivery = push_to_recipient(&endpoint, &storage, &recipient, &msg).await;
+                    (recipient, delivery)
                 });
-                while deliveries.try_join_next().is_some() {}
             }
-            while deliveries.join_next().await.is_some() {}
+            // Unanswered pushes pause their recipients only if another recipient answered
+            // this one: if none did, this device may be the one offline, and pausing
+            // every follower would hold up the pushes once it is back.
+            let mut unanswered = Vec::new();
+            let mut reached = false;
+            while let Some(done) = deliveries.join_next().await {
+                let Ok((recipient, delivery)) = done else {
+                    continue;
+                };
+                match delivery {
+                    Delivery::Acknowledged => {
+                        reached = true;
+                        pauses.answered(&recipient);
+                    }
+                    Delivery::Refused => {
+                        reached = true;
+                        pauses.refused(&recipient);
+                    }
+                    Delivery::Unanswered => unanswered.push(recipient),
+                }
+            }
+            if reached && !live {
+                for recipient in &unanswered {
+                    pauses.unanswered(recipient);
+                }
+            }
         }))
     }
 
@@ -458,12 +485,16 @@ mod tests {
         let pauses = PushPauses::default();
         pauses.refused(&pk("left"));
         let mut recipients = vec![pk("left"), pk("stays")];
-        pauses.retain_unpaused(&mut recipients);
+        pauses.retain_unpaused(&mut recipients, false);
         assert_eq!(recipients, [pk("stays")]);
         // A connection from the user does not end a refusal.
         pauses.answered(&pk("left"));
         let mut recipients = vec![pk("left")];
-        pauses.retain_unpaused(&mut recipients);
+        pauses.retain_unpaused(&mut recipients, false);
+        assert!(recipients.is_empty());
+        // Nor does a stage starting or ending go to them.
+        let mut recipients = vec![pk("left")];
+        pauses.retain_unpaused(&mut recipients, true);
         assert!(recipients.is_empty());
 
         // Once the pause is over the refusal is forgotten.
@@ -472,7 +503,7 @@ mod tests {
         };
         pauses.lock().get_mut(&pk("left")).unwrap().until = long_ago;
         let mut recipients = vec![pk("left"), pk("stays")];
-        pauses.retain_unpaused(&mut recipients);
+        pauses.retain_unpaused(&mut recipients, false);
         assert_eq!(recipients, [pk("left"), pk("stays")]);
         assert!(pauses.lock().is_empty());
     }
@@ -487,8 +518,12 @@ mod tests {
             let pause = left();
             assert!(pause <= expected && pause + Duration::from_secs(5) > expected);
             let mut recipients = vec![pk("offline"), pk("online")];
-            pauses.retain_unpaused(&mut recipients);
+            pauses.retain_unpaused(&mut recipients, false);
             assert_eq!(recipients, [pk("online")]);
+            // A stage starting or ending still goes to them.
+            let mut recipients = vec![pk("offline")];
+            pauses.retain_unpaused(&mut recipients, true);
+            assert_eq!(recipients, [pk("offline")]);
             expected = (expected * 2).min(PUSH_UNANSWERED_PAUSE_MAX);
         }
         assert!(left() > PUSH_UNANSWERED_PAUSE_MAX - Duration::from_secs(5));
@@ -499,7 +534,7 @@ mod tests {
         };
         pauses.lock().get_mut(&pk("offline")).unwrap().until = ended;
         let mut recipients = vec![pk("offline")];
-        pauses.retain_unpaused(&mut recipients);
+        pauses.retain_unpaused(&mut recipients, false);
         assert_eq!(recipients, [pk("offline")]);
         assert!(pauses.lock().contains_key(&pk("offline")));
 
@@ -507,7 +542,7 @@ mod tests {
         pauses.unanswered(&pk("offline"));
         pauses.answered(&pk("offline"));
         let mut recipients = vec![pk("offline")];
-        pauses.retain_unpaused(&mut recipients);
+        pauses.retain_unpaused(&mut recipients, false);
         assert_eq!(recipients, [pk("offline")]);
         pauses.unanswered(&pk("offline"));
         assert!(left() <= PUSH_UNANSWERED_PAUSE);

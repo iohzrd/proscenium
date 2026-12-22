@@ -281,6 +281,21 @@ impl Pictures {
 
     /// Decode the picture in `ticket` from `encoded` from now on, as after it was downloaded
     /// again, and forget its decoded sizes, so that each is decoded again when drawn.
+    /// Forget every decode of `ticket`, failed ones too, so that its next draw decodes
+    /// its blob again: it was downloaded again after it failed.
+    pub fn forget(&mut self, ticket: &str) {
+        let bytes = &mut self.bytes;
+        self.entries.retain(|key, entry| {
+            if key.ticket != ticket {
+                return true;
+            }
+            if let State::Ready(image) = &entry.state {
+                *bytes -= pixel_bytes(image);
+            }
+            false
+        });
+    }
+
     pub fn replace(&mut self, ticket: &str, encoded: Vec<u8>) {
         let ticket = SharedString::from(ticket.to_string());
         let stale: Vec<Key> = self

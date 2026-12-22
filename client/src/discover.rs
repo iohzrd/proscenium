@@ -80,9 +80,10 @@ pub struct DiscoverView {
     searches: usize,
     /// Whether the lists hold search results rather than the server's lists.
     searched: bool,
-    /// The tab whose list is not for the words typed (another tab was searched since),
-    /// read again when it is selected.
-    stale: Option<DiscoverTab>,
+    /// The words the users and the posts were last read for ("" for the server's lists):
+    /// a tab selected while other words are typed is searched for them.
+    users_query: Option<String>,
+    posts_query: Option<String>,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -123,7 +124,8 @@ impl DiscoverView {
             latest: HashMap::new(),
             searches: 0,
             searched: false,
-            stale: None,
+            users_query: None,
+            posts_query: None,
             error: None,
             _subscriptions: subscriptions,
         }
@@ -243,6 +245,7 @@ impl DiscoverView {
     }
 
     fn load_users(&mut self, cx: &mut Context<Self>) {
+        self.users_query = Some(String::new());
         let node = Node::global(cx);
         self.search_request(
             List::Users,
@@ -262,6 +265,7 @@ impl DiscoverView {
             // Post authors are named from the user list.
             self.load_users(cx);
         }
+        self.posts_query = Some(String::new());
         let node = Node::global(cx);
         self.search_request(
             List::Posts,
@@ -313,11 +317,6 @@ impl DiscoverView {
         if self.server.is_none() {
             return;
         }
-        self.stale = match self.tab {
-            DiscoverTab::Users => Some(DiscoverTab::Posts),
-            DiscoverTab::Posts => Some(DiscoverTab::Users),
-            DiscoverTab::Trending => self.stale,
-        };
         if query.is_empty() {
             self.searched = false;
             match self.tab {
@@ -328,6 +327,11 @@ impl DiscoverView {
             return;
         }
         self.searched = true;
+        match self.tab {
+            DiscoverTab::Users => self.users_query = Some(query.clone()),
+            DiscoverTab::Posts => self.posts_query = Some(query.clone()),
+            DiscoverTab::Trending => {}
+        }
         let node = Node::global(cx);
         match self.tab {
             DiscoverTab::Users => self.search_request(
@@ -371,7 +375,13 @@ impl DiscoverView {
             DiscoverTab::Posts => self.posts.is_empty(),
             DiscoverTab::Trending => false,
         };
-        if empty || self.stale == Some(tab) {
+        let query = Some(self.query(cx));
+        let read_for_other_words = match tab {
+            DiscoverTab::Users => self.users_query != query,
+            DiscoverTab::Posts => self.posts_query != query,
+            DiscoverTab::Trending => false,
+        };
+        if empty || read_for_other_words {
             self.search(cx);
         }
         cx.notify();

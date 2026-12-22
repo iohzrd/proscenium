@@ -190,11 +190,20 @@ impl FollowsView {
 
     pub fn set_tab(&mut self, tab: FollowsTab, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.requests_seen(cx);
         cx.notify();
+    }
+
+    /// The requests are shown: their notifications are dismissed.
+    fn requests_seen(&self, cx: &mut Context<Self>) {
+        if self.tab == FollowsTab::Requests {
+            crate::notifications::follow_requests_read(cx);
+        }
     }
 
     /// Read every list again, each time the page opens.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.requests_seen(cx);
         self.load_follows(cx);
         self.load_followers(cx);
         self.load_requests(cx);

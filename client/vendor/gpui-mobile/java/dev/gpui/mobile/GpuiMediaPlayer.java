@@ -124,13 +124,6 @@ public final class GpuiMediaPlayer {
     }
 
     /**
-     * A frame of the video at {@code path}, for its poster: the sync frame nearest
-     * {@code atUs} microseconds in, or halfway through a shorter video, turned as the
-     * video is to be shown and fitted to {@code maxWidth} by {@code maxHeight}. Returns its
-     * width, its height, then its pixels as ARGB, row by row. It blocks while the frame is
-     * decoded.
-     */
-    /**
      * Whether the video the retriever reads, turned as it is to be shown, is wider than
      * {@code maxWidth} or taller than {@code maxHeight}; false when its size is unknown.
      */
@@ -158,6 +151,13 @@ public final class GpuiMediaPlayer {
         }
     }
 
+    /**
+     * A frame of the video at {@code path}, for its poster: the sync frame nearest
+     * {@code atUs} microseconds in, or halfway through a shorter video, turned as the
+     * video is to be shown and fitted to {@code maxWidth} by {@code maxHeight}. Returns its
+     * width, its height, then its pixels as ARGB, row by row. It blocks while the frame is
+     * decoded.
+     */
     public static int[] posterFrame(String path, long atUs, int maxWidth, int maxHeight)
             throws Exception {
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();

@@ -29,9 +29,9 @@ pub enum ReportOutcome {
     Duplicate(i64),
     /// Not stored: the hourly limit of all reports is reached.
     OverLimit,
-    /// Not stored: the server knows nothing of what is reported. The user has no active
-    /// registration and was not removed by the operator, or the post is not stored, was not
-    /// deleted by its author (as far as the server keeps deletions) and was not removed.
+    /// Not stored: the server knows nothing of the user reported, who has no active
+    /// registration and was not removed by the operator. The post named need not be
+    /// stored: the server keeps only public users' posts, and not all of them.
     Unknown,
 }
 
@@ -44,17 +44,22 @@ pub struct PostRemoval {
     pub newly_removed: bool,
 }
 
+/// How many times `max_reports_per_hour` reports about the safety of children may be
+/// stored in an hour, on a limit of their own.
+const CHILD_SAFETY_FACTOR: i64 = 10;
+
 impl Storage {
     /// Store `report`, which came in through `source`.
     ///
-    /// A report of a user the server knows nothing of, or of a post it knows nothing of
-    /// (`ReportOutcome::Unknown`), is not stored and not counted. A report that repeats an
-    /// open report (same user, post and reason, not resolved) is not stored and not
-    /// counted. The reports are not authenticated, so their rate is
-    /// limited as a whole: nothing is stored if `max_per_hour` reports were stored within
-    /// the last hour. Reports about the safety of children are neither limited by nor
-    /// counted against `max_per_hour`, so that other reports cannot crowd them out; only
-    /// `max_per_hour` 0, which closes reporting, refuses them.
+    /// A report of a user the server knows nothing of (`ReportOutcome::Unknown`) is not
+    /// stored and not counted. A report that repeats an open report (same user, post and
+    /// reason, not resolved) is not stored and not counted. The reports are not
+    /// authenticated, so their rate is limited as a whole: nothing is stored if
+    /// `max_per_hour` reports were stored within the last hour. Reports about the safety
+    /// of children are neither limited by nor counted against `max_per_hour`, so that
+    /// other reports cannot crowd them out, but have a limit of their own,
+    /// `CHILD_SAFETY_FACTOR` times as many; `max_per_hour` 0, which closes reporting,
+    /// refuses them too.
     pub async fn insert_report(
         &self,
         report: &ReportRequest,
@@ -83,17 +88,27 @@ impl Storage {
         if let Some(id) = open {
             return Ok(ReportOutcome::Duplicate(id));
         }
-        if report.reason != ReportReason::ChildSafety {
-            let recent: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM reports WHERE created_at > ?1 AND reason != ?2",
-            )
-            .bind(to_i64(now.saturating_sub(HOUR_MS)))
-            .bind(ReportReason::ChildSafety.as_str())
-            .fetch_one(&mut *tx)
-            .await?;
-            if recent >= i64::from(max_per_hour) {
-                return Ok(ReportOutcome::OverLimit);
+        let child_safety = report.reason == ReportReason::ChildSafety;
+        let limit = if child_safety {
+            i64::from(max_per_hour) * CHILD_SAFETY_FACTOR
+        } else {
+            i64::from(max_per_hour)
+        };
+        // Child safety reports are counted apart from the others.
+        let recent: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM reports
+             WHERE created_at > ?1 AND (reason = ?2) = ?3",
+        )
+        .bind(to_i64(now.saturating_sub(HOUR_MS)))
+        .bind(ReportReason::ChildSafety.as_str())
+        .bind(child_safety)
+        .fetch_one(&mut *tx)
+        .await?;
+        if recent >= limit {
+            if child_safety {
+                tracing::warn!("the hourly limit of child safety reports is reached");
             }
+            return Ok(ReportOutcome::OverLimit);
         }
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO reports
@@ -112,23 +127,19 @@ impl Storage {
         Ok(ReportOutcome::Stored(id))
     }
 
-    /// Whether the server knows what `report` names: the user has an active registration
-    /// or was removed, and the post, if one is named, is stored, deleted by its author
-    /// (a tombstone) or removed by the operator.
+    /// Whether the server knows the user `report` names: they have an active
+    /// registration or were removed. The post is not checked: a Listed or Private user's
+    /// posts, and posts past the retention or the per-user limit, are not stored, yet the
+    /// operator can act on a report of one by removing its author.
     async fn is_known(
         conn: &mut sqlx::SqliteConnection,
         report: &ReportRequest,
     ) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(
-            "SELECT (EXISTS (SELECT 1 FROM registrations WHERE pubkey = ?1 AND is_active = 1)
-                     OR EXISTS (SELECT 1 FROM banned_users WHERE pubkey = ?1))
-                AND (?2 IS NULL
-                     OR EXISTS (SELECT 1 FROM posts WHERE author = ?1 AND id = ?2)
-                     OR EXISTS (SELECT 1 FROM post_tombstones WHERE author = ?1 AND id = ?2)
-                     OR EXISTS (SELECT 1 FROM removed_posts WHERE author = ?1 AND id = ?2))",
+            "SELECT EXISTS (SELECT 1 FROM registrations WHERE pubkey = ?1 AND is_active = 1)
+                 OR EXISTS (SELECT 1 FROM banned_users WHERE pubkey = ?1)",
         )
         .bind(&report.target)
-        .bind(&report.post)
         .fetch_one(conn)
         .await
     }

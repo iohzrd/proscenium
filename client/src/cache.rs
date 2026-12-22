@@ -920,6 +920,11 @@ impl Cache {
                 Err(e) => Media::Failed(e.to_string().into()),
             };
             let _ = this.update(cx, |this, cx| {
+                if let Media::Ready(_) = media {
+                    // A decode that failed while it was not stored is tried again.
+                    this.pictures
+                        .update(cx, |pictures, _| pictures.forget(&ticket));
+                }
                 this.media.insert(ticket, media);
                 cx.notify();
             });
