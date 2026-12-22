@@ -9,23 +9,28 @@ notice saying so, as section 4(b) of the license requires.
 
 ## Why a fork
 
-Upstream pins `gpui-pre` 0.3.12, the GPUI of gpui-kit 0.10. The client is on gpui-kit
-0.13, which uses `gpui-pre` 0.3.16, and Cargo cannot link two copies of GPUI into one
-app. This copy is moved to 0.3.16.
+The fork was taken when upstream pinned `gpui-pre` 0.3.12, while the client needed a
+newer GPUI, and Cargo cannot link two copies of GPUI into one app. The client is now on
+gpui-kit 1.1, which uses Zed's `gpui` 0.3.0, and so is this copy. Upstream moved to
+`gpui` 0.3.0 too (`fc9bd57`, 2026-12-18), but it lacks most of the additions below
+(the background service, playback into frames, camera frames, saving documents, the
+permission request that does not block the event loop), so the copy stays.
 
 ## Changes from upstream
 
-- **GPUI 0.3.16.** `gpui-pre` and `gpui-pre-wgpu` are 0.3.16. The `Platform` and
-  `PlatformWindow` methods added in 0.3.13-0.3.16 have default implementations, and the
-  `gpui-pre-wgpu` API that the Android window uses is unchanged. The fallback sprite
-  atlas, used until the renderer exists, implements `PlatformAtlas::remove_where` and
-  `texture_bytes`, which 0.3.16 added; it holds no textures, so `texture_bytes` is 0,
+- **GPUI 0.3.0.** `gpui` and `gpui_renderer_wgpu` (still imported as `gpui_wgpu`) are
+  Zed's 0.3.0 from crates.io. The `Platform` and `PlatformWindow` methods added since
+  `gpui-pre` 0.3.12 have default implementations, and the wgpu renderer API that the
+  Android window uses is unchanged. The fallback sprite atlas, used until the renderer
+  exists, implements `PlatformAtlas::remove_where`, `texture_bytes` and
+  `take_glyphs_invalidated`, the last as upstream's `fc9bd57` does: set when a glyph
+  tile is removed, as in the wgpu atlas. It holds no textures, so `texture_bytes` is 0,
   which GPUI reads as unknown.
 - **Text system.** `android::text_system` wraps `gpui_wgpu::CosmicTextSystem` and
   resolves `.ZedSans` (IBM Plex Sans, which GPUI does not bundle) to the system UI font
   when it is not installed. GPUI resolves a missing family to the first installed one of
   its fallback stack and panics when there is none, and Android 16 has none of them:
-  Roboto is its only Latin UI family. gpui-component 0.13 resolves the theme's default
+  Roboto is its only Latin UI family. gpui-component resolves the theme's default
   monospace family at startup to see whether it is installed, which panicked there.
 - **Android only.** Removed: the iOS platform (`src/ios`), the UI components
   (`src/components`, `src/momentum.rs`), the feature-gated packages (`src/packages`:

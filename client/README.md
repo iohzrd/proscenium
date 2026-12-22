@@ -1,7 +1,7 @@
 # Proscenium client
 
 The Proscenium client, for the desktop and Android, built on [GPUI](https://www.gpui.rs)
-through [gpui-kit](https://gpui-kit.com) 0.13 (GPUI `gpui-pre` 0.3.16 and gpui-component):
+through [gpui-kit](https://gpui-kit.com) 1.1 (Zed's `gpui` 0.3.0 and gpui-component):
 the home feed, the post composer, notifications, direct messages, discovery servers (their
 users, posts and tags, and registering with them), follows, preferences, linked devices,
 profiles (with editing one's own), post threads, video and audio attachments, calls and
@@ -625,9 +625,9 @@ Problems and gaps:
   the gap that weighs most. Neither GPUI nor gpui-kit ships an Android platform. The
   third-party [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile) implements one
   for Android and iOS: wgpu (Vulkan or GL), cosmic-text, IME through an
-  `InputConnection`, and a file picker. Upstream pins `gpui-pre` 0.3.12, the GPUI of
-  gpui-kit 0.10, so the client carries an Android-only fork in `vendor/gpui-mobile`, moved
-  to 0.3.16 (its README lists what the move took). The fork leaves out iOS, gpui-mobile's UI components and
+  `InputConnection`, and a file picker. The client carries an Android-only fork of it in
+  `vendor/gpui-mobile`, taken when upstream was on `gpui-pre` 0.3.12 and moved since to
+  `gpui` 0.3.0, which upstream uses now too (its README lists the changes). The fork leaves out iOS, gpui-mobile's UI components and
   its optional packages (camera and the rest), brings back the Android halves of runtime
   permissions and notifications, adds the keyboard inset, opening URLs, the system
   clipboard, camera frames, saving documents and video playback, and keeps the Java half
@@ -654,7 +654,7 @@ Problems and gaps:
     gpui-mobile falls back to a color-bitmap Noto Color Emoji in the APK's assets.
   - The monospace font. Android 16 has none of the families GPUI falls back to for a
     missing one (Roboto is its only Latin UI family), and GPUI panics when it finds none.
-    gpui-component 0.13 checks whether the theme's default monospace family (DejaVu Sans
+    gpui-component checks whether the theme's default monospace family (DejaVu Sans
     Mono) is installed by resolving it, which therefore crashed the app at startup. The
     fork's text system resolves `.ZedSans`, one of GPUI's fallbacks, to the system UI font,
     so the check finds DejaVu Sans Mono and its alternates missing and the theme draws
@@ -748,8 +748,9 @@ Problems and gaps:
     the composer's attachments) has not been tried.
   - The node's own JNI code (`audio/android.rs`) reaches the JVM through `ndk_context`,
     which android-activity 0.6.1, the base of gpui-mobile, initializes (`src/init.rs`).
-- **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) pins `gpui-pre`
-  0.3.9, so it is vendored in `vendor/gpui-video-player`, moved to 0.3.16 (its README
+- **Video.** `gpui-video-player` 0.1.3 (GStreamer, frames painted by GPUI) is built for
+  `gpui` 0.2 or `gpui-pre` 0.3.9, so it is vendored in `vendor/gpui-video-player`, moved to
+  `gpui` 0.3.0 (its README
   lists the changes). GStreamer decodes into NV12 in an appsink on a worker thread; on
   Linux and Windows each frame is converted to BGRA on the CPU (`yuv`) and painted as a
   new `RenderImage`, the previous one evicted from the sprite atlas. Only macOS hands

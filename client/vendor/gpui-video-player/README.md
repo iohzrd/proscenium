@@ -5,8 +5,8 @@ nemurubaka, MIT licensed (see `LICENSE`), taken from the crates.io package.
 
 Changes from the published crate:
 
-- Built only against `gpui-pre`, pinned to 0.3.16, the GPUI of gpui-kit 0.13. The
-  `gpui` 0.2 backend and the `gpui`/`gpui-pre` features are gone.
+- Built only against Zed's `gpui`, pinned to 0.3.0, the GPUI of gpui-kit 1.1. The
+  `gpui` 0.2 and `gpui-pre` backends and the `gpui`/`gpui-pre` features are gone.
 - The manual `IntoElement` impl for `VideoElement` is removed: GPUI implements
   `IntoElement` for every `Element`.
 - The unused `gstreamer-base` dependency is dropped; the others are at their latest

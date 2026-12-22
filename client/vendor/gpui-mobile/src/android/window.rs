@@ -1991,6 +1991,9 @@ struct FallbackAtlas {
 struct FallbackAtlasState {
     next_id: u32,
     tiles: HashMap<AtlasKey, AtlasTile>,
+    /// Set when a glyph tile is removed, so GPUI clears its glyph cache, as with the
+    /// wgpu atlas (`PlatformAtlas::take_glyphs_invalidated`).
+    glyphs_invalidated: bool,
 }
 
 impl FallbackAtlas {
@@ -1999,6 +2002,7 @@ impl FallbackAtlas {
             state: Mutex::new(FallbackAtlasState {
                 next_id: 1,
                 tiles: HashMap::new(),
+                glyphs_invalidated: false,
             }),
         }
     }
@@ -2044,16 +2048,30 @@ impl PlatformAtlas for FallbackAtlas {
     }
 
     fn remove(&self, key: &AtlasKey) {
-        self.state.lock().tiles.remove(key);
+        let mut state = self.state.lock();
+        if state.tiles.remove(key).is_some() && matches!(key, AtlasKey::Glyph(_)) {
+            state.glyphs_invalidated = true;
+        }
     }
 
     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
-        self.state.lock().tiles.retain(|key, _| !predicate(key));
+        let mut state = self.state.lock();
+        let mut removed_glyph = false;
+        state.tiles.retain(|key, _| {
+            let remove = predicate(key);
+            removed_glyph |= remove && matches!(key, AtlasKey::Glyph(_));
+            !remove
+        });
+        state.glyphs_invalidated |= removed_glyph;
     }
 
     /// No texture backs the fallback atlas's tiles.
     fn texture_bytes(&self, _texture_id: gpui::AtlasTextureId) -> usize {
         0
+    }
+
+    fn take_glyphs_invalidated(&self) -> bool {
+        std::mem::take(&mut self.state.lock().glyphs_invalidated)
     }
 }
 
