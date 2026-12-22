@@ -98,6 +98,38 @@ pub async fn get_remote_profile(
     state.storage.get_profile(&pubkey).await
 }
 
+/// Most users `get_profiles` answers for in one call.
+pub const MAX_PROFILE_IDS: usize = 500;
+
+/// A user's stored profile, if any, and whether the user is blocked: `get_profiles`.
+#[derive(Debug, Clone)]
+pub struct UserProfile {
+    pub pubkey: Pubkey,
+    pub profile: Option<Profile>,
+    pub blocked: bool,
+}
+
+/// The stored profile of each user in `pubkeys` (at most `MAX_PROFILE_IDS`), the user's
+/// own included, and whether each is blocked, in one query. A repeated pubkey is answered
+/// once.
+pub async fn get_profiles(
+    state: &Arc<AppState>,
+    pubkeys: Vec<Pubkey>,
+) -> CmdResult<Vec<UserProfile>> {
+    if pubkeys.len() > MAX_PROFILE_IDS {
+        return Err(format!("at most {MAX_PROFILE_IDS} users at once").into());
+    }
+    let found = state.storage.get_profiles(&pubkeys).await?;
+    Ok(found
+        .into_iter()
+        .map(|(pubkey, profile, blocked)| UserProfile {
+            pubkey,
+            profile,
+            blocked,
+        })
+        .collect())
+}
+
 pub async fn get_node_status(state: &Arc<AppState>) -> CmdResult<NodeStatus> {
     let (transport_node_id, my_id) = {
         let id = state.identity.read().await;

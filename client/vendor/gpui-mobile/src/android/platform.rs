@@ -42,8 +42,8 @@ use gpui::{
     ForegroundExecutor, GestureTuning, KeybindingKeystroke, Keymap, Keystroke, Menu, MenuItem,
     OperatingSystem, PathPromptOptions, Platform, PlatformDisplay, PlatformGestures, PlatformInfo,
     PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem,
-    PlatformWindow, ScrollPhysics, SystemNotification, Task, ThermalState, WindowAppearance,
-    WindowParams,
+    PlatformWindow, ScrollPhysics, SystemNotification, SystemNotificationResponse, Task,
+    ThermalState, WindowAppearance, WindowParams,
 };
 use parking_lot::Mutex;
 use std::{
@@ -154,6 +154,9 @@ struct AndroidPlatformState {
 
     /// Called when the OS delivers a list of URLs to open.
     open_urls_callback: Option<Box<dyn FnMut(Vec<String>) + Send>>,
+
+    /// Called when the user taps a notification the app posted.
+    notification_response_callback: Option<Box<dyn FnMut(SystemNotificationResponse) + Send>>,
 
     /// Called when the keyboard layout changes.
     keyboard_layout_callback: Option<Box<dyn FnMut() + Send>>,
@@ -448,6 +451,7 @@ impl AndroidPlatform {
                 quit_callback: None,
                 reopen_callback: None,
                 open_urls_callback: None,
+                notification_response_callback: None,
                 keyboard_layout_callback: None,
                 on_init_window_callback: None,
                 is_active: false,
@@ -617,6 +621,26 @@ impl AndroidPlatform {
         if let Some(mut cb) = callback {
             cb(urls);
             self.state.lock().open_urls_callback.get_or_insert(cb);
+        }
+    }
+
+    /// Whether GPUI registered a callback for tapped notifications.
+    pub fn has_notification_response_callback(&self) -> bool {
+        self.state.lock().notification_response_callback.is_some()
+    }
+
+    /// Report the tap on the notification posted under `tag`.
+    pub fn deliver_notification_response(&self, tag: String) {
+        let callback = self.state.lock().notification_response_callback.take();
+        if let Some(mut cb) = callback {
+            cb(SystemNotificationResponse {
+                tag: tag.into(),
+                action_id: None,
+            });
+            self.state
+                .lock()
+                .notification_response_callback
+                .get_or_insert(cb);
         }
     }
 
@@ -1217,6 +1241,19 @@ impl Platform for AndroidPlatform {
         Task::ready(())
     }
 
+    fn on_system_notification_response(
+        &self,
+        callback: Box<dyn FnMut(SystemNotificationResponse)>,
+    ) {
+        self.state.lock().notification_response_callback = Some(unsafe {
+            // SAFETY: on Android we are single-threaded on the main thread.
+            std::mem::transmute::<
+                Box<dyn FnMut(SystemNotificationResponse)>,
+                Box<dyn FnMut(SystemNotificationResponse) + Send>,
+            >(callback)
+        });
+    }
+
     fn prompt_for_paths(
         &self,
         options: PathPromptOptions,
@@ -1523,6 +1560,12 @@ impl Platform for SharedPlatform {
     }
     fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
         <AndroidPlatform as Platform>::dismiss_system_notification(&self.0, tag)
+    }
+    fn on_system_notification_response(
+        &self,
+        callback: Box<dyn FnMut(SystemNotificationResponse)>,
+    ) {
+        <AndroidPlatform as Platform>::on_system_notification_response(&self.0, callback)
     }
     fn prompt_for_paths(
         &self,

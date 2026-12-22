@@ -25,7 +25,14 @@ import android.widget.EditText;
 
 /** NativeActivity with a UI-thread InputConnection for multistage IMEs. */
 public class GpuiInputActivity extends NativeActivity {
+    /** The enter key breaks the line: {@link #gpuiSetImeAction}. */
+    private static final int LINE_BREAK = -1;
+
     private InputProxy input;
+    /** The keyboard type of the input shown, as {@code gpuiShowKeyboard} takes it. */
+    private int keyboardType;
+    /** The enter key's action: {@link #gpuiSetImeAction}. */
+    private int imeAction = EditorInfo.IME_ACTION_UNSPECIFIED;
 
     /**
      * Tells Rust whether an accessibility client (a screen reader, or UiAutomation, which
@@ -126,16 +133,8 @@ public class GpuiInputActivity extends NativeActivity {
                 addContentView(input, new ViewGroup.LayoutParams(1, 1));
             }
             input.reset(session);
-            int type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
-            switch (keyboardType) {
-                case 1: type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; break;
-                case 2: type = InputType.TYPE_CLASS_PHONE; break;
-                case 3: type = InputType.TYPE_CLASS_NUMBER; break;
-                case 4: type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI; break;
-                case 5: type = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL; break;
-            }
-            input.setInputType(type);
-            input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            this.keyboardType = keyboardType;
+            applyInputType();
             input.requestFocus();
             InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             // A proxy added and focused in this same pass has not been laid out, and the IME
@@ -151,6 +150,49 @@ public class GpuiInputActivity extends NativeActivity {
                 imm.showSoftInput(proxy, 0);
             });
         });
+    }
+
+    /**
+     * The action the focused input wants on the keyboard's enter key: {@link #LINE_BREAK},
+     * {@code IME_ACTION_UNSPECIFIED} for none in particular, or another
+     * {@code EditorInfo.IME_ACTION_*}. A keyboard that is shown starts over with it.
+     */
+    public void gpuiSetImeAction(int action) {
+        runOnUiThread(() -> {
+            if (imeAction == action) return;
+            imeAction = action;
+            if (input == null || !input.hasFocus()) return;
+            applyInputType();
+            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).restartInput(input);
+        });
+    }
+
+    /**
+     * Gives the proxy the input type of {@code keyboardType} and the enter key of
+     * {@code imeAction}. A text field whose enter key does something other than break the
+     * line is not marked multi-line, as keyboards show a line break on the enter key of
+     * one whatever action it asks for; the text can still hold line breaks.
+     */
+    private void applyInputType() {
+        boolean action =
+                imeAction != LINE_BREAK && imeAction != EditorInfo.IME_ACTION_UNSPECIFIED;
+        int type = InputType.TYPE_CLASS_TEXT;
+        switch (keyboardType) {
+            case 1: type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; break;
+            case 2: type = InputType.TYPE_CLASS_PHONE; break;
+            case 3: type = InputType.TYPE_CLASS_NUMBER; break;
+            case 4: type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI; break;
+            case 5: type = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL; break;
+            default: if (!action) type |= InputType.TYPE_TEXT_FLAG_MULTI_LINE; break;
+        }
+        int options = EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+        if (action) {
+            options |= imeAction;
+        } else if (imeAction == LINE_BREAK) {
+            options |= EditorInfo.IME_FLAG_NO_ENTER_ACTION;
+        }
+        input.setInputType(type);
+        input.setImeOptions(options);
     }
 
     public void gpuiHideKeyboard(long session) {
@@ -302,19 +344,20 @@ public class GpuiInputActivity extends NativeActivity {
                         return true;
                     }
                     if (event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
-                        if (event.getAction() == KeyEvent.ACTION_DOWN) commitText("\n", 1);
+                        if (event.getAction() == KeyEvent.ACTION_DOWN) pressEnter();
                         return true;
                     }
                     return super.sendKeyEvent(event);
                 }
                 @Override public boolean performEditorAction(int action) {
                     if (connectionSession != session) return false;
-                    if (action == EditorInfo.IME_ACTION_DONE) {
-                        finishComposingText();
-                        nativeIme(session, 4, "", 0, 0);
-                        return true;
-                    }
-                    return commitText("\n", 1);
+                    pressEnter();
+                    return true;
+                }
+                /** The enter key, of whatever action: GPUI gets it as the enter key. */
+                private void pressEnter() {
+                    finishComposingText();
+                    nativeIme(session, 5, "", 0, 0);
                 }
             };
         }

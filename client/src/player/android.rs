@@ -24,6 +24,15 @@ pub struct Clip {
     failed: bool,
 }
 
+/// A frame of the video at `path` from `at`, fitted to the poster's box
+/// (`super::POSTER_BOX`) by Android as it decodes it, for the poster.
+pub fn poster_frame(path: &Path, at: Duration) -> Result<image::RgbaImage, String> {
+    let (width, height) = super::POSTER_BOX;
+    let (width, height, rgba) = media_player::poster_frame(path, at, width, height)?;
+    image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| "the frame's size does not match its pixels".to_string())
+}
+
 impl Clip {
     /// Open the file at `path` and start playing it, as a video or as sound. This blocks
     /// until the file is prepared.

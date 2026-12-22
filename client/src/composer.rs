@@ -23,6 +23,9 @@ use std::ops::Range;
 
 /// Most users shown in the mention list.
 const MAX_CANDIDATES: usize = 8;
+/// Enter posts, and Shift+Enter breaks the line. Not on Android, whose keyboards have no
+/// Shift+Enter: there the enter key breaks the line and the Post button posts.
+const SUBMIT_ON_ENTER: bool = !cfg!(target_os = "android");
 
 pub enum ComposerEvent {
     Posted(Box<Post>),
@@ -100,10 +103,10 @@ impl Composer {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 8)
-                .submit_on_enter(true)
+                .submit_on_enter(SUBMIT_ON_ENTER)
                 .placeholder(placeholder)
         });
-        let attachments = cx.new(|_| Attachments::new(cache.clone()));
+        let attachments = cx.new(|cx| Attachments::new(cache.clone(), cx));
         let subscriptions = vec![
             cx.subscribe_in(&input, window, Self::on_input_event),
             cx.observe(&cache, |_, _, cx| cx.notify()),
@@ -198,6 +201,8 @@ impl Composer {
     /// Close the composer at the user's request, which discards what they wrote.
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.clean(window, cx));
+        self.attachments
+            .update(cx, |attachments, cx| attachments.discard(cx));
         self.save_draft(cx);
         cx.emit(ComposerEvent::Cancelled);
     }
@@ -235,7 +240,10 @@ impl Composer {
                 // The byte count changed.
                 cx.notify();
             }
-            InputEvent::PressEnter { shift: false, .. } => self.submit(window, cx),
+            InputEvent::PressEnter {
+                shift: false,
+                secondary,
+            } if SUBMIT_ON_ENTER || *secondary => self.submit(window, cx),
             _ => {}
         }
     }
@@ -515,7 +523,11 @@ impl Render for Composer {
                     .justify_between()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(tr!("Shift+Enter for a new line"))
+                    .child(if SUBMIT_ON_ENTER {
+                        tr!("Shift+Enter for a new line")
+                    } else {
+                        SharedString::default()
+                    })
                     .child(
                         div()
                             .id("content-bytes")

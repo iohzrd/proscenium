@@ -97,6 +97,11 @@ static IME_INSETS: parking_lot::Mutex<(i32, i32, i32, i32)> = parking_lot::Mutex
 /// `onNewIntent`), waiting for GPUI's native thread to hand them to `on_open_urls`.
 static OPENED_URLS: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
 
+/// The tags of the notifications the user tapped (the one that started the activity,
+/// then each `onNewIntent`), waiting for GPUI's native thread to hand them to
+/// `on_system_notification_response`.
+static TAPPED_NOTIFICATIONS: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
 /// GPUI consumed the key-down of the Back press in flight, so its key-up is
 /// GPUI's too.
 static BACK_DOWN_CONSUMED: AtomicBool = AtomicBool::new(false);
@@ -873,6 +878,11 @@ pub fn run_event_loop(app: &AndroidApp) {
         Ok(None) => {}
         Err(e) => log::warn!("reading the launch intent's URL failed: {e}"),
     }
+    match launch_notification_tag() {
+        Ok(Some(tag)) => TAPPED_NOTIFICATIONS.lock().push(tag),
+        Ok(None) => {}
+        Err(e) => log::warn!("reading the launch intent's notification failed: {e}"),
+    }
 
     loop {
         iteration += 1;
@@ -1079,12 +1089,18 @@ pub fn run_event_loop(app: &AndroidApp) {
             resume_platform_views();
         }
 
-        // 7. URLs to open, once GPUI listens for them
+        // 7. URLs to open and notifications tapped, once GPUI listens for them
         if let Some(platform) = PLATFORM.get() {
             if platform.has_open_urls_callback() {
                 let urls = std::mem::take(&mut *OPENED_URLS.lock());
                 if !urls.is_empty() {
                     platform.deliver_open_urls(urls);
+                }
+            }
+            if platform.has_notification_response_callback() {
+                let tags = std::mem::take(&mut *TAPPED_NOTIFICATIONS.lock());
+                for tag in tags {
+                    platform.deliver_notification_response(tag);
                 }
             }
         }
@@ -1776,6 +1792,33 @@ pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
     }
 }
 
+/// Have the keyboard's enter key show `action`, the focused input's, from now on.
+pub(super) fn set_keyboard_action(action: gpui::TextInputAction) {
+    // GpuiInputActivity.LINE_BREAK, else EditorInfo.IME_ACTION_*.
+    let code = match action {
+        gpui::TextInputAction::Enter => -1,
+        gpui::TextInputAction::Unspecified => 0,
+        gpui::TextInputAction::Go => 2,
+        gpui::TextInputAction::Search => 3,
+        gpui::TextInputAction::Send => 4,
+        gpui::TextInputAction::Next => 5,
+        gpui::TextInputAction::Done => 6,
+        gpui::TextInputAction::Previous => 7,
+    };
+    let _ = with_env(|env| {
+        let activity = activity(env)?;
+        let result = env.call_method(
+            &activity,
+            jni::jni_str!("gpuiSetImeAction"),
+            jni::jni_sig!("(I)V"),
+            &[JValue::Int(code)],
+        );
+        env.exception_clear();
+        result.map_err(|e| e.to_string())?;
+        Ok(())
+    });
+}
+
 /// Hide the software keyboard on Android.
 ///
 /// Invalidates queued IME callbacks and clears the native composition buffer.
@@ -1944,6 +1987,57 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOnDeepLink(
         super::frame_source::wake();
         Ok(())
     });
+}
+
+/// JNI bridge: the user tapped the notification posted under `tag` while the app was
+/// running (`GpuiActivity.onNewIntent()`). The tag is queued for the native thread, which
+/// hands it to GPUI's `on_system_notification_response`.
+///
+/// # Safety
+/// Must only be called from the JVM on a valid JNI thread with a valid `tag` jobject.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeOnNotificationTapped(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    tag: *mut std::ffi::c_void,
+) {
+    let tag_raw = tag as jni::sys::jobject;
+    let _ = with_env(|env| {
+        let tag_obj = unsafe { JObject::from_raw(env, tag_raw) };
+        let tag = get_string(env, &tag_obj);
+        if !tag.is_empty() {
+            TAPPED_NOTIFICATIONS.lock().push(tag);
+            super::frame_source::wake();
+        }
+        Ok(())
+    });
+}
+
+/// The tag of the notification whose tap started the activity, if one did.
+fn launch_notification_tag() -> Result<Option<String>, String> {
+    with_env(|env| {
+        let activity = activity(env)?;
+        let intent = env.call_method(
+            &activity,
+            jni::jni_str!("getIntent"),
+            jni::jni_sig!("()Landroid/content/Intent;"),
+            &[],
+        );
+        let intent = checked(env, intent.and_then(|v| v.l()))?;
+        if intent.is_null() {
+            return Ok(None);
+        }
+        let name = env.new_string("dev.gpui.mobile.NOTIFICATION_TAG").e()?;
+        let tag = env.call_method(
+            &intent,
+            jni::jni_str!("getStringExtra"),
+            jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+            &[JValue::Object(&name)],
+        );
+        let tag = checked(env, tag.and_then(|v| v.l()))?;
+        let tag = get_string(env, &tag);
+        Ok((!tag.is_empty()).then_some(tag))
+    })
 }
 
 /// The data URI of the intent that started the activity, if it has one.

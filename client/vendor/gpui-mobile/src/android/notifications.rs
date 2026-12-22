@@ -4,8 +4,8 @@
 //! GPUI's `show_system_notification` and `dismiss_system_notification`.
 //!
 //! A notification's GPUI tag is its Android notification tag, so one posted with the tag
-//! of a shown one replaces it. A tap reopens the app; it is not reported to
-//! `on_system_notification_response`, and action buttons are not shown.
+//! of a shown one replaces it. A tap reopens the app and is reported to
+//! `on_system_notification_response` with the tag; action buttons are not shown.
 
 use super::jni::{self as jni_helpers, JniExt};
 use super::permissions::{self, PermissionStatus};

@@ -37,8 +37,9 @@ impl Storage {
     ///
     /// The caller has verified each signature with `verify_delete_post_signature`; entries
     /// whose `author` differs from the argument are skipped.
-    /// Tombstone insert, post delete and the delete of the post's notifications run in one
-    /// write transaction.
+    /// Tombstone insert, post delete, the delete of the post's notifications and the
+    /// marking for removal of the media nothing stored names any more
+    /// (`mark_unreferenced_media_for_removal`) run in one write transaction.
     pub async fn apply_post_tombstones(
         &self,
         author: &Pubkey,
@@ -51,6 +52,7 @@ impl Storage {
             return Ok(outcome);
         }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut media = Vec::new();
         for tombstone in tombstones.iter().filter(|t| t.author == *author) {
             let inserted = sqlx::query(
                 "INSERT OR IGNORE INTO post_tombstones (author, id, signature, deleted_at)
@@ -64,6 +66,9 @@ impl Storage {
             .await?;
             outcome.tombstones_added += inserted.rows_affected();
 
+            if !keep {
+                media.extend(Self::post_media(&mut tx, author, &tombstone.id).await?);
+            }
             // An undone repost has nothing of its own to keep.
             let sql = if keep {
                 DELETE_REPOST
@@ -89,6 +94,7 @@ impl Storage {
                 Self::delete_post_dependents(&mut tx, &tombstone.id).await?;
             }
         }
+        Self::mark_unreferenced_media_for_removal(&mut tx, &media).await?;
         tx.commit().await?;
         Ok(outcome)
     }
@@ -467,7 +473,7 @@ mod tests {
         assert!(!s.is_post_kept(&id("p1")).await.unwrap());
         assert!(!s.is_post_kept(&id("p3")).await.unwrap());
         assert_eq!(
-            s.get_interactions_paged(&pk("b"), 10, 0)
+            s.get_interactions_paged(&pk("b"), 10, None)
                 .await
                 .unwrap()
                 .len(),
@@ -512,7 +518,7 @@ mod tests {
         assert!(s.has_post(&pk("a"), &id("p1")).await.unwrap());
         assert!(!s.has_post(&pk("a"), &id("p2")).await.unwrap());
         assert!(
-            s.get_interactions_paged(&pk("b"), 10, 0)
+            s.get_interactions_paged(&pk("b"), 10, None)
                 .await
                 .unwrap()
                 .is_empty()

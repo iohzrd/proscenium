@@ -5,12 +5,14 @@ mod list_sharing;
 
 pub use client::{fetch_remote_list, query_identity, send_follow_request};
 
+use crate::conn_limit::PerNodeLimit;
 use crate::constants::{
     PEER_ACCEPT_STREAM_TIMEOUT, PEER_CLOSE_WAIT, PEER_MAX_CONNECTIONS,
-    PEER_MAX_DEVICE_SYNC_REQUEST_BYTES, PEER_MAX_FOLLOW_REQUEST_BYTES, PEER_MAX_LINK_REQUEST_BYTES,
-    PEER_MAX_PUSH_BYTES, PEER_MAX_SMALL_REQUEST_BYTES, PEER_MAX_SYNC_REQUEST_BYTES,
-    PEER_REQUEST_READ_TIMEOUT, PEER_RESPONSE_WRITE_TIMEOUT, SYNC_SERVE_TIMEOUT,
-    SYNC_SERVER_CONCURRENCY,
+    PEER_MAX_CONNECTIONS_PER_NODE, PEER_MAX_DEVICE_SYNC_REQUEST_BYTES,
+    PEER_MAX_FOLLOW_REQUEST_BYTES, PEER_MAX_LINK_REQUEST_BYTES, PEER_MAX_PUSH_BYTES,
+    PEER_MAX_SMALL_REQUEST_BYTES, PEER_MAX_SYNC_REQUEST_BYTES, PEER_REQUEST_READ_TIMEOUT,
+    PEER_RESPONSE_WRITE_TIMEOUT, SYNC_SERVE_TIMEOUT, SYNC_SERVER_CONCURRENCY,
+    SYNC_SERVER_CONCURRENCY_PER_NODE,
 };
 use crate::error::AppError;
 use crate::framing::{wait_closed, write_all_timeout};
@@ -121,8 +123,12 @@ pub struct PeerHandler {
     stage_handle: StageActorHandle,
     /// Connections handled at the same time (`PEER_MAX_CONNECTIONS`).
     connection_limit: Arc<Semaphore>,
+    /// Connections of each remote node (`PEER_MAX_CONNECTIONS_PER_NODE`).
+    node_connections: Arc<PerNodeLimit<Pubkey>>,
     /// Sync requests served at the same time (`SYNC_SERVER_CONCURRENCY`).
     sync_limit: Arc<Semaphore>,
+    /// Syncs served to each remote node (`SYNC_SERVER_CONCURRENCY_PER_NODE`).
+    node_syncs: Arc<PerNodeLimit<Pubkey>>,
 }
 
 impl PeerHandler {
@@ -141,7 +147,9 @@ impl PeerHandler {
             host,
             stage_handle,
             connection_limit: Arc::new(Semaphore::new(PEER_MAX_CONNECTIONS)),
+            node_connections: Arc::new(PerNodeLimit::new(PEER_MAX_CONNECTIONS_PER_NODE)),
             sync_limit: Arc::new(Semaphore::new(SYNC_SERVER_CONCURRENCY)),
+            node_syncs: Arc::new(PerNodeLimit::new(SYNC_SERVER_CONCURRENCY_PER_NODE)),
         }
     }
 
@@ -247,6 +255,10 @@ impl ProtocolHandler for PeerHandler {
         let remote = conn.remote_id();
         let remote_node_id = Pubkey::from(remote);
 
+        let Some(_node_slot) = self.node_connections.try_acquire(&remote_node_id) else {
+            conn.close(1u32.into(), b"busy");
+            return Err(reject("connection limit of the node reached"));
+        };
         let Ok(_connection_permit) = self.connection_limit.clone().try_acquire_owned() else {
             conn.close(1u32.into(), b"busy");
             return Err(reject("connection limit reached"));
@@ -299,6 +311,17 @@ impl ProtocolHandler for PeerHandler {
 
         match req {
             PeerRequest::Sync(sync_req) => {
+                // A node's next sync waits for its last one, which a client may start
+                // while another is still being served or closed.
+                let Ok(_node_sync) = tokio::time::timeout(
+                    SYNC_SERVE_TIMEOUT,
+                    self.node_syncs.acquire(&remote_node_id),
+                )
+                .await
+                else {
+                    conn.close(1u32.into(), b"busy");
+                    return Err(reject("sync limit of the node reached"));
+                };
                 let Ok(_sync_permit) = self.sync_limit.clone().try_acquire_owned() else {
                     conn.close(1u32.into(), b"busy");
                     return Err(reject("sync limit reached"));

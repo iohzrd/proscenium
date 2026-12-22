@@ -5,6 +5,7 @@
 //! typing signal goes to every device of the recipient; a call signal goes to one device.
 //! There is no session state.
 
+use crate::conn_limit::PerNodeLimit;
 use protocol::{
     DM_ALPN, DirectMessage, DmEnvelope, MAX_ANNOUNCEMENT_LEN, Pubkey, short_id, validate_media_list,
 };
@@ -48,6 +49,8 @@ const MAX_STRANGER_NOTIFICATIONS: usize = 3;
 
 /// Incoming DM connections handled at the same time.
 const DM_MAX_CONNECTIONS: usize = 64;
+/// Incoming connections of one remote node handled at the same time.
+const DM_MAX_CONNECTIONS_PER_NODE: usize = 8;
 
 /// Maximum byte length of the answer the sender reads (a `DmAck`).
 const MAX_DM_ANSWER_LEN: usize = 64;
@@ -83,6 +86,8 @@ pub struct DmHandler {
     pub(crate) call_signal_tx: mpsc::UnboundedSender<CallSignal>,
     /// Incoming connections handled at the same time (`DM_MAX_CONNECTIONS`).
     connection_limit: Arc<Semaphore>,
+    /// Incoming connections of each remote node (`DM_MAX_CONNECTIONS_PER_NODE`).
+    node_connections: Arc<PerNodeLimit<Pubkey>>,
     /// New stranger conversations reported with `notify` within `STRANGER_WINDOW`.
     stranger_notifications: Arc<StdMutex<RateWindow>>,
 }
@@ -110,6 +115,7 @@ impl DmHandler {
             outbox_ignore_delay: Arc::new(AtomicBool::new(false)),
             call_signal_tx,
             connection_limit: Arc::new(Semaphore::new(DM_MAX_CONNECTIONS)),
+            node_connections: Arc::new(PerNodeLimit::new(DM_MAX_CONNECTIONS_PER_NODE)),
             stranger_notifications: Arc::new(StdMutex::new(RateWindow::new(
                 MAX_STRANGER_NOTIFICATIONS,
                 STRANGER_WINDOW,
@@ -241,6 +247,12 @@ impl ProtocolHandler for DmHandler {
             "[dm] incoming connection from {}",
             short_id(&remote_node_id)
         );
+        let Some(_node_slot) = self.node_connections.try_acquire(&remote_node_id) else {
+            conn.close(1u32.into(), b"busy");
+            return Err(AcceptError::from_err(std::io::Error::other(
+                "DM connection limit of the node reached",
+            )));
+        };
         let Ok(_permit) = self.connection_limit.clone().try_acquire_owned() else {
             conn.close(1u32.into(), b"busy");
             return Err(AcceptError::from_err(std::io::Error::other(

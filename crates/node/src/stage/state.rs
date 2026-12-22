@@ -4,6 +4,7 @@ use crate::stage::control::{ControlPlane, ControlSigner};
 use crate::stage::fanout::Fanout;
 use crate::stage::mixer::MixerHandle;
 use crate::stage::topology::TopologyManager;
+use crate::util::RateWindow;
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, PublicKey};
 use protocol::{
@@ -270,7 +271,17 @@ pub(super) struct Participant {
     pub(super) hand_raised: bool,
     pub(super) self_muted: bool,
     pub(super) last_seen_ms: u64,
+    /// Chat messages shown of the participant (`MAX_CHATS` per `CHAT_WINDOW`).
+    pub(super) chats: RateWindow,
+    /// Reactions shown of the participant (`MAX_REACTIONS` per `CHAT_WINDOW`).
+    pub(super) reactions: RateWindow,
 }
+
+/// Chat messages of one participant shown per `CHAT_WINDOW`; more are dropped.
+pub(super) const MAX_CHATS: usize = 5;
+/// Reactions of one participant shown per `CHAT_WINDOW`; more are dropped.
+pub(super) const MAX_REACTIONS: usize = 10;
+pub(super) const CHAT_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Participant {
     pub(super) fn new(pubkey: Pubkey, now_ms: u64) -> Self {
@@ -279,6 +290,8 @@ impl Participant {
             hand_raised: false,
             self_muted: false,
             last_seen_ms: now_ms,
+            chats: RateWindow::new(MAX_CHATS, CHAT_WINDOW),
+            reactions: RateWindow::new(MAX_REACTIONS, CHAT_WINDOW),
         }
     }
 }
@@ -486,6 +499,20 @@ pub(crate) struct ActiveStage {
 mod tests {
     use super::*;
     use protocol::test_util::*;
+
+    #[test]
+    fn a_participant_is_shown_a_few_chats_and_reactions_per_window() {
+        let mut participant = Participant::new(pk("talker"), 0);
+        let start = std::time::Instant::now();
+        let shown = |rate: &mut RateWindow, at: std::time::Instant| {
+            (0..MAX_REACTIONS * 2).filter(|_| rate.admit(at)).count()
+        };
+        assert_eq!(shown(&mut participant.chats, start), MAX_CHATS);
+        assert_eq!(shown(&mut participant.reactions, start), MAX_REACTIONS);
+        // The next window shows as many again.
+        let later = start + CHAT_WINDOW;
+        assert_eq!(shown(&mut participant.chats, later), MAX_CHATS);
+    }
 
     fn roles() -> RoomRoles {
         let mut roles = RoomRoles::new(pk("host"));

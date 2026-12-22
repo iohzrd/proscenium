@@ -1,4 +1,10 @@
+// Modified by Proscenium: see the README of the vendored gpui-mobile.
+
 //! UI-thread IME events are queued, then applied on GPUI's native thread.
+//!
+//! The keyboard's enter key, of whatever action, and a line break in committed text come
+//! to GPUI as the `enter` key, as a hardware keyboard's does, for the focused element to
+//! take: a multi-line input breaks the line, another submits.
 
 use gpui::{
     DispatchEventResult, KeyDownEvent, Keystroke, Modifiers, PlatformInput, PlatformInputHandler,
@@ -44,6 +50,23 @@ pub(super) fn drain(
     let events = std::mem::take(&mut *EVENTS.lock());
     for event in events {
         if event.session != SESSION.load(Ordering::Acquire) {
+            continue;
+        }
+        if event.kind == 5 {
+            finish_composition(slot);
+            input(enter());
+            continue;
+        }
+        if event.kind == 1 && event.text.contains('\n') && slot.borrow().is_some() {
+            COMPOSING.store(false, Ordering::Release);
+            for (i, line) in event.text.split('\n').enumerate() {
+                if i > 0 {
+                    input(enter());
+                }
+                if !line.is_empty() {
+                    commit(slot, line);
+                }
+            }
             continue;
         }
         if event.kind == 4 {
@@ -101,6 +124,32 @@ pub(super) fn drain(
         if current.is_none() {
             *current = Some(handler);
         }
+    }
+}
+
+/// A press of the enter key.
+fn enter() -> PlatformInput {
+    PlatformInput::KeyDown(KeyDownEvent {
+        keystroke: Keystroke {
+            key: "enter".into(),
+            key_char: None,
+            modifiers: Modifiers::default(),
+        },
+        is_held: false,
+        prefer_character_input: false,
+    })
+}
+
+/// Type `text` into the focused input, if there is one.
+fn commit(slot: &Rc<RefCell<Option<PlatformInputHandler>>>, text: &str) {
+    let Some(mut handler) = slot.borrow_mut().take() else {
+        return;
+    };
+    handler.replace_text_in_range(None, text);
+    handler.unmark_text();
+    let mut current = slot.borrow_mut();
+    if current.is_none() {
+        *current = Some(handler);
     }
 }
 

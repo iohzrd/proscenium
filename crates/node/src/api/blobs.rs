@@ -9,7 +9,7 @@ use iroh_blobs::get::request::{get_blob, get_verified_size};
 use iroh_blobs::{BlobFormat, Hash, HashAndFormat, store::fs::FsStore, ticket::BlobTicket};
 use protocol::{
     BlobHash, MAX_BLOB_SIZE, MAX_BLOB_TICKET_LEN, MAX_POSTER_SIDE, MAX_POSTER_SIZE,
-    MediaAttachment, Poster,
+    MediaAttachment, Poster, now_millis,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -77,6 +77,22 @@ fn ticket_addr(endpoint: &Endpoint) -> EndpointAddr {
     }
 }
 
+/// Add `data`, which the user attaches to a post or message or makes their avatar, to the
+/// blob store, untagged: it is recorded as downloaded now, so a cleanup keeps it as long
+/// as the retention keeps downloads, and once an own post, a sent message or the avatar
+/// names it, as long as that does (`Storage::referenced_media`). The record is written
+/// before the blob is added, so that a cleanup running meanwhile keeps it.
+async fn add_own_blob(state: &AppState, data: Vec<u8>) -> CmdResult<Hash> {
+    let hash = Hash::new(&data);
+    state
+        .storage
+        .record_media_download(&BlobHash::from(*hash.as_bytes()), now_millis())
+        .await?;
+    let tag = state.blob_store().add_bytes(data).temp_tag().await?;
+    debug_assert_eq!(tag.hash(), hash);
+    Ok(tag.hash())
+}
+
 /// Add `data` to the blob store as the attachment `filename` of type `mime_type`.
 async fn add_named_blob(
     state: &AppState,
@@ -86,11 +102,11 @@ async fn add_named_blob(
 ) -> CmdResult<MediaAttachment> {
     let size = data.len() as u64;
     check_blob_size(size)?;
-    let tag = state.blob_store().add_bytes(data).await?;
-    let ticket = BlobTicket::new(ticket_addr(&state.endpoint()), tag.hash, tag.format);
-    log::info!("[blob] added blob {} ({size} bytes)", tag.hash);
+    let hash = add_own_blob(state, data).await?;
+    let ticket = BlobTicket::new(ticket_addr(&state.endpoint()), hash, BlobFormat::Raw);
+    log::info!("[blob] added blob {hash} ({size} bytes)");
     Ok(MediaAttachment {
-        hash: BlobHash::from(*tag.hash.as_bytes()),
+        hash: BlobHash::from(*hash.as_bytes()),
         ticket: ticket.to_string(),
         mime_type: mime_type.to_string(),
         filename: filename.to_string(),
@@ -256,16 +272,26 @@ pub async fn add_poster(
     if !sides.contains(&width) || !sides.contains(&height) {
         return Err(format!("a poster of {width}x{height} pixels is too large").into());
     }
-    let tag = state.blob_store().add_bytes(jpeg).await?;
-    let ticket = BlobTicket::new(ticket_addr(&state.endpoint()), tag.hash, tag.format);
-    log::info!("[blob] added poster {} ({size} bytes)", tag.hash);
+    let hash = add_own_blob(state, jpeg).await?;
+    let ticket = BlobTicket::new(ticket_addr(&state.endpoint()), hash, BlobFormat::Raw);
+    log::info!("[blob] added poster {hash} ({size} bytes)");
     Ok(Poster {
-        hash: BlobHash::from(*tag.hash.as_bytes()),
+        hash: BlobHash::from(*hash.as_bytes()),
         ticket: ticket.to_string(),
         size,
         width,
         height,
     })
+}
+
+/// Forget the blobs `hashes`, which the user attached and then removed or did not send:
+/// a cleanup removes those that nothing stored names, within seconds.
+pub async fn discard_blobs(state: &Arc<AppState>, hashes: Vec<BlobHash>) -> CmdResult<()> {
+    let marked = state.storage.mark_media_for_removal(&hashes).await?;
+    if marked > 0 {
+        log::info!("[blob] {marked} discarded blobs to remove");
+    }
+    Ok(())
 }
 
 /// Return the bytes of the blob named by `ticket`.

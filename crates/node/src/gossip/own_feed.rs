@@ -5,9 +5,14 @@ use futures_lite::StreamExt;
 use iroh::{Endpoint, EndpointId};
 use iroh_gossip::{Event, GossipReceiver};
 use protocol::{Pubkey, VerifiedIdentity, Visibility, now_millis, short_id, user_feed_topic};
+use std::collections::HashSet;
 use tokio::task::JoinSet;
 
 type Resolution = (EndpointId, Result<VerifiedIdentity, AppError>);
+
+/// Identity queries of neighbors running at the same time. A neighbor that comes up while
+/// this many run is not queried; it is the next time it comes up.
+const MAX_PENDING_QUERIES: usize = 16;
 
 /// Receives neighbor events of the local user's own feed topic.
 ///
@@ -23,11 +28,20 @@ async fn run_own_feed_listener(
 ) {
     log::info!("[gossip-own] listener started for own feed neighbors");
     let mut resolutions: JoinSet<Resolution> = JoinSet::new();
+    // The neighbors being queried, so that one that comes up again meanwhile is not
+    // queried twice.
+    let mut pending: HashSet<EndpointId> = HashSet::new();
 
     loop {
         tokio::select! {
             event = receiver.try_next() => match event {
                 Ok(Some(Event::NeighborUp(endpoint_id))) => {
+                    if resolutions.is_empty() {
+                        pending.clear();
+                    }
+                    if pending.len() >= MAX_PENDING_QUERIES || !pending.insert(endpoint_id) {
+                        continue;
+                    }
                     let endpoint = endpoint.clone();
                     resolutions.spawn(async move {
                         (
@@ -60,6 +74,7 @@ async fn run_own_feed_listener(
             },
             Some(joined) = resolutions.join_next(), if !resolutions.is_empty() => {
                 if let Ok((endpoint_id, result)) = joined {
+                    pending.remove(&endpoint_id);
                     record_follower(
                         &storage,
                         &host,
@@ -116,8 +131,17 @@ async fn record_follower(
     }
 
     let now = now_millis();
-    match storage.upsert_follower(my_id, &pubkey, now).await {
-        Ok(is_new) => {
+    match storage.record_gossip_follower(my_id, &pubkey, now).await {
+        Ok(None) => {
+            log::info!(
+                "[gossip-own] not recording {} as follower: too many followers",
+                short_id(&pubkey)
+            );
+            if let Err(e) = storage.forget_unreferenced_identity(&pubkey).await {
+                log::warn!("[gossip-own] failed to forget an identity: {e}");
+            }
+        }
+        Ok(Some(is_new)) => {
             host.emit(AppEvent::FollowerChanged(pubkey.clone()));
             if is_new {
                 log::info!("[gossip-own] new follower {}", short_id(&pubkey));

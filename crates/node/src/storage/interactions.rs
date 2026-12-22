@@ -4,7 +4,8 @@ use protocol::{Id, Interaction, InteractionKind, Pubkey};
 use sqlx::Row;
 
 use super::posts::IS_PURE_REPOST;
-use super::{Storage, page_limit, page_offset, sql_timestamp};
+use super::sync::NOT_DELETED;
+use super::{Storage, page_limit, sql_timestamp};
 
 const INTERACTION_COLUMNS: &str =
     "id, author, kind, target_post_id, target_author, timestamp, signature";
@@ -166,6 +167,66 @@ impl Storage {
         })
     }
 
+    /// What a post card shows of each post in `ids`, in one query: its counts, whether it is
+    /// bookmarked, and whether it is a post kept after its author deleted it. Ids of posts
+    /// that are not stored get zero counts. The order follows `ids`; a repeated id is
+    /// returned once.
+    pub async fn get_engagement(
+        &self,
+        my_pubkey: &Pubkey,
+        ids: &[Id],
+    ) -> Result<Vec<(Id, PostCounts, bool, bool)>, AppError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT t.value,
+                (SELECT COUNT(*) FROM interactions WHERE target_post_id=t.value AND kind='Like'),
+                (SELECT COUNT(*) FROM posts WHERE reply_to=t.value),
+                (SELECT COUNT(*) FROM posts WHERE quote_of=t.value),
+                EXISTS(SELECT 1 FROM interactions
+                    WHERE author=?2 AND kind='Like' AND target_post_id=t.value),
+                EXISTS(SELECT 1 FROM posts
+                    WHERE author=?2 AND quote_of=t.value AND {IS_PURE_REPOST}),
+                EXISTS(SELECT 1 FROM bookmarks WHERE post_id=t.value AND state='active'),
+                EXISTS(SELECT 1 FROM posts WHERE id=t.value AND NOT ({NOT_DELETED}))
+             FROM (SELECT value, MIN(key) AS first FROM json_each(?1) GROUP BY value) t
+             ORDER BY t.first"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(serde_json::to_string(ids)?)
+            .bind(my_pubkey)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let counts = PostCounts {
+                    likes: row.get::<i64, _>(1) as u32,
+                    replies: row.get::<i64, _>(2) as u32,
+                    reposts: row.get::<i64, _>(3) as u32,
+                    liked_by_me: row.get::<bool, _>(4),
+                    reposted_by_me: row.get::<bool, _>(5),
+                };
+                (row.get(0), counts, row.get(6), row.get(7))
+            })
+            .collect())
+    }
+
+    /// Delete the interactions of `author` and their deletions, within `tx`.
+    pub(super) async fn delete_interactions_by_author_in(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        author: &Pubkey,
+    ) -> Result<(), AppError> {
+        for sql in [
+            "DELETE FROM interactions WHERE author=?1",
+            "DELETE FROM interaction_tombstones WHERE author=?1",
+        ] {
+            sqlx::query(sql).bind(author).execute(&mut **tx).await?;
+        }
+        Ok(())
+    }
+
     pub async fn count_interactions_by_author(&self, author: &Pubkey) -> Result<u64, AppError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM interactions WHERE author=?1")
             .bind(author)
@@ -199,44 +260,52 @@ impl Storage {
     }
 
     /// Interactions of `author` with `timestamp > after_ts`, ordered by `(timestamp, id)`
-    /// ascending. At most `MAX_PAGE_SIZE` rows are returned per call.
+    /// ascending, from after `cursor`, the timestamp and id of the last interaction of the
+    /// previous page. At most `MAX_PAGE_SIZE` rows are returned per call.
     pub async fn get_interactions_after(
         &self,
         author: &Pubkey,
         after_ts: u64,
         limit: usize,
-        offset: usize,
+        cursor: Option<&(u64, Id)>,
     ) -> Result<Vec<Interaction>, AppError> {
-        let sql = format!(
-            "SELECT {INTERACTION_COLUMNS} FROM interactions WHERE author=?1 AND timestamp > ?2
-             ORDER BY timestamp ASC, id ASC LIMIT ?3 OFFSET ?4"
-        );
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(author)
-            .bind(sql_timestamp(after_ts))
-            .bind(page_limit(limit))
-            .bind(page_offset(offset))
-            .fetch_all(&self.pool)
-            .await?;
-        rows.iter().map(Self::row_to_interaction).collect()
+        self.interactions_page(author, Some(after_ts), limit, cursor)
+            .await
     }
 
-    /// Interactions of `author` ordered by `(timestamp, id)` ascending.
+    /// Interactions of `author` ordered by `(timestamp, id)` ascending, from after
+    /// `cursor`, the timestamp and id of the last interaction of the previous page.
     /// At most `MAX_PAGE_SIZE` rows are returned per call.
     pub async fn get_interactions_paged(
         &self,
         author: &Pubkey,
         limit: usize,
-        offset: usize,
+        cursor: Option<&(u64, Id)>,
     ) -> Result<Vec<Interaction>, AppError> {
+        self.interactions_page(author, None, limit, cursor).await
+    }
+
+    async fn interactions_page(
+        &self,
+        author: &Pubkey,
+        after_ts: Option<u64>,
+        limit: usize,
+        cursor: Option<&(u64, Id)>,
+    ) -> Result<Vec<Interaction>, AppError> {
+        // Read from the (author, timestamp, id) index from the cursor on: no rows of the
+        // previous pages are read again.
         let sql = format!(
-            "SELECT {INTERACTION_COLUMNS} FROM interactions WHERE author=?1
-             ORDER BY timestamp ASC, id ASC LIMIT ?2 OFFSET ?3"
+            "SELECT {INTERACTION_COLUMNS} FROM interactions
+             WHERE author=?1 AND (?2 IS NULL OR timestamp > ?2)
+               AND (?3 IS NULL OR (timestamp, id) > (?3, ?4))
+             ORDER BY timestamp ASC, id ASC LIMIT ?5"
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(author)
+            .bind(after_ts.map(sql_timestamp))
+            .bind(cursor.map(|(ts, _)| sql_timestamp(*ts)))
+            .bind(cursor.map(|(_, id)| id))
             .bind(page_limit(limit))
-            .bind(page_offset(offset))
             .fetch_all(&self.pool)
             .await?;
         rows.iter().map(Self::row_to_interaction).collect()

@@ -51,6 +51,14 @@ permission request that does not block the event loop), so the copy stays.
   window-insets listener to the native side, which reports it as the window's `ime`
   inset and through `keyboard_height()`. Upstream leaves it at zero, so with
   edge-to-edge layout the keyboard covers the bottom of the window.
+- **The enter key.** The platform implements GPUI's `set_text_input_configuration`: the
+  focused input's `TextInputAction` goes to `GpuiInputActivity.gpuiSetImeAction`, which
+  gives the keyboard's enter key that action (`IME_ACTION_*`, the field not marked
+  multi-line, as keyboards show a line break on the enter key of one whatever it asks)
+  or a line break, restarting a shown keyboard's input. The enter key, as an editor
+  action or a key event, and each line break in committed text come to GPUI as the
+  `enter` key, as a hardware keyboard's does, for the focused element to take; upstream
+  typed a newline instead (and sent Escape for Done), so submit-on-Enter never fired.
 - **Runtime permissions.** `android::permissions` checks and requests one permission at
   a time, from upstream's `permission_handler` package (its Android half) with its Java
   helpers `GpuiPermissions` and `GpuiPermissionActivity`, cut down to that.
@@ -66,8 +74,13 @@ permission request that does not block the event loop), so the copy stays.
   down to that. A notification's GPUI tag is its Android notification tag, so posting
   under the tag of a shown one replaces it. It goes on the channel `default` (named
   Default) with the app's drawable `ic_notification`, or the system's info icon if the
-  app has none, and a tap reopens the app; the tap is not
-  reported to `on_system_notification_response`, and action buttons are not shown.
+  app has none, and a tap reopens the app and is reported to
+  `on_system_notification_response` with the tag: the tap's intent carries it as the
+  extra `dev.gpui.mobile.NOTIFICATION_TAG` (each tag its own request code, so pending
+  intents of different tags stay apart), which `GpuiActivity.onNewIntent` passes to
+  `nativeOnNotificationTapped` and the native side reads from the intent that started the
+  activity; the event loop hands the tags over once GPUI listens. Action buttons are not
+  shown.
   `request_permission` asks for `POST_NOTIFICATIONS` from Android 13 and resolves to
   granted before it. The app's manifest declares the permission.
 - **Running in the background.** `android::background` starts and stops the foreground
@@ -109,6 +122,9 @@ permission request that does not block the event loop), so the copy stays.
   `MediaMetadataRetriever`: frames drawn to a surface carry neither. `MediaPlayer`'s own
   size is already turned by the rotation. Playing asks for audio focus (`USAGE_MEDIA`)
   and pauses on losing it, and `GpuiActivity` pauses every player in `onPause`.
+  `media_player::poster_frame` takes one frame for a video's poster with
+  `MediaMetadataRetriever.getFrameAtTime` (the nearest sync frame, which Android turns
+  upright), scaled down in Java to the box asked for and returned as ARGB pixels.
 - **Picked files.** `GpuiPathPicker` copies each picked document into a directory of its
   own in the cache directory, as upstream does, since access to it ends with the pick.
   Upstream never removes the copies; here the app removes each with

@@ -234,6 +234,7 @@ impl Storage {
         signature: &Signature,
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let media = Self::post_media(&mut tx, author, id).await?;
         let result = sqlx::query("DELETE FROM posts WHERE author=?1 AND id=?2")
             .bind(author)
             .bind(id)
@@ -244,25 +245,50 @@ impl Storage {
         }
         Self::delete_post_dependents(&mut tx, id).await?;
         Self::insert_post_tombstone(&mut tx, author, id, signature).await?;
+        Self::mark_unreferenced_media_for_removal(&mut tx, &media).await?;
         tx.commit().await?;
         Ok(true)
     }
 
-    /// Delete every stored post of `author` and the notifications that refer to those
-    /// posts, and mark for removal the media of those posts that nothing else stored
-    /// names (`mark_unreferenced_media_for_removal`), which the media cleanup then
-    /// removes, in one transaction. Returns the number of posts deleted.
+    /// The blobs the stored post `(author, id)` names, from the media index the database
+    /// keeps (`media_refs`).
+    pub(super) async fn post_media(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        author: &Pubkey,
+        id: &Id,
+    ) -> Result<Vec<String>, AppError> {
+        let media = sqlx::query_scalar(
+            "SELECT hash FROM media_refs WHERE source = 'post' AND owner = ?1 || '/' || ?2",
+        )
+        .bind(author)
+        .bind(id)
+        .fetch_all(&mut **tx)
+        .await?;
+        Ok(media)
+    }
+
+    /// Delete every stored post of `author`, their deletions and the notifications that
+    /// refer to those posts, mark for removal the media of those posts that nothing else
+    /// stored names (`mark_unreferenced_media_for_removal`), which the media cleanup then
+    /// removes, and delete the profile of `author` if nothing refers to them any more
+    /// (`delete_unreferenced_identities_tx`), in one transaction. Returns the number of
+    /// posts deleted. The caller never passes the local user.
     ///
     /// Interactions and bookmarks are kept: this removes the local copies of posts that
     /// still exist on their author's devices.
     pub async fn delete_posts_by_author(&self, author: &Pubkey) -> Result<u64, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let deleted = Self::delete_posts_by_author_in(&mut tx, author).await?;
+        super::peer_identities::delete_unreferenced_identities_tx(
+            &mut tx,
+            std::slice::from_ref(author),
+        )
+        .await?;
         tx.commit().await?;
         Ok(deleted)
     }
 
-    /// `delete_posts_by_author` within `tx`.
+    /// `delete_posts_by_author` within `tx`, except the deletion of the profile.
     pub(super) async fn delete_posts_by_author_in(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         author: &Pubkey,
@@ -284,6 +310,12 @@ impl Storage {
         .execute(&mut **tx)
         .await?;
         let result = sqlx::query("DELETE FROM posts WHERE author=?1")
+            .bind(author)
+            .execute(&mut **tx)
+            .await?;
+        // With the posts gone, their deletions keep nothing out; a later sync brings them
+        // again with the posts.
+        sqlx::query("DELETE FROM post_tombstones WHERE author=?1")
             .bind(author)
             .execute(&mut **tx)
             .await?;
@@ -423,7 +455,9 @@ impl Storage {
 
     /// Delete the posts stored under a tombstone, or only the one with the id `only`,
     /// together with the interactions that target them, their bookmarks and their
-    /// notifications, in one transaction. Returns the number of posts deleted.
+    /// notifications, in one transaction, and mark for removal the media that nothing
+    /// stored names any more (`mark_unreferenced_media_for_removal`). Returns the number
+    /// of posts deleted.
     pub async fn delete_kept_posts(&self, only: Option<&Id>) -> Result<u64, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let sql = format!(
@@ -433,7 +467,9 @@ impl Storage {
             .bind(only)
             .fetch_all(&mut *tx)
             .await?;
+        let mut media = Vec::new();
         for (author, id) in &kept {
+            media.extend(Self::post_media(&mut tx, author, id).await?);
             sqlx::query("DELETE FROM posts WHERE author=?1 AND id=?2")
                 .bind(author)
                 .bind(id)
@@ -441,6 +477,7 @@ impl Storage {
                 .await?;
             Self::delete_post_dependents(&mut tx, id).await?;
         }
+        Self::mark_unreferenced_media_for_removal(&mut tx, &media).await?;
         tx.commit().await?;
         Ok(kept.len() as u64)
     }

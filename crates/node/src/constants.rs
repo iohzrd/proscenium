@@ -25,6 +25,11 @@ pub const SYNC_RETURNED_POSTS_MAX: usize = 200;
 pub const SYNC_TOMBSTONE_BATCH: usize = 1_000;
 /// Sync requests served at the same time.
 pub const SYNC_SERVER_CONCURRENCY: usize = 4;
+/// Sync requests of one remote node served at the same time, so that one node, or one
+/// that reads slowly, cannot hold every sync slot for `SYNC_SERVE_TIMEOUT`. A node's
+/// further syncs wait their turn, up to `SYNC_SERVE_TIMEOUT`, within the node's connection
+/// limit (`PEER_MAX_CONNECTIONS_PER_NODE`).
+pub const SYNC_SERVER_CONCURRENCY_PER_NODE: usize = 1;
 /// Time limit for serving one sync request. A requester stops after `SYNC_PEER_TIMEOUT`
 /// too.
 pub const SYNC_SERVE_TIMEOUT: Duration = SYNC_PEER_TIMEOUT;
@@ -32,6 +37,8 @@ pub const SYNC_SERVE_TIMEOUT: Duration = SYNC_PEER_TIMEOUT;
 // Peer protocol (accept side)
 /// Connections on the peer ALPN handled at the same time.
 pub const PEER_MAX_CONNECTIONS: usize = 64;
+/// Connections of one remote node on the peer ALPN handled at the same time.
+pub const PEER_MAX_CONNECTIONS_PER_NODE: usize = 8;
 /// Time allowed for the remote to open the request stream.
 pub const PEER_ACCEPT_STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time allowed to receive one request body.

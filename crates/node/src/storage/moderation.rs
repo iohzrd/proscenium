@@ -97,16 +97,14 @@ impl Storage {
     }
 
     /// Delete what is stored of the blocked user `author`: their posts as
-    /// `delete_posts_by_author` does, with those posts' media, and their interactions;
+    /// `delete_posts_by_author` does, with those posts' media, and their interactions and
+    /// the deletions of both;
     /// and mark their avatar for removal unless another profile, a post or a direct
     /// message names it. One transaction. Returns the number of posts deleted.
     pub async fn delete_blocked_user_content(&self, author: &Pubkey) -> Result<u64, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let deleted = Self::delete_posts_by_author_in(&mut tx, author).await?;
-        sqlx::query("DELETE FROM interactions WHERE author=?1")
-            .bind(author)
-            .execute(&mut *tx)
-            .await?;
+        Self::delete_interactions_by_author_in(&mut tx, author).await?;
         let avatar: Option<Option<String>> =
             sqlx::query_scalar("SELECT avatar_hash FROM profiles WHERE pubkey=?1")
                 .bind(author)

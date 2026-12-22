@@ -7,13 +7,13 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
     App, BackgroundExecutor, ClipboardEntry, ClipboardItem, Context, Entity, Image, ImageFormat,
-    IntoElement, ParentElement, PathPromptOptions, Render, SharedString, Styled, Window, div,
-    prelude::*,
+    IntoElement, ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription,
+    Window, div, prelude::*,
 };
 use node::api;
 use node::error::AppError;
-use protocol::MediaAttachment;
 use protocol::validation::MAX_MEDIA_COUNT;
+use protocol::{BlobHash, MediaAttachment};
 use std::path::{Path, PathBuf};
 
 /// Files the user picked, dropped or pasted to send with a post or a message, added to the
@@ -24,6 +24,8 @@ pub struct Attachments {
     /// Files being added to the blob store.
     uploading: usize,
     error: Option<SharedString>,
+    /// Discards the attachments left when the composer goes away unsent.
+    _release: Subscription,
 }
 
 /// A file to add: one dropped or pasted, one the user picked, or pasted image bytes.
@@ -43,13 +45,36 @@ impl Source {
     }
 
     /// The path of a file.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     fn path(&self) -> Option<&Path> {
         match self {
             Self::Path(path) | Self::Picked(path) => Some(path),
             Self::Pasted(_) => None,
         }
     }
+}
+
+/// Have the node remove the blobs of `media`, attachments the user added and will not send,
+/// unless something stored names them (`api::discard_blobs`).
+fn discard(media: Vec<MediaAttachment>, cx: &mut App) {
+    let hashes: Vec<BlobHash> = media
+        .into_iter()
+        .flat_map(|attachment| {
+            let poster = attachment.poster.map(|poster| poster.hash);
+            std::iter::once(attachment.hash).chain(poster)
+        })
+        .collect();
+    if hashes.is_empty() {
+        return;
+    }
+    let call =
+        Node::global(cx).call(|state| async move { api::discard_blobs(&state, hashes).await });
+    cx.background_spawn(async move {
+        if let Err(e) = call.await {
+            log::warn!("discarding attachments: {e}");
+        }
+    })
+    .detach();
 }
 
 /// Remove, on a background thread, the copy of a file the user picked, once it is added or
@@ -69,12 +94,13 @@ pub fn remove_picked_copy(path: PathBuf, executor: &BackgroundExecutor) {
 }
 
 impl Attachments {
-    pub fn new(cache: Entity<Cache>) -> Self {
+    pub fn new(cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
         Self {
             cache,
             media: Vec::new(),
             uploading: 0,
             error: None,
+            _release: cx.on_release(|this, cx| discard(std::mem::take(&mut this.media), cx)),
         }
     }
 
@@ -87,10 +113,18 @@ impl Attachments {
         self.uploading > 0
     }
 
+    /// Leave out the attachments, which were sent.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.media.clear();
         self.error = None;
         cx.notify();
+    }
+
+    /// Leave out the attachments and remove them from the blob store: they will not be
+    /// sent.
+    pub fn discard(&mut self, cx: &mut Context<Self>) {
+        discard(std::mem::take(&mut self.media), cx);
+        self.clear(cx);
     }
 
     /// Ask the user for files and add them.
@@ -157,7 +191,7 @@ impl Attachments {
         cx.spawn(async move |this, cx| {
             for source in sources {
                 let picked = source.picked().map(Path::to_path_buf);
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                #[cfg(not(target_os = "ios"))]
                 let path = source.path().map(Path::to_path_buf);
                 let added = node
                     .call(move |state| async move {
@@ -169,7 +203,7 @@ impl Attachments {
                         }
                     })
                     .await;
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                #[cfg(not(target_os = "ios"))]
                 let added = match (added, path) {
                     (Ok(attachment), Some(path)) if attachment.mime_type.starts_with("video/") => {
                         Ok(with_poster(attachment, path, &node, cx).await)
@@ -202,7 +236,7 @@ impl Attachments {
 
 /// `attachment` with the poster of its video at `path`, or without one when none can be
 /// made: the video is sent all the same.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 async fn with_poster(
     mut attachment: MediaAttachment,
     path: PathBuf,
@@ -296,7 +330,8 @@ impl Render for Attachments {
                         .ghost()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if ix < this.media.len() {
-                                this.media.remove(ix);
+                                let removed = this.media.remove(ix);
+                                discard(vec![removed], cx);
                                 cx.notify();
                             }
                         })),
@@ -329,11 +364,32 @@ mod tests {
     use gpui_kit::{AppContext, TestAppContext};
 
     #[gpui_kit::test]
+    fn a_removed_attachment_leaves_the_blob_store(cx: &mut TestAppContext) {
+        let node = TestNode::start(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = png_file(dir.path());
+        let attachments = cx.new(|cx| Attachments::new(cx.new(Cache::new), cx));
+        attachments.update(cx, |attachments, cx| attachments.add_paths(vec![path], cx));
+        wait_until(cx, |cx| {
+            attachments.read_with(cx, |a, _| a.media.len() == 1)
+        });
+        let stored = |node: &TestNode| {
+            node.run(|state| async move { api::get_media_usage(&state).await })
+                .files
+        };
+        assert_eq!(stored(&node), 1);
+
+        attachments.update(cx, |attachments, cx| attachments.discard(cx));
+        // The next cleanup removes it, within seconds.
+        wait_until(cx, |_| stored(&node) == 0);
+    }
+
+    #[gpui_kit::test]
     fn attachments_stop_at_the_limit(cx: &mut TestAppContext) {
         let _node = TestNode::start(cx);
         let dir = tempfile::tempdir().unwrap();
         let path = png_file(dir.path());
-        let attachments = cx.new(|cx| Attachments::new(cx.new(Cache::new)));
+        let attachments = cx.new(|cx| Attachments::new(cx.new(Cache::new), cx));
         attachments.update(cx, |attachments, cx| {
             attachments.add_paths(vec![path.clone(); MAX_MEDIA_COUNT + 1], cx)
         });

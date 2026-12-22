@@ -287,7 +287,7 @@ async fn mirror_serves_a_followed_public_author() {
     assert_eq!(profile.visibility, Visibility::Public);
     // No interaction was sent, and the like the mirror lacks was kept.
     let likes: Vec<Id> = requester
-        .get_interactions_paged(&author.pubkey, 10, 0)
+        .get_interactions_paged(&author.pubkey, 10, None)
         .await
         .unwrap()
         .into_iter()

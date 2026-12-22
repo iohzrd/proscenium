@@ -9,7 +9,7 @@
 //! rectangle of valid pixels; they are not converted, rotated or cropped here.
 
 use super::jni::{self as jni_helpers, JniExt};
-use jni::objects::{JByteBuffer, JObject, JValue};
+use jni::objects::{JByteBuffer, JIntArray, JObject, JValue};
 use jni::refs::Global;
 use jni::signature::MethodSignature;
 use jni::strings::JNIStr;
@@ -139,6 +139,60 @@ pub fn open(
             Err(error)
         }
     }
+}
+
+/// A frame of the video at `path`, for its poster: the sync frame nearest `at`, or halfway
+/// through a shorter video, turned as the video is to be shown and fitted to `max_width` by
+/// `max_height`. Returns its width, its height and its pixels as RGBA, row by row. This
+/// blocks while the frame is decoded, so it must not run on the thread of GPUI's event
+/// loop.
+pub fn poster_frame(
+    path: &Path,
+    at: Duration,
+    max_width: u32,
+    max_height: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
+    let argb = jni_helpers::with_env(|env| {
+        let class = jni_helpers::find_app_class(env, HELPER_CLASS)?;
+        let path = env.new_string(path).e()?;
+        let picture = env
+            .call_static_method(
+                &class,
+                jni::jni_str!("posterFrame"),
+                jni::jni_sig!("(Ljava/lang/String;JII)[I"),
+                &[
+                    JValue::Object(&path),
+                    JValue::Long(i64::try_from(at.as_micros()).unwrap_or(i64::MAX)),
+                    JValue::Int(i32::try_from(max_width).unwrap_or(i32::MAX)),
+                    JValue::Int(i32::try_from(max_height).unwrap_or(i32::MAX)),
+                ],
+            )
+            .and_then(|value| value.l())
+            .map_err(|error| caught(env, error))?;
+        let picture = env.cast_local::<JIntArray>(picture).e()?;
+        let mut argb = vec![0; picture.len(env).e()?];
+        picture.get_region(env, 0, &mut argb).e()?;
+        Ok(argb)
+    })?;
+    let (width, height) = match argb[..] {
+        [width, height, ..] => (width as u32, height as u32),
+        _ => return Err("the frame came without its size".into()),
+    };
+    let pixels = &argb[2..];
+    if pixels.len() as u64 != u64::from(width) * u64::from(height) {
+        return Err("the frame's size does not match its pixels".into());
+    }
+    let rgba = pixels
+        .iter()
+        .flat_map(|&pixel| {
+            let [a, r, g, b] = (pixel as u32).to_be_bytes();
+            [r, g, b, a]
+        })
+        .collect();
+    Ok((width, height, rgba))
 }
 
 /// The message of the Java exception behind `error`, else `error` itself.

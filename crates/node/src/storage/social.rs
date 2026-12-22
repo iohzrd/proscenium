@@ -30,6 +30,10 @@ pub struct CachedRemoteSocial {
     pub fetched_at: Option<u64>,
 }
 
+/// Follower rows past which `record_gossip_follower` records a new follower only in place
+/// of another.
+pub(crate) const MAX_GOSSIP_FOLLOWERS: i64 = 10_000;
+
 impl Storage {
     /// Visibility stored in the profile row of `pubkey`.
     ///
@@ -211,6 +215,54 @@ impl Storage {
         let is_new = Self::upsert_follower_tx(&mut tx, me, pubkey, now).await?;
         tx.commit().await?;
         Ok(is_new)
+    }
+
+    /// Record `pubkey`, a neighbor on the own feed topic whose identity verified, as an
+    /// online follower of `me`, as `upsert_follower` does. Anyone can join the topic of a
+    /// Public user, so at `MAX_GOSSIP_FOLLOWERS` follower rows a new follower takes the
+    /// place of the offline follower seen longest ago whom `me` neither approved nor
+    /// follows, whose identity is then deleted if nothing else refers to it; with no such
+    /// follower it is not recorded. Returns `None` if not recorded, else whether no
+    /// follower row existed before.
+    pub async fn record_gossip_follower(
+        &self,
+        me: &Pubkey,
+        pubkey: &Pubkey,
+        now: u64,
+    ) -> Result<Option<bool>, AppError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (known, followers): (bool, i64) = sqlx::query_as(
+            "SELECT
+                EXISTS(SELECT 1 FROM social_graph
+                    WHERE follower=?1 AND followee=?2 AND first_seen IS NOT NULL),
+                (SELECT COUNT(*) FROM social_graph WHERE followee=?2 AND first_seen IS NOT NULL)",
+        )
+        .bind(pubkey)
+        .bind(me)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !known && followers >= MAX_GOSSIP_FOLLOWERS {
+            let evicted: Option<Pubkey> = sqlx::query_scalar(
+                "SELECT s.follower FROM social_graph s
+                 WHERE s.followee=?1 AND s.first_seen IS NOT NULL AND s.is_online=0
+                   AND NOT EXISTS (SELECT 1 FROM follow_requests r
+                       WHERE r.pubkey=s.follower AND r.status='approved')
+                   AND NOT EXISTS (SELECT 1 FROM social_graph f
+                       WHERE f.follower=?1 AND f.followee=s.follower AND f.state='active')
+                 ORDER BY s.last_seen ASC, s.follower ASC LIMIT 1",
+            )
+            .bind(me)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(evicted) = evicted else {
+                return Ok(None);
+            };
+            Self::delete_follower_tx(&mut tx, me, &evicted).await?;
+            super::peer_identities::delete_unreferenced_identities_tx(&mut tx, &[evicted]).await?;
+        }
+        let is_new = Self::upsert_follower_tx(&mut tx, me, pubkey, now).await?;
+        tx.commit().await?;
+        Ok(Some(is_new))
     }
 
     /// Delete the row that records `pubkey` as a follower of `me`.

@@ -4,21 +4,66 @@
 //! platforms implement and the vendored gpui-mobile implements on Android.
 //!
 //! The tag of a message's notification names its conversation, so a newer message from
-//! the same peer replaces it where the platform supports that (Android).
+//! the same peer replaces it where the platform supports that (Android). A tap on a
+//! notification opens the conversation or the post it is about (`Subject`).
 
+use crate::app::{open_conversation, open_thread};
 use crate::bridge::Node;
 use crate::translate::tr;
 use gpui_kit::{App, SystemNotification};
 use node::api;
-use protocol::{Post, Pubkey, StoredMessage, short_id, truncate_chars};
+use protocol::{Id, Post, Pubkey, StoredMessage, short_id, truncate_chars};
 
 /// Most characters of a message or post that a notification shows.
 const BODY_CHARS: usize = 100;
 
+/// What a notification is about, which its tag names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Subject {
+    /// The conversation with this user.
+    Conversation(Pubkey),
+    /// This post.
+    Post(Id),
+}
+
+impl Subject {
+    fn tag(&self) -> String {
+        match self {
+            Subject::Conversation(peer) => format!("{MESSAGE_TAG}{peer}"),
+            Subject::Post(id) => format!("{MENTION_TAG}{id}"),
+        }
+    }
+
+    fn from_tag(tag: &str) -> Option<Self> {
+        if let Some(peer) = tag.strip_prefix(MESSAGE_TAG) {
+            return peer.parse().ok().map(Subject::Conversation);
+        }
+        tag.strip_prefix(MENTION_TAG)?
+            .parse()
+            .ok()
+            .map(Subject::Post)
+    }
+
+    /// Show it.
+    fn open(self, cx: &mut App) {
+        match self {
+            Subject::Conversation(peer) => open_conversation(peer, cx),
+            Subject::Post(id) => open_thread(id, cx),
+        }
+    }
+}
+
+const MESSAGE_TAG: &str = "message-";
+const MENTION_TAG: &str = "mention-";
+
 /// Give the platform the app's identity, which notifications need, and on Android ask for
-/// the permission to post them.
+/// the permission to post them. A tap on a notification opens what it is about.
 pub fn init(cx: &mut App) {
     cx.set_app_identity(crate::APP_ID, crate::APP_NAME);
+    cx.on_system_notification_response(|response, cx| match Subject::from_tag(&response.tag) {
+        Some(subject) => subject.open(cx),
+        None => log::warn!("a tap on an unknown notification: {}", response.tag),
+    });
     #[cfg(target_os = "android")]
     cx.spawn(async move |cx| {
         match gpui_mobile::android::notifications::request_permission().await {
@@ -40,14 +85,14 @@ pub fn message(from: Pubkey, message: &StoredMessage, stranger: bool, cx: &mut A
     } else {
         excerpt(&message.content, &tr!("Sent a message"))
     };
-    let tag = format!("message-{from}");
+    let tag = Subject::Conversation(from.clone()).tag();
     show(from, |name| name, tag, body, cx);
 }
 
 /// Notify of `post`, which mentions the user.
 pub fn mention(post: &Post, cx: &mut App) {
     let body = excerpt(&post.content, &tr!("Mentioned you in a post"));
-    let tag = format!("mention-{}", post.id);
+    let tag = Subject::Post(post.id.clone()).tag();
     show(
         post.author.clone(),
         |name| tr!("{name} mentioned you", name = name).to_string(),
@@ -273,5 +318,42 @@ mod tests {
         assert_eq!(shown(cx)[5].2, "After");
         let seen = format!("mention-{}", id("p3"));
         assert!(!shown(cx).iter().any(|(tag, ..)| *tag == seen));
+    }
+
+    #[gpui_kit::test]
+    fn a_tap_on_a_notification_opens_what_it_is_about(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let window = active_app(cx, &mut node);
+        let post = node.run(|state| async move {
+            api::create_post(&state, api::NewPost::text("Hello @Tess")).await
+        });
+        let stranger = pk("stranger");
+        node.emit(received(&stranger, "Hi", false, true));
+        wait_until(cx, |cx| shown(cx).len() == 1);
+        let tap = |tag: String, cx: &mut TestAppContext| {
+            cx.simulate_system_notification_response(gpui_kit::SystemNotificationResponse {
+                tag: tag.into(),
+                action_id: None,
+            });
+            cx.run_until_parked();
+        };
+
+        tap(shown(cx)[0].0.clone(), cx);
+        wait_until(cx, |cx| shows(window, "dm-peer", cx));
+
+        tap(Subject::Post(post.id.clone()).tag(), cx);
+        wait_until(cx, |cx| shows(window, &format!("text-{}", post.id), cx));
+        // An unknown tag opens nothing.
+        tap("other".into(), cx);
+    }
+
+    #[test]
+    fn tags_name_their_subject() {
+        for subject in [Subject::Conversation(pk("peer")), Subject::Post(id("p1"))] {
+            assert_eq!(Subject::from_tag(&subject.tag()), Some(subject));
+        }
+        assert_eq!(Subject::from_tag("message-nonsense"), None);
+        assert_eq!(Subject::from_tag("other"), None);
     }
 }

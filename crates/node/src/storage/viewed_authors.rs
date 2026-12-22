@@ -105,11 +105,15 @@ impl Storage {
         if author == me || self.is_following(me, author).await? {
             return Ok(0);
         }
-        let posts = self.delete_posts_by_author(author).await?;
-        sqlx::query("DELETE FROM interactions WHERE author=?1")
-            .bind(author)
-            .execute(&self.pool)
-            .await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let posts = Self::delete_posts_by_author_in(&mut tx, author).await?;
+        Self::delete_interactions_by_author_in(&mut tx, author).await?;
+        super::peer_identities::delete_unreferenced_identities_tx(
+            &mut tx,
+            std::slice::from_ref(author),
+        )
+        .await?;
+        tx.commit().await?;
         Ok(posts)
     }
 }

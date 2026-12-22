@@ -38,6 +38,9 @@ pub(super) fn has_audio_connection(
     listening || speaking
 }
 
+/// Listener connections of the devices of one user served at the same time.
+const MAX_LISTENER_CONNS_PER_USER: usize = 2;
+
 impl ActiveStage {
     /// Broadcast a control message signed by this node. A send failure is logged.
     pub(super) async fn broadcast(&self, control: StageControl) {
@@ -61,14 +64,23 @@ impl ActiveStage {
             return;
         }
         match incoming.kind {
-            ConnKind::Listener => self.admit_listener(incoming, conn_id),
+            ConnKind::Listener => {
+                // The hello is a signed `Presence`: a listener is a participant, so the
+                // participant limit bounds the listeners too.
+                self.handle_presence(incoming.master_pubkey.clone()).await;
+                if !self.participants.contains_key(&incoming.master_pubkey) {
+                    incoming.conn.close(CLOSE_FULL.into(), b"full");
+                    return;
+                }
+                self.admit_listener(incoming, conn_id)
+            }
             ConnKind::Speaker => self.admit_speaker(incoming, conn_id).await,
         }
     }
 
     /// Serve the mixed stream to a listener connection.
-    /// One connection per NodeId (a new one replaces the old one), at most `capacity` in
-    /// total.
+    /// One connection per NodeId (a new one replaces the old one), at most
+    /// `MAX_LISTENER_CONNS_PER_USER` of the devices of one user and `capacity` in total.
     fn admit_listener(&mut self, incoming: IncomingAudio, conn_id: u64) {
         let IncomingAudio {
             conn,
@@ -86,7 +98,12 @@ impl ActiveStage {
             old.cancel.cancel();
             old.conn.close(CLOSE_REPLACED.into(), b"replaced");
         }
-        if server.conns.len() >= server.capacity {
+        let of_user = server
+            .conns
+            .values()
+            .filter(|listener| listener.master_pubkey == master_pubkey)
+            .count();
+        if server.conns.len() >= server.capacity || of_user >= MAX_LISTENER_CONNS_PER_USER {
             log::info!(
                 "[stage] rejected listener {}: no free slot",
                 short_id(&node_id)

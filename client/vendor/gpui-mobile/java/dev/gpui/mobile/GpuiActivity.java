@@ -126,6 +126,15 @@ public class GpuiActivity extends GpuiInputActivity {
         super.onNewIntent(intent);
         setIntent(intent);
 
+        String tag = intent.getStringExtra(GpuiNotifications.EXTRA_TAG);
+        if (tag != null) {
+            try {
+                nativeOnNotificationTapped(tag);
+            } catch (UnsatisfiedLinkError e) {
+                Log.w("GpuiActivity", "nativeOnNotificationTapped not available yet");
+            }
+        }
+
         Uri data = intent.getData();
         if (data != null) {
             String url = data.toString();
@@ -171,4 +180,5 @@ public class GpuiActivity extends GpuiInputActivity {
      * JNI bridge to notify Rust of an incoming deeplink URL.
      */
     private static native void nativeOnDeepLink(String url);
+    private static native void nativeOnNotificationTapped(String tag);
 }

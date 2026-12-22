@@ -21,6 +21,12 @@ public final class GpuiNotifications {
     private static final int ID = 0;
     /** The name of the app's own drawable for the status bar, if it has one. */
     private static final String SMALL_ICON = "ic_notification";
+    /**
+     * The extra of the intent a tap on a notification opens the app with: the
+     * notification's tag, which the native side reports to GPUI's
+     * {@code on_system_notification_response}.
+     */
+    public static final String EXTRA_TAG = "dev.gpui.mobile.NOTIFICATION_TAG";
 
     /**
      * The icon of the app's notifications in the status bar: its drawable
@@ -32,7 +38,7 @@ public final class GpuiNotifications {
         return icon != 0 ? icon : android.R.drawable.ic_dialog_info;
     }
 
-    /** Post a notification that reopens the app when tapped. */
+    /** Post a notification that reopens the app when tapped, telling it the tag. */
     public static void show(Activity activity, String tag, String title, String body) {
         NotificationManager manager = activity.getSystemService(NotificationManager.class);
         if (manager == null) {
@@ -43,8 +49,11 @@ public final class GpuiNotifications {
                 CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_DEFAULT));
         Intent open = new Intent(activity, activity.getClass())
                 .setAction(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER);
-        PendingIntent onTap = PendingIntent.getActivity(activity, 0, open,
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .putExtra(EXTRA_TAG, tag);
+        // Pending intents that differ only in their extras are one: the request code
+        // keeps each tag's apart.
+        PendingIntent onTap = PendingIntent.getActivity(activity, tag.hashCode(), open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification notification = new Notification.Builder(activity, CHANNEL_ID)
                 .setSmallIcon(smallIcon(activity))

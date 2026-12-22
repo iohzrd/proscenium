@@ -18,6 +18,7 @@ use command::ActorSender;
 pub use command::StageActorHandle;
 pub(crate) use command::StageCommand;
 
+use crate::conn_limit::PerNodeLimit;
 use crate::error::AppError;
 use crate::gossip::GossipService;
 use crate::host::{AppEvent, Host};
@@ -28,6 +29,7 @@ use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh_gossip::Gossip;
 use state::{ActiveStage, Moderation};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 
@@ -76,7 +78,17 @@ pub(super) struct StageActor {
     /// Source of connection ids and mixer input ids. Never reused, so a late
     /// `*ConnClosed` command cannot match a newer connection.
     next_conn_id: u64,
+    /// Incoming connections whose hello is being read (`MAX_PENDING_HELLOS`).
+    hellos: Arc<tokio::sync::Semaphore>,
+    /// Those of each remote node (`MAX_PENDING_HELLOS_PER_NODE`).
+    node_hellos: Arc<PerNodeLimit<iroh::EndpointId>>,
 }
+
+/// Incoming audio connections whose hello is read at the same time; others are closed.
+/// Each read takes at most a few seconds (`pipeline::IO_TIMEOUT`).
+const MAX_PENDING_HELLOS: usize = 32;
+/// Incoming audio connections of one remote node whose hello is read at the same time.
+const MAX_PENDING_HELLOS_PER_NODE: usize = 2;
 
 impl StageActor {
     async fn run(mut self) {
@@ -289,10 +301,19 @@ impl StageActor {
             conn.close(CLOSE_REJECTED.into(), b"not accepting connections");
             return;
         };
+        let Some(node_slot) = self.node_hellos.try_acquire(&conn.remote_id()) else {
+            conn.close(CLOSE_REJECTED.into(), b"busy");
+            return;
+        };
+        let Ok(permit) = self.hellos.clone().try_acquire_owned() else {
+            conn.close(CLOSE_REJECTED.into(), b"busy");
+            return;
+        };
         let stage_id = stage.stage_id.clone();
         let cancel = stage.cancel.child_token();
         let cmd_tx = self.cmd_tx();
         tokio::spawn(async move {
+            let _slots = (node_slot, permit);
             let closer = conn.clone();
             let accepted = tokio::select! {
                 _ = cancel.cancelled() => return,
@@ -441,6 +462,8 @@ impl StageHandler {
             active: None,
             offer_relay,
             next_conn_id: 0,
+            hellos: Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_HELLOS)),
+            node_hellos: Arc::new(PerNodeLimit::new(MAX_PENDING_HELLOS_PER_NODE)),
         };
         tokio::spawn(actor.run());
         Self {

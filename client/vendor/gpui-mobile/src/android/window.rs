@@ -1501,6 +1501,10 @@ impl PlatformWindow for AndroidPlatformWindow {
         self.input_handler.borrow_mut().take()
     }
 
+    fn set_text_input_configuration(&mut self, configuration: gpui::TextInputConfiguration) {
+        super::jni::set_keyboard_action(configuration.input_action);
+    }
+
     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
         // Drop the old adapter first: its drop (uninstalling the delegate) and the new
         // adapter's install are both posted to the UI thread, in this order. A new adapter

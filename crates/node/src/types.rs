@@ -45,6 +45,16 @@ pub struct PostCounts {
     pub reposted_by_me: bool,
 }
 
+/// What a post card shows of a post besides the post: `api::get_engagement`.
+#[derive(Debug, Clone)]
+pub struct PostEngagement {
+    pub id: Id,
+    pub counts: PostCounts,
+    pub bookmarked: bool,
+    /// The post is kept after its author deleted it (`api::is_post_deleted`).
+    pub deleted: bool,
+}
+
 /// A stored notification.
 #[derive(Debug, Clone)]
 pub struct Notification {

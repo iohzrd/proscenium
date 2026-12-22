@@ -8,8 +8,17 @@ impl Storage {
     /// Insert or replace the profile stored under `pubkey`.
     /// An existing row is replaced only if `(updated_at, signature)` of `profile` is greater
     /// than the stored pair, so two profiles with the same `updated_at` leave the same row
-    /// whatever their arrival order. Returns `true` if a row was written.
+    /// whatever their arrival order. An avatar the new profile replaces is marked for
+    /// removal unless something else stored names it
+    /// (`mark_unreferenced_media_for_removal`). Returns `true` if a row was written.
     pub async fn save_profile(&self, pubkey: &Pubkey, profile: &Profile) -> Result<bool, AppError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let old_avatar: Option<String> =
+            sqlx::query_scalar("SELECT avatar_hash FROM profiles WHERE pubkey=?1")
+                .bind(pubkey)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
         let result = sqlx::query(
             "INSERT INTO profiles (pubkey, display_name, bio, avatar_hash, avatar_ticket, visibility, signature, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -26,9 +35,14 @@ impl Storage {
         .bind(profile.visibility.to_string())
         .bind(&profile.signature)
         .bind(profile.updated_at as i64)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(result.rows_affected() > 0)
+        let written = result.rows_affected() > 0;
+        if written && let Some(old) = old_avatar {
+            Self::mark_unreferenced_media_for_removal(&mut tx, &[old]).await?;
+        }
+        tx.commit().await?;
+        Ok(written)
     }
 
     /// Record that a device of `pubkey` sent its profile with Public visibility at `now`,
@@ -61,23 +75,41 @@ impl Storage {
         .bind(pubkey)
         .fetch_optional(&self.pool)
         .await?;
-        match row {
-            Some(row) => {
-                // An unknown stored value is an error; it is not read as `Public`.
-                let vis_str: String = row.get(4);
-                let visibility: Visibility = vis_str.parse().map_err(AppError::Other)?;
-                Ok(Some(Profile {
-                    display_name: row.get(0),
-                    bio: row.get(1),
-                    avatar_hash: row.get(2),
-                    avatar_ticket: row.get(3),
-                    visibility,
-                    updated_at: row.get::<i64, _>(6) as u64,
-                    signature: row.get(5),
-                }))
-            }
-            None => Ok(None),
+        row.map(|row| profile_from_row(&row, 0)).transpose()
+    }
+
+    /// The stored profile of each user in `pubkeys`, if any, and whether the user is
+    /// blocked, in one query. The order follows `pubkeys`; a repeated pubkey is returned
+    /// once.
+    pub async fn get_profiles(
+        &self,
+        pubkeys: &[Pubkey],
+    ) -> Result<Vec<(Pubkey, Option<Profile>, bool)>, AppError> {
+        if pubkeys.is_empty() {
+            return Ok(Vec::new());
         }
+        let rows = sqlx::query(
+            "SELECT p.display_name, p.bio, p.avatar_hash, p.avatar_ticket, p.visibility,
+                    p.signature, p.updated_at, t.value, p.pubkey IS NOT NULL,
+                    EXISTS(SELECT 1 FROM moderation
+                        WHERE pubkey=t.value AND kind='block' AND state='active')
+             FROM (SELECT value, MIN(key) AS first FROM json_each(?1) GROUP BY value) t
+             LEFT JOIN profiles p ON p.pubkey=t.value
+             ORDER BY t.first",
+        )
+        .bind(serde_json::to_string(pubkeys)?)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                let profile = if row.get::<bool, _>(8) {
+                    Some(profile_from_row(row, 0)?)
+                } else {
+                    None
+                };
+                Ok((row.get(7), profile, row.get(9)))
+            })
+            .collect()
     }
 
     /// Number of follower rows `get_followers(me)` returns, without loading them.
@@ -90,4 +122,21 @@ impl Storage {
         .await?;
         Ok(count as u64)
     }
+}
+
+/// The profile in the seven columns of `row` from `first` on: display name, bio, avatar
+/// hash, avatar ticket, visibility, signature and update time.
+fn profile_from_row(row: &sqlx::sqlite::SqliteRow, first: usize) -> Result<Profile, AppError> {
+    // An unknown stored value is an error; it is not read as `Public`.
+    let visibility: String = row.get(first + 4);
+    let visibility: Visibility = visibility.parse().map_err(AppError::Other)?;
+    Ok(Profile {
+        display_name: row.get(first),
+        bio: row.get(first + 1),
+        avatar_hash: row.get(first + 2),
+        avatar_ticket: row.get(first + 3),
+        visibility,
+        updated_at: row.get::<i64, _>(first + 6) as u64,
+        signature: row.get(first + 5),
+    })
 }

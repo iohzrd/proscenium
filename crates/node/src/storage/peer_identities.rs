@@ -14,10 +14,14 @@ pub enum AnnouncementOutcome {
 }
 
 /// Delete the cached device list, NodeId mappings and profile of each identity in
-/// `pubkeys` that nothing else refers to: no row of `social_graph`, `dm_conversations` or
-/// `follow_requests`, and no stored post or interaction of it. Used when the pending
-/// follow request of an identity is evicted or expires, so requests from generated
-/// identities leave no rows behind.
+/// `pubkeys` that nothing else refers to: no follow or follower row (one that ended counts
+/// too, so the profile of a user just unfollowed still syncs and says why it is refused), no
+/// conversation, follow request, mute or block, no notification of it, and no stored post
+/// or interaction of it or post replying to or quoting one of its posts; and mark the
+/// avatar of a deleted profile for removal unless something else names it
+/// (`mark_unreferenced_media_for_removal`). Used when the pending follow request of an
+/// identity is evicted or expires, so requests from generated identities leave no rows
+/// behind, and when a conversation or the content of a user is deleted.
 pub(super) async fn delete_unreferenced_identities_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     pubkeys: &[Pubkey],
@@ -31,8 +35,20 @@ pub(super) async fn delete_unreferenced_identities_tx(
                  WHERE s.follower = j.value OR s.followee = j.value)
            AND NOT EXISTS (SELECT 1 FROM dm_conversations c WHERE c.peer_pubkey = j.value)
            AND NOT EXISTS (SELECT 1 FROM follow_requests r WHERE r.pubkey = j.value)
+           AND NOT EXISTS (SELECT 1 FROM moderation m
+                 WHERE m.pubkey = j.value AND m.state = 'active')
+           AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.actor = j.value)
            AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.author = j.value)
+           AND NOT EXISTS (SELECT 1 FROM posts p
+                 WHERE p.reply_to_author = j.value OR p.quote_of_author = j.value)
            AND NOT EXISTS (SELECT 1 FROM interactions i WHERE i.author = j.value)";
+    let avatars: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT avatar_hash FROM profiles
+         WHERE avatar_hash IS NOT NULL AND pubkey IN ({unreferenced})"
+    )))
+    .bind(&json)
+    .fetch_all(&mut **tx)
+    .await?;
     for table in [
         "peer_transports WHERE master_pubkey",
         "peer_device_announcements WHERE master_pubkey",
@@ -45,10 +61,20 @@ pub(super) async fn delete_unreferenced_identities_tx(
         .execute(&mut **tx)
         .await?;
     }
+    Storage::mark_unreferenced_media_for_removal(tx, &avatars).await?;
     Ok(())
 }
 
 impl Storage {
+    /// Delete what is cached of the identity `pubkey` if nothing refers to it
+    /// (`delete_unreferenced_identities_tx`).
+    pub async fn forget_unreferenced_identity(&self, pubkey: &Pubkey) -> Result<(), AppError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        delete_unreferenced_identities_tx(&mut tx, std::slice::from_ref(pubkey)).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Store a device announcement that passed `verify_linked_devices_announcement`.
     ///
     /// The announcement replaces the cached one of its master pubkey only under the rule of

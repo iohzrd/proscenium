@@ -28,16 +28,16 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Size, TitleBar, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Decorations, Div, Entity, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, PromptLevel, Rems, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, WeakEntity, Window,
-    div, prelude::FluentBuilder, rems,
+    AnyElement, App, AppContext, ClickEvent, Context, Decorations, Div, Entity, EntityId,
+    FontWeight, Global, InteractiveElement, IntoElement, ParentElement, PromptLevel, Rems, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt,
+    WeakEntity, Window, div, prelude::FluentBuilder, rems,
 };
 use node::api;
 use node::host::AppEvent;
 use node::types::{CallEvent, CallState, NodeStatus};
 use protocol::{Id, MediaAttachment, Post, Pubkey, short_id};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -52,6 +52,9 @@ const TAB_BAR_HEIGHT: Rems = rems(3.5);
 
 /// Most pages kept for going back.
 const MAX_HISTORY: usize = 20;
+/// Delay of a reload of the shown posts' engagement after an event that names no post: a
+/// sync sends many such events in a row.
+const ENGAGEMENT_RELOAD_DELAY: Duration = Duration::from_millis(500);
 
 /// How often the node's status is read again.
 const STATUS_INTERVAL: Duration = Duration::from_secs(10);
@@ -320,6 +323,10 @@ pub struct AppView {
     page: Page,
     /// The pages to go back to, the latest last.
     history: Vec<Page>,
+    /// Pages of posts that posts arrived for while they were hidden: read again once shown.
+    stale_pages: HashSet<EntityId>,
+    /// A scheduled reload of the shown posts' engagement.
+    engagement_reload: Option<Task<()>>,
     cache: Entity<Cache>,
     feed: Entity<FeedView>,
     search: Entity<SearchView>,
@@ -413,6 +420,8 @@ impl AppView {
         let this = Self {
             page: Page::Feed,
             history: Vec::new(),
+            stale_pages: HashSet::new(),
+            engagement_reload: None,
             lightbox: None,
             focus_lightbox: false,
             scanner: None,
@@ -682,6 +691,14 @@ impl AppView {
         let shown = matches!(self.page, Page::Activity);
         self.activity
             .update(cx, |activity, cx| activity.set_shown(shown, cx));
+        if let Some(id) = self.posts_page(&self.page)
+            && self.stale_pages.remove(&id)
+        {
+            self.refresh_page(cx);
+        }
+        let shown = self.shown_post_ids(cx);
+        self.cache
+            .update(cx, |cache, cx| cache.load_stale_engagement(shown, cx));
         // Follows, mutes and blocks change on profiles too.
         match self.page {
             Page::Follows => self.follows.update(cx, |follows, cx| follows.reload(cx)),
@@ -750,19 +767,72 @@ impl AppView {
         }
     }
 
-    /// Read the shown posts again after posts arrived.
+    /// Read the shown posts again after posts arrived, and the other pages of posts once
+    /// they are shown again.
     fn refresh_posts(&mut self, cx: &mut Context<Self>) {
-        self.feed.update(cx, |feed, cx| feed.refresh(cx));
-        self.cache.update(cx, |cache, cx| {
-            cache.reload_engagement(cx);
-            cache.reload_missing(cx);
-        });
-        for profile in self.profiles() {
-            profile.update(cx, |profile, cx| profile.refresh(cx));
+        self.refresh_page(cx);
+        self.cache.update(cx, |cache, cx| cache.reload_missing(cx));
+        let shown = self.posts_page(&self.page);
+        let hidden: HashSet<EntityId> = std::iter::once(&Page::Feed)
+            .chain(&self.history)
+            .filter_map(|page| self.posts_page(page))
+            .filter(|id| Some(*id) != shown)
+            .collect();
+        // Pages no longer in the history are gone.
+        self.stale_pages.retain(|id| hidden.contains(id));
+        self.stale_pages.extend(hidden);
+        self.reload_engagement(cx);
+    }
+
+    /// The view of `page` if it is one of the pages of posts that are read again after
+    /// posts arrived (`refresh_page`).
+    fn posts_page(&self, page: &Page) -> Option<EntityId> {
+        match page {
+            Page::Feed => Some(self.feed.entity_id()),
+            Page::Profile(profile) => Some(profile.entity_id()),
+            Page::Thread(thread) => Some(thread.entity_id()),
+            _ => None,
         }
-        for thread in self.threads() {
-            thread.update(cx, |thread, cx| thread.refresh(cx));
+    }
+
+    /// Read the posts of the page shown again.
+    fn refresh_page(&mut self, cx: &mut Context<Self>) {
+        match self.page.clone() {
+            Page::Feed => self.feed.update(cx, |feed, cx| feed.refresh(cx)),
+            Page::Profile(profile) => profile.update(cx, |profile, cx| profile.refresh(cx)),
+            Page::Thread(thread) => thread.update(cx, |thread, cx| thread.refresh(cx)),
+            _ => {}
         }
+    }
+
+    /// The ids of the posts the page shows (`PostList::shown_ids`).
+    fn shown_post_ids(&self, cx: &App) -> Vec<Id> {
+        match &self.page {
+            Page::Feed => self.feed.read(cx).posts().shown_ids(),
+            Page::Search => self.search.read(cx).posts().shown_ids(),
+            Page::Profile(profile) => profile.read(cx).posts().shown_ids(),
+            Page::Thread(thread) => thread.read(cx).posts().shown_ids(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Load the engagement of the shown posts again, and that of the others once they are
+    /// shown, after an event that may have changed any post's. Reloads requested within
+    /// `ENGAGEMENT_RELOAD_DELAY` of each other run once.
+    fn reload_engagement(&mut self, cx: &mut Context<Self>) {
+        if self.engagement_reload.is_some() {
+            return;
+        }
+        let timer = cx.background_executor().timer(ENGAGEMENT_RELOAD_DELAY);
+        self.engagement_reload = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.engagement_reload = None;
+                let shown = this.shown_post_ids(cx);
+                this.cache
+                    .update(cx, |cache, cx| cache.reload_engagement(shown, cx));
+            });
+        }));
     }
 
     fn apply(&mut self, event: AppEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -783,10 +853,7 @@ impl AppView {
                     cache.load_engagement([interaction.target_post_id], cx)
                 });
             }
-            AppEvent::InteractionDeleted { .. } => {
-                self.cache
-                    .update(cx, |cache, cx| cache.reload_engagement(cx));
-            }
+            AppEvent::InteractionDeleted { .. } => self.reload_engagement(cx),
             AppEvent::ProfileUpdated(pubkey) => {
                 self.cache
                     .update(cx, |cache, cx| cache.reload_profile(pubkey, cx));
@@ -1666,6 +1733,47 @@ pub mod tests {
         cx.update(go_back);
         cx.run_until_parked();
         app.read_with(cx, |app, _| assert!(matches!(app.page, Page::Messages)));
+    }
+
+    #[gpui_kit::test]
+    fn a_hidden_feed_is_read_again_once_shown(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let peer = TestNode::start_peer();
+        node.set_profile("Tess");
+        peer.set_profile("Bea");
+        node.befriend(&peer);
+        let (window, app) = open(cx, node.take_events());
+        let feed_ids = |cx: &mut TestAppContext| {
+            app.read_with(cx, |app, cx| {
+                let feed = app.feed.read(cx);
+                let posts = feed.posts();
+                posts
+                    .posts()
+                    .iter()
+                    .map(|p| p.id.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        cx.update(|cx| open_profile(node.pubkey(), cx));
+        wait_until(cx, |cx| shows(window, "profile-name", cx));
+
+        let post = peer.run(|state| async move {
+            api::create_post(&state, api::NewPost::text("From Bea")).await
+        });
+        let bea = peer.pubkey();
+        node.run(move |state| async move { api::sync_posts(&state, bea).await });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        // The feed is not shown, so it is not read.
+        assert!(!feed_ids(cx).contains(&post.id));
+
+        cx.update(go_back);
+        wait_until(cx, |cx| feed_ids(cx).contains(&post.id));
+        let cache = app.read_with(cx, |app, _| app.cache.clone());
+        wait_until(cx, |cx| {
+            cache.read_with(cx, |cache, _| cache.engagement(&post.id).is_some())
+        });
     }
 
     #[gpui_kit::test]

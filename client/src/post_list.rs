@@ -15,6 +15,10 @@ use std::collections::HashSet;
 
 /// A new page is wanted when the last visible post is this close to the end.
 const LOAD_MORE_THRESHOLD: usize = 5;
+/// Most posts a list shows at once: no card is shorter than a screen divided by this.
+const SHOWN_POSTS: usize = 30;
+/// Posts before and after the shown ones counted as shown (`PostList::shown_ids`).
+const SHOWN_AROUND: usize = 5;
 
 /// A view that shows a `PostList`.
 pub trait PostListOwner: Sized + 'static {
@@ -76,6 +80,10 @@ impl PostList {
                         list.scrolled_away = scrolled_away;
                         cx.notify();
                     }
+                    let shown = list.shown_ids();
+                    list.cache
+                        .clone()
+                        .update(cx, |cache, cx| cache.load_stale_engagement(shown, cx));
                     if last_visible + LOAD_MORE_THRESHOLD >= this.posts().posts.len() {
                         this.near_end(cx);
                     }
@@ -191,6 +199,20 @@ impl PostList {
     pub fn scroll_to_top(&mut self) {
         self.list.scroll_to(ListOffset::default());
         self.scrolled_away = false;
+    }
+
+    /// The ids of the posts shown and of a few around them: the posts whose engagement
+    /// is kept current (`Cache::reload_engagement`).
+    pub fn shown_ids(&self) -> Vec<Id> {
+        let top = self.list.logical_scroll_top().item_ix;
+        let start = top.saturating_sub(SHOWN_AROUND);
+        let end = (top + SHOWN_POSTS + SHOWN_AROUND).min(self.posts.len());
+        self.posts
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .map(|post| post.id.clone())
+            .collect()
     }
 
     pub fn len(&self) -> usize {

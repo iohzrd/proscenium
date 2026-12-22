@@ -4,23 +4,27 @@
 //!
 //! iroh-blobs deletes blobs only through its garbage collection, which the store runs every
 //! `TICK`. Before each sweep it asks the worker of this module which blobs to keep besides
-//! the ones it marked (tagged blobs: every blob added from a file, so the user's own media).
-//! The worker answers with an abort unless a cleanup is due or asked for; then it keeps the
-//! media of the user's own posts, of bookmarked posts and the user's avatar, and every
-//! blob downloaded within the retention, and lets the sweep remove the rest.
+//! the ones it marked (blobs in use, such as one being added). The worker answers with an
+//! abort unless a cleanup is due or asked for; then it keeps the media of the user's own
+//! posts, of bookmarked posts and of the messages the user sent, the user's avatar, and
+//! every blob downloaded within the retention, and lets the sweep remove the rest.
 //!
-//! A blob marked for removal (`Storage::delete_posts_by_author`: the media of the posts of
-//! an unfollowed or blocked user, or of one whose profile was only viewed; and a blocked
-//! user's avatar) is removed by a cleanup that runs for the marks alone, within `TICK`,
-//! whatever the retention, unless it is kept for one of those reasons.
+//! A blob marked for removal is removed by a cleanup that runs for the marks alone, within
+//! `TICK`, whatever the retention, unless it is kept for one of those reasons. Marked are
+//! the media that no stored post, message or profile names any more once posts are
+//! deleted (by their author, or those of an unfollowed or blocked user, or of one whose
+//! profile was only viewed), a conversation is deleted, an avatar is replaced or a blocked
+//! user's avatar hidden, and the attachments the user removed or did not send.
 //!
-//! `fetch_blob_bytes` records a download before it starts, so a sweep running meanwhile
-//! keeps the blob. Blobs with no recorded download, such as those downloaded before the
-//! records existed, are recorded as downloaded at the first cleanup that finds them.
+//! `fetch_blob_bytes` records a download before it starts, and a blob the user adds is
+//! recorded as downloaded before it is added, so a sweep running meanwhile keeps the blob.
+//! Blobs with no recorded download, such as those downloaded before the records existed,
+//! are recorded as downloaded at the first cleanup that finds them.
 
 use crate::error::{AppError, CmdResult};
 use crate::state::SharedIdentity;
 use crate::storage::Storage;
+use futures_lite::StreamExt;
 use iroh_blobs::Hash;
 use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::store::fs::FsStore;
@@ -281,6 +285,28 @@ async fn run(
     }
 }
 
+/// Delete the tags that earlier versions gave every blob the user added, which kept the
+/// blob forever, and mark for removal those of the blobs nothing stored names any more:
+/// the media of deleted own posts, replaced avatars and attachments never sent. Blobs the
+/// user adds are now kept as their own posts, sent messages and avatar name them
+/// (`Storage::referenced_media`). Does nothing once no tag is left.
+pub(crate) async fn untag_own_media(store: &FsStore, storage: &Storage) -> CmdResult<()> {
+    let error = |e: &dyn std::fmt::Display| AppError::Other(format!("listing tags: {e}"));
+    let mut tags = store.tags().list().await.map_err(|e| error(&e))?;
+    let mut hashes = Vec::new();
+    while let Some(tag) = tags.next().await {
+        let tag = tag.map_err(|e| error(&e))?;
+        hashes.push(BlobHash::from(*tag.hash.as_bytes()));
+    }
+    if hashes.is_empty() {
+        return Ok(());
+    }
+    let marked = storage.mark_media_for_removal(&hashes).await?;
+    let deleted = store.tags().delete_all().await?;
+    log::info!("[media] deleted {deleted} tags of own media; {marked} blobs no longer used");
+    Ok(())
+}
+
 /// Whether the automatic cleanup is due at `now`: downloads expire, and the last cleanup
 /// ran `AUTOMATIC_INTERVAL` ago or never.
 async fn automatic_due(storage: &Storage, last_run: Option<u64>, now: u64) -> bool {
@@ -439,6 +465,55 @@ mod tests {
             hash
         }
 
+        /// A message the user sent to `peer` with the blob `hash` attached.
+        async fn sent_message(&self, message: &Id, peer: &Pubkey, hash: Hash) {
+            let conversation_id = Storage::conversation_id(&self.me, peer);
+            let message = self.message(message, &conversation_id, &self.me, peer, hash);
+            self.storage
+                .insert_outgoing_dm(&message, "", "{}", 0)
+                .await
+                .unwrap();
+        }
+
+        /// A message `peer` sent to the user with the blob `hash` attached.
+        async fn received_message(&self, message: &Id, peer: &Pubkey, hash: Hash) {
+            let conversation_id = Storage::conversation_id(&self.me, peer);
+            let message = self.message(message, &conversation_id, peer, &self.me, hash);
+            self.storage
+                .import_synced_dm(peer, &message, true)
+                .await
+                .unwrap();
+        }
+
+        fn message(
+            &self,
+            id: &Id,
+            conversation_id: &str,
+            from: &Pubkey,
+            to: &Pubkey,
+            hash: Hash,
+        ) -> protocol::StoredMessage {
+            protocol::StoredMessage {
+                id: id.clone(),
+                conversation_id: conversation_id.to_string(),
+                from_pubkey: from.clone(),
+                to_pubkey: to.clone(),
+                content: String::new(),
+                timestamp: 1,
+                media: vec![protocol::MediaAttachment {
+                    hash: blob_hash(hash),
+                    ticket: String::new(),
+                    mime_type: "image/png".into(),
+                    filename: "a.png".into(),
+                    size: 1,
+                    poster: None,
+                }],
+                read: true,
+                delivered: true,
+                reply_to: None,
+            }
+        }
+
         /// A post of `author` with the blob `hash` attached.
         async fn post(&self, post: &Id, author: &Pubkey, hash: Hash) {
             let media = format!(
@@ -513,12 +588,11 @@ mod tests {
     #[tokio::test]
     async fn a_cleanup_removes_the_downloads_older_than_the_retention() {
         let node = node().await;
-        let own = node
-            .store
-            .add_bytes(b"own upload".to_vec())
-            .await
-            .unwrap()
-            .hash;
+        let sent = node.downloaded("sent", Some(40 * DAY)).await;
+        node.sent_message(&id("dm1"), &pk("friend"), sent).await;
+        let received = node.downloaded("received", Some(40 * DAY)).await;
+        node.received_message(&id("dm2"), &pk("friend"), received)
+            .await;
         let expired = node.downloaded("expired", Some(40 * DAY)).await;
         let recent = node.downloaded("recent", Some(DAY)).await;
         let unrecorded = node.downloaded("unrecorded", None).await;
@@ -539,13 +613,13 @@ mod tests {
         assert_eq!(
             report,
             MediaCleanupReport {
-                removed: 2,
-                bytes: ("expired".len() + "unbookmarked".len()) as u64,
+                removed: 3,
+                bytes: ("received".len() + "expired".len() + "unbookmarked".len()) as u64,
             }
         );
-        node.wait_removed(&[expired, unbookmarked]).await;
+        node.wait_removed(&[received, expired, unbookmarked]).await;
         for kept in [
-            own,
+            sent,
             recent,
             unrecorded,
             in_own_post,
@@ -565,6 +639,69 @@ mod tests {
             7,
             "the seven kept blobs"
         );
+    }
+
+    #[tokio::test]
+    async fn the_media_of_deleted_own_posts_and_replaced_avatars_is_removed() {
+        let node = node().await;
+        // Downloads are kept forever, and no cleanup is asked for.
+        set_retention_days(&node.storage, None).await.unwrap();
+        let me = node.me.clone();
+        let posted = node.downloaded("posted", Some(0)).await;
+        node.post(&id("mine"), &me, posted).await;
+        let also_sent = node.downloaded("also sent", Some(0)).await;
+        node.post(&id("mine2"), &me, also_sent).await;
+        node.sent_message(&id("dm1"), &pk("friend"), also_sent)
+            .await;
+        let avatar = node.downloaded("avatar", Some(0)).await;
+        let mut profile = protocol::Profile {
+            display_name: "Me".into(),
+            bio: String::new(),
+            avatar_hash: Some(blob_hash(avatar)),
+            avatar_ticket: None,
+            visibility: protocol::Visibility::Public,
+            signature: protocol::test_util::sig(),
+            updated_at: 1,
+        };
+        node.storage.save_profile(&me, &profile).await.unwrap();
+
+        let signature = protocol::test_util::sig();
+        for post in [id("mine"), id("mine2")] {
+            assert!(
+                node.storage
+                    .delete_post(&me, &post, &signature)
+                    .await
+                    .unwrap()
+            );
+        }
+        profile.avatar_hash = None;
+        profile.updated_at = 2;
+        node.storage.save_profile(&me, &profile).await.unwrap();
+        node.wait_removed(&[posted, avatar]).await;
+        // The sent message still names its attachment.
+        assert!(node.has(also_sent).await);
+    }
+
+    #[tokio::test]
+    async fn tags_of_earlier_versions_are_deleted_and_unused_own_media_removed() {
+        let node = node().await;
+        set_retention_days(&node.storage, None).await.unwrap();
+        let tagged = |data: &'static [u8]| {
+            let store = node.store.clone();
+            async move { store.add_bytes(data.to_vec()).await.unwrap().hash }
+        };
+        let posted = tagged(b"posted").await;
+        node.post(&id("mine"), &node.me.clone(), posted).await;
+        let unused = tagged(b"never sent").await;
+
+        untag_own_media(&node.store, &node.storage).await.unwrap();
+        let mut tags = node.store.tags().list().await.unwrap();
+        assert!(tags.next().await.is_none(), "no tag is left");
+        node.wait_removed(&[unused]).await;
+        assert!(node.has(posted).await);
+        // Once no tag is left, nothing is done.
+        untag_own_media(&node.store, &node.storage).await.unwrap();
+        assert!(!node.storage.has_media_to_remove().await.unwrap());
     }
 
     #[tokio::test]

@@ -44,11 +44,6 @@ fn page_limit(limit: usize) -> i64 {
     limit.min(MAX_PAGE_SIZE) as i64
 }
 
-/// `offset` as a value for a SQL `OFFSET` parameter.
-fn page_offset(offset: usize) -> i64 {
-    i64::try_from(offset).unwrap_or(i64::MAX)
-}
-
 /// A `u64` timestamp as a SQL integer parameter. Values above `i64::MAX` become `i64::MAX`.
 fn sql_timestamp(timestamp: u64) -> i64 {
     i64::try_from(timestamp).unwrap_or(i64::MAX)
@@ -125,6 +120,10 @@ impl Storage {
             "006_dm_deletions",
             include_str!("../../migrations/006_dm_deletions.sql"),
         ),
+        (
+            "007_media_refs",
+            include_str!("../../migrations/007_media_refs.sql"),
+        ),
     ];
 
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
@@ -199,6 +198,12 @@ impl Storage {
         kept.push(Kept::Rows {
             table: "profiles",
             column: "pubkey",
+            values: &own,
+        });
+        // The index entry of the kept profile's avatar.
+        kept.push(Kept::Rows {
+            table: "media_refs",
+            column: "owner",
             values: &own,
         });
         kept.push(Kept::Rows {

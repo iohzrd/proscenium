@@ -441,7 +441,7 @@ mod tests {
         wait_until(cx, |cx| shown(cx).len() == 5);
         assert_eq!(shown(cx)[4], "Third reply");
 
-        // A reply its author deleted leaves the thread and the feed.
+        // A reply its author deleted leaves the thread.
         let deleted = first.id.clone();
         peer.run(move |state| async move { api::delete_post(&state, deleted).await });
         sync(&node);
@@ -450,17 +450,18 @@ mod tests {
             shown(cx),
             ["From Bea", "Second reply", "Mine", "Third reply"]
         );
+
+        // Back returns to the feed, which is read again: the deleted reply has left it.
+        // There a quote opens the thread of the quoted post.
+        cx.update(go_back);
+        cx.run_until_parked();
+        assert!(thread(cx).is_none());
         let feed = app.read_with(cx, |app, _| app.feed().clone());
         wait_until(cx, |cx| {
             feed.read_with(cx, |feed, _| {
                 feed.posts().posts().iter().all(|p| p.id != first.id)
             })
         });
-
-        // Back returns to the feed, where a quote opens the thread of the quoted post.
-        cx.update(go_back);
-        cx.run_until_parked();
-        assert!(thread(cx).is_none());
         let (id, author) = (post.id.clone(), post.author.clone());
         let quote = peer.run(move |state| async move {
             api::create_post(

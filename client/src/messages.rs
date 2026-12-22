@@ -15,16 +15,17 @@ use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerStat
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Size, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, ExternalPaths, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, PromptLevel, Rems, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window, div,
-    prelude::*, rems,
+    AnyElement, App, AppContext, Context, Div, Entity, ExternalPaths, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, PromptLevel, Rems, Render, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt,
+    TextInputAction, UniformListScrollHandle, Window, div, prelude::*, rems, uniform_list,
 };
 use jiff::tz::TimeZone;
 use node::api;
 use node::types::ConversationMeta;
 use protocol::{Id, Pubkey, StoredMessage, now_millis, short_id};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 const PAGE_SIZE: usize = 50;
@@ -52,7 +53,7 @@ const TWO_PANES_MIN_WIDTH: Rems = rems(56.25);
 pub struct MessagesView {
     cache: Entity<Cache>,
     conversations: Vec<ConversationMeta>,
-    conversations_scroll: ScrollHandle,
+    conversations_scroll: UniformListScrollHandle,
     /// The pubkey of the peer whose conversation is open.
     active: Option<Pubkey>,
     /// The open conversation, oldest first.
@@ -88,12 +89,13 @@ impl MessagesView {
             TextareaState::new(window, cx)
                 .auto_grow(1, 6)
                 .submit_on_enter(true)
+                .input_action(TextInputAction::Send)
                 .placeholder(tr!("Message"))
         });
         let peer_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Open a chat: pubkey")));
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
-        let attachments = cx.new(|_| Attachments::new(cache.clone()));
+        let attachments = cx.new(|cx| Attachments::new(cache.clone(), cx));
         let subscriptions = vec![
             cx.observe(&cache, |_, _, cx| cx.notify()),
             cx.observe(&attachments, |_, _, cx| cx.notify()),
@@ -140,7 +142,7 @@ impl MessagesView {
         let mut this = Self {
             cache,
             conversations: Vec::new(),
-            conversations_scroll: ScrollHandle::new(),
+            conversations_scroll: UniformListScrollHandle::new(),
             active: None,
             messages: Vec::new(),
             scroller,
@@ -170,9 +172,6 @@ impl MessagesView {
         cx.spawn(async move |this, cx| match fetch.await {
             Ok(conversations) => {
                 let _ = this.update(cx, |this, cx| {
-                    let peers = conversations.iter().map(|c| c.peer_pubkey.clone());
-                    this.cache
-                        .update(cx, |cache, cx| cache.load_profiles(peers, cx));
                     this.conversations = conversations;
                     cx.notify();
                 });
@@ -684,10 +683,15 @@ impl MessagesView {
             .into_any_element()
     }
 
-    fn render_conversations(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The conversations in `range`, which the list draws; their users' profiles load.
+    fn conversation_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let shown = self.conversations.get(range.clone()).unwrap_or_default();
+        let peers: Vec<Pubkey> = shown.iter().map(|c| c.peer_pubkey.clone()).collect();
+        self.cache
+            .update(cx, |cache, cx| cache.want_profiles(peers, cx));
         let theme = cx.theme();
         let cache = self.cache.read(cx);
-        let rows = self.conversations.iter().enumerate().map(|(ix, convo)| {
+        let rows = shown.iter().zip(range).map(|(convo, ix)| {
             let peer = convo.peer_pubkey.clone();
             let active = self.active.as_ref() == Some(&peer);
             h_flex()
@@ -753,6 +757,11 @@ impl MessagesView {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.open(peer.clone(), cx)))
         });
+        rows.collect()
+    }
+
+    fn render_conversations(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
         let list = if narrow {
             v_flex().size_full()
         } else {
@@ -769,25 +778,26 @@ impl MessagesView {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .when(self.conversations.is_empty(), |list| {
+                        list.child(
+                            v_flex()
+                                .p_3()
+                                .gap_1()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(tr!("No conversations yet."))
+                                .child(tr!("Paste a public key above, or send a message \
+                                     from a user's profile.")),
+                        )
+                    })
                     .child(
-                        v_flex()
-                            .id("conversations")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.conversations_scroll)
-                            .when(self.conversations.is_empty(), |list| {
-                                list.child(
-                                    v_flex()
-                                        .p_3()
-                                        .gap_1()
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground)
-                                        .child(tr!("No conversations yet."))
-                                        .child(tr!("Paste a public key above, or send a message \
-                                             from a user's profile.")),
-                                )
-                            })
-                            .children(rows),
+                        uniform_list(
+                            "conversations",
+                            self.conversations.len(),
+                            cx.processor(|this, range, _, cx| this.conversation_rows(range, cx)),
+                        )
+                        .size_full()
+                        .track_scroll(&self.conversations_scroll),
                     )
                     .vertical_scrollbar(&self.conversations_scroll),
             )

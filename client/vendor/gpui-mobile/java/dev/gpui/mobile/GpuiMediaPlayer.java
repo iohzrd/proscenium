@@ -2,6 +2,7 @@
 package dev.gpui.mobile;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.media.AudioAttributes;
@@ -119,6 +120,60 @@ public final class GpuiMediaPlayer {
             OPEN.add(media);
         }
         return media;
+    }
+
+    /**
+     * A frame of the video at {@code path}, for its poster: the sync frame nearest
+     * {@code atUs} microseconds in, or halfway through a shorter video, turned as the
+     * video is to be shown and fitted to {@code maxWidth} by {@code maxHeight}. Returns its
+     * width, its height, then its pixels as ARGB, row by row. It blocks while the frame is
+     * decoded.
+     */
+    public static int[] posterFrame(String path, long atUs, int maxWidth, int maxHeight)
+            throws Exception {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(path);
+            String duration =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (duration != null) {
+                atUs = Math.min(atUs, Long.parseLong(duration) * 1000 / 2);
+            }
+            Bitmap frame =
+                    retriever.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame == null) {
+                throw new IllegalStateException("the video has no frame to show");
+            }
+            float scale =
+                    Math.min(
+                            1f,
+                            Math.min(
+                                    maxWidth / (float) frame.getWidth(),
+                                    maxHeight / (float) frame.getHeight()));
+            if (scale < 1f) {
+                Bitmap scaled =
+                        Bitmap.createScaledBitmap(
+                                frame,
+                                Math.max(1, Math.round(frame.getWidth() * scale)),
+                                Math.max(1, Math.round(frame.getHeight() * scale)),
+                                true);
+                frame.recycle();
+                frame = scaled;
+            }
+            int width = frame.getWidth();
+            int height = frame.getHeight();
+            int[] picture = new int[2 + width * height];
+            picture[0] = width;
+            picture[1] = height;
+            frame.getPixels(picture, 2, width, 0, 0, width, height);
+            frame.recycle();
+            return picture;
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     /** Pauses every open player; the activity calls it from {@code onPause}. */

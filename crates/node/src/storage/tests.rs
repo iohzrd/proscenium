@@ -250,6 +250,368 @@ async fn received_tombstone_removes_the_rows_that_refer_to_the_post() {
     assert!(!s.is_bookmarked(&id("p1")).await.unwrap());
 }
 
+/// The blobs the media index names, by source and owner.
+async fn media_refs(s: &Storage) -> Vec<(String, String, String)> {
+    sqlx::query_as("SELECT hash, source, owner FROM media_refs ORDER BY source, owner, hash")
+        .fetch_all(s.pool())
+        .await
+        .unwrap()
+}
+
+fn attachment(hash: u8, poster: Option<u8>) -> MediaAttachment {
+    MediaAttachment {
+        hash: BlobHash::from([hash; 32]),
+        ticket: "t".into(),
+        mime_type: "video/webm".into(),
+        filename: "a.webm".into(),
+        size: 1,
+        poster: poster.map(|poster| protocol::Poster {
+            hash: BlobHash::from([poster; 32]),
+            ticket: "t".into(),
+            size: 1,
+            width: 1,
+            height: 1,
+        }),
+    }
+}
+
+#[tokio::test]
+async fn the_media_index_follows_posts_messages_and_profiles() {
+    let s = test_storage().await;
+    let blob = |byte: u8| BlobHash::from([byte; 32]).to_string();
+    let mut video = make_post(&id("p1"), &pk("a"), 1000);
+    video.media = vec![attachment(1, Some(2))];
+    s.insert_post(&video).await.unwrap();
+    let mut same = make_post(&id("p2"), &pk("b"), 1000);
+    same.media = vec![attachment(1, None)];
+    s.insert_post(&same).await.unwrap();
+    s.insert_post(&make_post(&id("p3"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
+    let mut message = make_stored_message(&id("m1"), &conv_id, &pk("me"), &pk("bob"), "hi", 1);
+    message.media = vec![attachment(3, None)];
+    s.insert_outgoing_dm(&message, "hi", "{}", 0).await.unwrap();
+    let mut profile = make_profile("Ann");
+    profile.avatar_hash = Some(BlobHash::from([4; 32]));
+    s.save_profile(&pk("a"), &profile).await.unwrap();
+
+    let owner = |author: &str, post: &str| format!("{}/{}", pk(author), id(post));
+    let row = |hash: u8, source: &str, owner: String| (blob(hash), source.to_string(), owner);
+    let mut expected = vec![
+        row(4, "avatar", pk("a").to_string()),
+        row(3, "dm", id("m1").to_string()),
+        row(1, "post", owner("a", "p1")),
+        row(2, "post", owner("a", "p1")),
+        row(1, "post", owner("b", "p2")),
+    ];
+    expected.sort_by(|x, y| (&x.1, &x.2, &x.0).cmp(&(&y.1, &y.2, &y.0)));
+    assert_eq!(media_refs(&s).await, expected);
+
+    // The migration's backfill of rows stored before it gives the same index.
+    let migration = include_str!("../../migrations/007_media_refs.sql");
+    let backfill = &migration[migration.find("-- The rows stored before").unwrap()..];
+    sqlx::query("DELETE FROM media_refs")
+        .execute(s.pool())
+        .await
+        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(backfill))
+        .execute(s.pool())
+        .await
+        .unwrap();
+    assert_eq!(media_refs(&s).await, expected);
+
+    // A new avatar replaces the old one; deleted posts and messages leave the index.
+    let mut newer = make_profile("Ann");
+    newer.updated_at = profile.updated_at + 1;
+    newer.avatar_hash = Some(BlobHash::from([5; 32]));
+    s.save_profile(&pk("a"), &newer).await.unwrap();
+    assert!(
+        media_refs(&s)
+            .await
+            .contains(&row(5, "avatar", pk("a").to_string()))
+    );
+    assert!(
+        !media_refs(&s)
+            .await
+            .contains(&row(4, "avatar", pk("a").to_string()))
+    );
+    // Deleting the posts of `a` deletes their profile too: nothing refers to them.
+    s.delete_posts_by_author(&pk("a")).await.unwrap();
+    s.delete_conversation(&pk("me"), &pk("bob")).await.unwrap();
+    assert_eq!(media_refs(&s).await, vec![row(1, "post", owner("b", "p2"))]);
+}
+
+#[tokio::test]
+async fn deleting_a_users_content_deletes_their_deletions_and_unused_profile() {
+    let s = test_storage().await;
+    let count = |sql: &'static str, author: Pubkey| {
+        let pool = s.pool().clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .bind(author)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    for (user, byte) in [("viewed", 1), ("blocked", 2), ("friend", 3)] {
+        let author = pk(user);
+        let mut profile = make_profile(user);
+        profile.avatar_hash = Some(BlobHash::from([byte; 32]));
+        s.save_profile(&author, &profile).await.unwrap();
+        s.insert_post(&make_post(&id(&format!("{user}-kept")), &author, 1000))
+            .await
+            .unwrap();
+        s.save_interaction(&make_interaction(
+            &id(&format!("{user}-like")),
+            &author,
+            &id("target"),
+            &pk("me"),
+            1000,
+        ))
+        .await
+        .unwrap();
+        for sql in [
+            "INSERT INTO post_tombstones (author, id, signature, deleted_at) VALUES (?1, 'gone', '', 1)",
+            "INSERT INTO interaction_tombstones (author, id, deleted_at) VALUES (?1, 'gone', 1)",
+        ] {
+            sqlx::query(sql)
+                .bind(&author)
+                .execute(s.pool())
+                .await
+                .unwrap();
+        }
+    }
+    s.block_user(&pk("blocked")).await.unwrap();
+    // A conversation refers to the friend.
+    let conv_id = Storage::conversation_id(&pk("me"), &pk("friend"));
+    let message = make_stored_message(&id("m1"), &conv_id, &pk("me"), &pk("friend"), "hi", 1);
+    s.insert_outgoing_dm(&message, "hi", "{}", 0).await.unwrap();
+
+    s.delete_content_unless_followed(&pk("me"), &pk("viewed"))
+        .await
+        .unwrap();
+    s.delete_blocked_user_content(&pk("blocked")).await.unwrap();
+    s.delete_content_unless_followed(&pk("me"), &pk("friend"))
+        .await
+        .unwrap();
+
+    for user in ["viewed", "blocked", "friend"] {
+        let author = pk(user);
+        for sql in [
+            "SELECT COUNT(*) FROM post_tombstones WHERE author=?1",
+            "SELECT COUNT(*) FROM interaction_tombstones WHERE author=?1",
+            "SELECT COUNT(*) FROM posts WHERE author=?1",
+            "SELECT COUNT(*) FROM interactions WHERE author=?1",
+        ] {
+            assert_eq!(count(sql, author.clone()).await, 0, "{user}: {sql}");
+        }
+    }
+    // Only the profile that nothing refers to is gone, and its avatar is marked.
+    assert!(s.get_profile(&pk("viewed")).await.unwrap().is_none());
+    assert!(s.get_profile(&pk("blocked")).await.unwrap().is_some());
+    assert!(s.get_profile(&pk("friend")).await.unwrap().is_some());
+    let marked: Vec<String> = sqlx::query_scalar(
+        "SELECT hash FROM media_downloads WHERE downloaded_at < 0 ORDER BY hash",
+    )
+    .fetch_all(s.pool())
+    .await
+    .unwrap();
+    let blob = |byte: u8| BlobHash::from([byte; 32]).to_string();
+    // The blocked user's avatar is marked too: it is not shown.
+    assert_eq!(marked, vec![blob(1), blob(2)]);
+}
+
+#[tokio::test]
+async fn followers_seen_on_the_topic_are_capped() {
+    let s = test_storage().await;
+    let me = pk("me");
+    // Online followers up to the cap, but for three: an approved one, one the user
+    // follows back, and one seen long ago, all offline.
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+         INSERT INTO social_graph (follower, followee, first_seen, last_seen, is_online)
+         SELECT printf('%064x', i), ?1, 1000, 1000 + i, 1 FROM n",
+    )
+    .bind(&me)
+    .bind(social::MAX_GOSSIP_FOLLOWERS - 3)
+    .execute(s.pool())
+    .await
+    .unwrap();
+    for (follower, last_seen) in [("approved", 1), ("mutual", 2)] {
+        s.upsert_follower(&me, &pk(follower), last_seen)
+            .await
+            .unwrap();
+        s.set_follower_offline(&me, &pk(follower)).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO follow_requests (pubkey, timestamp, status, created_at, expires_at)
+         VALUES (?1, 1, 'approved', 1, 1)",
+    )
+    .bind(pk("approved"))
+    .execute(s.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO social_graph (follower, followee, state, last_changed_at)
+         VALUES (?1, ?2, 'active', 1)",
+    )
+    .bind(&me)
+    .bind(pk("mutual"))
+    .execute(s.pool())
+    .await
+    .unwrap();
+    s.upsert_follower(&me, &pk("old"), 3).await.unwrap();
+    s.save_profile(&pk("old"), &make_profile("Old"))
+        .await
+        .unwrap();
+    let followers = |s: &Storage| {
+        let pool = s.pool().clone();
+        let me = me.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM social_graph WHERE followee=?1 AND first_seen IS NOT NULL",
+            )
+            .bind(me)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(followers(&s).await, social::MAX_GOSSIP_FOLLOWERS);
+
+    // The old follower is online again: no one can be replaced.
+    s.upsert_follower(&me, &pk("old"), 3).await.unwrap();
+    assert_eq!(
+        s.record_gossip_follower(&me, &pk("new"), 5000)
+            .await
+            .unwrap(),
+        None
+    );
+    // A known follower is recorded at the cap.
+    assert_eq!(
+        s.record_gossip_follower(&me, &pk("old"), 5000)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    // Offline, the follower seen longest ago, neither approved nor followed, makes room,
+    // and its profile goes with it.
+    s.set_follower_offline(&me, &pk("old")).await.unwrap();
+    sqlx::query("UPDATE social_graph SET last_seen = 3 WHERE follower = ?1")
+        .bind(pk("old"))
+        .execute(s.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        s.record_gossip_follower(&me, &pk("new"), 5000)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(followers(&s).await, social::MAX_GOSSIP_FOLLOWERS);
+    for (follower, kept) in [
+        ("old", false),
+        ("new", true),
+        ("approved", true),
+        ("mutual", true),
+    ] {
+        let listed: bool = sqlx::query_scalar(
+            "SELECT COUNT(*) > 0 FROM social_graph WHERE follower=?1 AND followee=?2",
+        )
+        .bind(pk(follower))
+        .bind(&me)
+        .fetch_one(s.pool())
+        .await
+        .unwrap();
+        assert_eq!(listed, kept, "{follower}");
+    }
+    assert!(s.get_profile(&pk("old")).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn profiles_of_many_users_match_the_single_lookups() {
+    let s = test_storage().await;
+    s.save_profile(&pk("a"), &make_profile("Ann"))
+        .await
+        .unwrap();
+    s.save_profile(&pk("b"), &make_profile("Ben"))
+        .await
+        .unwrap();
+    s.block_user(&pk("b")).await.unwrap();
+    s.block_user(&pk("c")).await.unwrap();
+
+    let found = s
+        .get_profiles(&[pk("c"), pk("a"), pk("b"), pk("a"), pk("d")])
+        .await
+        .unwrap();
+    let summary: Vec<(Pubkey, Option<String>, bool)> = found
+        .iter()
+        .map(|(pubkey, profile, blocked)| {
+            let name = profile.as_ref().map(|p| p.display_name.clone());
+            (pubkey.clone(), name, *blocked)
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (pk("c"), None, true),
+            (pk("a"), Some("Ann".into()), false),
+            (pk("b"), Some("Ben".into()), true),
+            (pk("d"), None, false),
+        ]
+    );
+    for (pubkey, profile, _) in found {
+        let single = s.get_profile(&pubkey).await.unwrap();
+        assert_eq!(format!("{profile:?}"), format!("{single:?}"));
+    }
+    assert!(s.get_profiles(&[]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn engagement_of_many_posts_matches_the_single_lookups() {
+    let s = test_storage().await;
+    let me = pk("me");
+    s.insert_post(&make_post(&id("p1"), &pk("a"), 1000))
+        .await
+        .unwrap();
+    s.insert_post(&make_post(&id("p2"), &pk("a"), 1100))
+        .await
+        .unwrap();
+    let mut reply = make_post(&id("r1"), &pk("b"), 1200);
+    reply.reply_to = Some(id("p1"));
+    s.insert_post(&reply).await.unwrap();
+    for (i, liker) in [("i1", &me), ("i2", &pk("c"))] {
+        s.save_interaction(&make_interaction(&id(i), liker, &id("p1"), &pk("a"), 2000))
+            .await
+            .unwrap();
+    }
+    s.toggle_bookmark(&id("p2")).await.unwrap();
+
+    let ids = [id("p2"), id("p1"), id("missing"), id("p2")];
+    let found = s.get_engagement(&me, &ids).await.unwrap();
+    let order: Vec<Id> = found.iter().map(|(id, ..)| id.clone()).collect();
+    assert_eq!(order, vec![id("p2"), id("p1"), id("missing")]);
+    for (post, counts, bookmarked, deleted) in found {
+        let single = s.get_post_counts(&me, &post).await.unwrap();
+        assert_eq!(
+            (counts.likes, counts.replies, counts.reposts),
+            (single.likes, single.replies, single.reposts)
+        );
+        assert_eq!(counts.liked_by_me, single.liked_by_me);
+        assert_eq!(counts.reposted_by_me, single.reposted_by_me);
+        assert_eq!(bookmarked, s.is_bookmarked(&post).await.unwrap());
+        assert_eq!(deleted, s.is_post_kept(&post).await.unwrap());
+    }
+    let p1 = s.get_engagement(&me, &[id("p1")]).await.unwrap();
+    assert_eq!(
+        (p1[0].1.likes, p1[0].1.replies, p1[0].1.liked_by_me),
+        (2, 1, true)
+    );
+    assert!(s.get_engagement(&me, &[]).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn post_delete_by_author() {
     let s = test_storage().await;
@@ -1306,7 +1668,7 @@ async fn interaction_count_and_get_after() {
     assert_eq!(s.count_interactions_after(&pk("a"), 1500).await.unwrap(), 2);
 
     let after = s
-        .get_interactions_after(&pk("a"), 1500, 10, 0)
+        .get_interactions_after(&pk("a"), 1500, 10, None)
         .await
         .unwrap();
     assert_eq!(after.len(), 2);
@@ -1435,16 +1797,56 @@ async fn interaction_paged_orders_equal_timestamps_by_id() {
         .await
         .unwrap();
     }
-    let page_ids = |page: Vec<Interaction>| page.into_iter().map(|i| i.id).collect::<Vec<_>>();
-    let first = s.get_interactions_paged(&pk("liker"), 3, 0).await.unwrap();
-    let second = s.get_interactions_paged(&pk("liker"), 3, 3).await.unwrap();
-    assert_eq!(page_ids(first), vec![id("a"), id("b"), id("c")]);
-    assert_eq!(page_ids(second), vec![id("d")]);
-    let after = s
-        .get_interactions_after(&pk("liker"), 999, 10, 2)
+    s.save_interaction(&make_interaction(
+        &id("e"),
+        &pk("liker"),
+        &id("p5"),
+        &pk("author"),
+        900,
+    ))
+    .await
+    .unwrap();
+    let page_ids = |page: &[Interaction]| page.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    let first = s
+        .get_interactions_paged(&pk("liker"), 3, None)
         .await
         .unwrap();
-    assert_eq!(page_ids(after), vec![id("c"), id("d")]);
+    assert_eq!(page_ids(&first), vec![id("e"), id("a"), id("b")]);
+    // The next page starts after the last interaction of the previous one, even within
+    // equal timestamps.
+    let cursor = first.last().map(|i| (i.timestamp, i.id.clone()));
+    let second = s
+        .get_interactions_paged(&pk("liker"), 3, cursor.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(page_ids(&second), vec![id("c"), id("d")]);
+    let after = s
+        .get_interactions_after(&pk("liker"), 999, 10, None)
+        .await
+        .unwrap();
+    assert_eq!(page_ids(&after), vec![id("a"), id("b"), id("c"), id("d")]);
+    let cursor = (1000, id("b"));
+    let after = s
+        .get_interactions_after(&pk("liker"), 999, 10, Some(&cursor))
+        .await
+        .unwrap();
+    assert_eq!(page_ids(&after), vec![id("c"), id("d")]);
+    // An interaction stored between two pages before the cursor does not shift the
+    // next page.
+    s.save_interaction(&make_interaction(
+        &id("0"),
+        &pk("liker"),
+        &id("p6"),
+        &pk("author"),
+        950,
+    ))
+    .await
+    .unwrap();
+    let after = s
+        .get_interactions_after(&pk("liker"), 0, 10, Some(&cursor))
+        .await
+        .unwrap();
+    assert_eq!(page_ids(&after), vec![id("c"), id("d")]);
 }
 
 // ── Moderation (mute/block/bookmark) ─────────────────────────────────────────

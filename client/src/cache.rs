@@ -17,10 +17,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Delay of a reload of all post counts after an event that names no post: a sync sends
-/// many such events in a row.
-const ENGAGEMENT_RELOAD_DELAY: Duration = Duration::from_millis(500);
-
 /// The start of the name of the directory played files are written to.
 #[cfg(not(target_os = "ios"))]
 const MEDIA_DIR_PREFIX: &str = "proscenium-media-";
@@ -71,6 +67,9 @@ pub enum PostAction {
 pub struct Cache {
     profiles: HashMap<Pubkey, Profile>,
     requested_profiles: HashSet<Pubkey>,
+    /// Profiles asked for by rows being drawn (`want_profiles`), loaded together once the
+    /// frame is drawn.
+    wanted_profiles: Vec<Pubkey>,
     /// The blocked users among the profiles loaded: their avatars are neither loaded nor
     /// shown, so that one deleted with their content (`api::delete_blocked_user_content`)
     /// is not downloaded again.
@@ -88,8 +87,9 @@ pub struct Cache {
     /// The post whose link is being copied or was copied a moment ago.
     link_copy: Option<(Id, LinkCopy)>,
     _link_copy: Option<Task<()>>,
-    /// A scheduled reload of all post counts.
-    engagement_reload: Option<Task<()>>,
+    /// Posts whose engagement may have changed since it was loaded: loaded again once
+    /// shown (`load_stale_engagement`).
+    stale: HashSet<Id>,
     /// Pubkeys offered for mentions in every composer: follows and followers.
     mention_users: Vec<Pubkey>,
     /// Whether posts and users can be reported (`reload_reporting`).
@@ -119,6 +119,7 @@ impl Cache {
         Self {
             profiles: HashMap::new(),
             requested_profiles: HashSet::new(),
+            wanted_profiles: Vec::new(),
             blocked: HashSet::new(),
             media: HashMap::new(),
             held: HashMap::new(),
@@ -127,7 +128,7 @@ impl Cache {
             acting: HashSet::new(),
             link_copy: None,
             _link_copy: None,
-            engagement_reload: None,
+            stale: HashSet::new(),
             mention_users: Vec::new(),
             reporting: false,
             posts: HashMap::new(),
@@ -462,33 +463,36 @@ impl Cache {
         cx.notify();
     }
 
-    /// Load the counts and the bookmark state of the posts `ids` from storage.
+    /// Load the counts, the bookmark state and the deletion state of the posts `ids` from
+    /// storage.
     pub fn load_engagement(&mut self, ids: impl IntoIterator<Item = Id>, cx: &mut Context<Self>) {
-        let ids: Vec<Id> = ids.into_iter().collect();
+        let mut ids: Vec<Id> = ids.into_iter().collect();
+        ids.sort();
+        ids.dedup();
         if ids.is_empty() {
             return;
         }
+        for id in &ids {
+            self.stale.remove(id);
+        }
         let lookup = Node::global(cx).call(move |state| async move {
             let mut found = Vec::with_capacity(ids.len());
-            for id in ids {
-                let counts = api::get_post_counts(&state, id.clone()).await?;
-                let bookmarked = api::is_bookmarked(&state, id.clone()).await?;
-                let deleted = api::is_post_deleted(&state, id.clone()).await?;
-                found.push((id, counts, bookmarked, deleted));
+            for chunk in ids.chunks(api::MAX_ENGAGEMENT_IDS) {
+                found.extend(api::get_engagement(&state, chunk.to_vec()).await?);
             }
             Ok(found)
         });
         cx.spawn(async move |this, cx| match lookup.await {
             Ok(found) => {
                 let _ = this.update(cx, |this, cx| {
-                    for (id, counts, bookmarked, deleted) in found {
-                        let error = this.engagement.remove(&id).and_then(|e| e.error);
+                    for found in found {
+                        let error = this.engagement.remove(&found.id).and_then(|e| e.error);
                         this.engagement.insert(
-                            id,
+                            found.id,
                             Engagement {
-                                counts,
-                                bookmarked,
-                                deleted,
+                                counts: found.counts,
+                                bookmarked: found.bookmarked,
+                                deleted: found.deleted,
                                 error,
                             },
                         );
@@ -501,30 +505,30 @@ impl Cache {
         .detach();
     }
 
+    /// After an event that may have changed the engagement of any post: load that of the
+    /// shown posts `shown` again, and that of every other post loaded before once it is
+    /// shown (`load_stale_engagement`).
+    pub fn reload_engagement(&mut self, shown: Vec<Id>, cx: &mut Context<Self>) {
+        self.stale = self.engagement.keys().cloned().collect();
+        self.load_stale_engagement(shown, cx);
+    }
+
+    /// Load the engagement of those of the shown posts `shown` that may have changed
+    /// since it was loaded.
+    pub fn load_stale_engagement(&mut self, shown: Vec<Id>, cx: &mut Context<Self>) {
+        let stale: Vec<Id> = shown
+            .into_iter()
+            .filter(|id| self.stale.contains(id))
+            .collect();
+        self.load_engagement(stale, cx);
+    }
+
     /// Show `error` under the post `post_id`.
     pub fn set_error(&mut self, post_id: &Id, error: SharedString, cx: &mut Context<Self>) {
         if let Some(engagement) = self.engagement.get_mut(post_id) {
             engagement.error = Some(error);
             cx.notify();
         }
-    }
-
-    /// Load the engagement of every post loaded before again, after an event that does not
-    /// name the post. Reloads requested within `ENGAGEMENT_RELOAD_DELAY` of each other
-    /// run once.
-    pub fn reload_engagement(&mut self, cx: &mut Context<Self>) {
-        if self.engagement_reload.is_some() {
-            return;
-        }
-        let timer = cx.background_executor().timer(ENGAGEMENT_RELOAD_DELAY);
-        self.engagement_reload = Some(cx.spawn(async move |this, cx| {
-            timer.await;
-            let _ = this.update(cx, |this, cx| {
-                this.engagement_reload = None;
-                let ids: Vec<Id> = this.engagement.keys().cloned().collect();
-                this.load_engagement(ids, cx);
-            });
-        }));
     }
 
     /// Like or unlike, repost or undo the repost of, or bookmark or unbookmark the post
@@ -597,6 +601,31 @@ impl Cache {
 
     /// Load the stored profiles of `pubkeys` that were not requested before, and their
     /// avatars, except those of blocked users.
+    /// Load the profiles of `pubkeys` not asked for yet, together with those the other
+    /// rows drawn in the same frame ask for: for long lists whose rows are drawn only
+    /// when shown.
+    pub fn want_profiles(
+        &mut self,
+        pubkeys: impl IntoIterator<Item = Pubkey>,
+        cx: &mut Context<Self>,
+    ) {
+        let first = self.wanted_profiles.is_empty();
+        self.wanted_profiles.extend(
+            pubkeys
+                .into_iter()
+                .filter(|pubkey| !self.requested_profiles.contains(pubkey)),
+        );
+        if first && !self.wanted_profiles.is_empty() {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let wanted = std::mem::take(&mut this.wanted_profiles);
+                    this.load_profiles(wanted, cx);
+                });
+            })
+            .detach();
+        }
+    }
+
     pub fn load_profiles(
         &mut self,
         pubkeys: impl IntoIterator<Item = Pubkey>,
@@ -609,31 +638,28 @@ impl Cache {
         if missing.is_empty() {
             return;
         }
-        let node = Node::global(cx);
-        let own = node.pubkey().clone();
-        let lookup = node.call(move |state| async move {
-            let mut found = Vec::new();
-            for pubkey in missing {
-                let profile = if pubkey == own {
-                    api::get_my_profile(&state).await
-                } else {
-                    api::get_remote_profile(&state, pubkey.clone()).await
-                };
-                let blocked = pubkey != own
-                    && api::is_blocked(&state, pubkey.clone())
-                        .await
-                        .unwrap_or(false);
-                match profile {
-                    Ok(profile) => found.push((pubkey, profile, blocked)),
-                    Err(e) => log::warn!("profile of {}: {e}", short_id(&pubkey)),
-                }
+        let lookup = Node::global(cx).call(move |state| async move {
+            let mut found = Vec::with_capacity(missing.len());
+            for chunk in missing.chunks(api::MAX_PROFILE_IDS) {
+                found.extend(api::get_profiles(&state, chunk.to_vec()).await?);
             }
             Ok(found)
         });
         cx.spawn(async move |this, cx| {
-            let Ok(found) = lookup.await else { return };
+            let found = match lookup.await {
+                Ok(found) => found,
+                Err(e) => {
+                    log::warn!("loading profiles: {e}");
+                    return;
+                }
+            };
             let _ = this.update(cx, |this, cx| {
-                for (pubkey, profile, blocked) in found {
+                for api::UserProfile {
+                    pubkey,
+                    profile,
+                    blocked,
+                } in found
+                {
                     let changed = if blocked {
                         this.blocked.insert(pubkey.clone())
                     } else {

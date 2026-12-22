@@ -551,7 +551,7 @@ mod tests {
             },
             async |storage: &Storage| {
                 let mut likes: Vec<Id> = storage
-                    .get_interactions_paged(&author, 100, 0)
+                    .get_interactions_paged(&author, 100, None)
                     .await
                     .unwrap()
                     .into_iter()

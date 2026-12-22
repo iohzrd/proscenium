@@ -17,7 +17,7 @@ mod gstreamer;
 #[cfg(any(target_os = "macos", windows))]
 use alhazen::{Clip, poster_frame};
 #[cfg(target_os = "android")]
-use android::Clip;
+use android::{Clip, poster_frame};
 #[cfg(target_os = "linux")]
 use gstreamer::{Clip, poster_frame};
 
@@ -50,18 +50,14 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 /// The box a video's poster is fitted to, in pixels: twice the box a post shows a video
 /// in, for high-density displays.
-#[cfg(not(target_os = "android"))]
 const POSTER_BOX: (u32, u32) = (960, 720);
 /// Where in a video its poster is taken: a second in, past a fade from black, or halfway
 /// through a shorter video.
-#[cfg(not(target_os = "android"))]
 const POSTER_AT: Duration = Duration::from_secs(1);
 /// JPEG qualities tried in turn until the poster fits `protocol::MAX_POSTER_SIZE`.
-#[cfg(not(target_os = "android"))]
 const POSTER_QUALITIES: [u8; 3] = [80, 60, 40];
 
 /// A video's poster: a JPEG picture and its size.
-#[cfg(not(target_os = "android"))]
 pub struct PosterPicture {
     pub jpeg: Vec<u8>,
     pub width: u32,
@@ -71,7 +67,6 @@ pub struct PosterPicture {
 /// Make the poster of the video at `path`, to send with it: a frame from `POSTER_AT`,
 /// fitted to `POSTER_BOX` and encoded as a JPEG of at most `protocol::MAX_POSTER_SIZE`
 /// bytes. This blocks while the frame is decoded.
-#[cfg(not(target_os = "android"))]
 pub fn poster(path: &Path) -> Result<PosterPicture, String> {
     let frame = poster_frame(path, POSTER_AT)?;
     let (width, height) = frame.dimensions();

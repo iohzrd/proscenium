@@ -175,7 +175,8 @@ plays through a fakesink.
   Images are sized from their headers (`util::probe_image`) and drawn through
   `pictures.rs`.
 - `composer.rs`: posts, replies and quotes: a `Textarea` that submits on Enter
-  (Shift+Enter adds a line), with a mention list drawn with `deferred`. Capture-phase
+  (Shift+Enter adds a line; on Android, whose keyboards have no Shift+Enter, Enter adds
+  the line and the Post button posts), with a mention list drawn with `deferred`. Capture-phase
   action handlers give the arrow keys, Enter and Escape to the list while it is open. A
   byte count warns at 90% of the node's 10,000-byte limit and Post is disabled over it;
   the message input shows the count only over its limit. The node keeps the text as a
@@ -185,7 +186,8 @@ plays through a fakesink.
   not part of a draft.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
   following, prepending older pages) with `Bubble`s; below 900 px at the default size, one
-  of the two with a Back button. Attach and Send buttons sit beside the input. Messages
+  of the two with a Back button. Attach and Send buttons sit beside the input, which
+  sends on Enter and asks a soft keyboard for a Send key (`TextInputAction::Send`). Messages
   show their local time on a 24-hour clock and a divider ("Today", "Yesterday", "Mar 5")
   starts each day, both from jiff with the system time zone (jiff does not provide the
   locale's clock format). An open conversation is marked read, and the peer sent a read
@@ -317,7 +319,9 @@ plays through a fakesink.
   name, with the text cut to 100 characters, or "New message request" for a stranger,
   unless its conversation is open in the active window; and a mention, "Name mentioned
   you", unless the Activity page is shown in the active window. A newer message from the
-  same peer replaces the older one's notification where the platform can (Android). On
+  same peer replaces the older one's notification where the platform can (Android). The
+  tag names what the notification is about, so a tap (`on_system_notification_response`)
+  opens the conversation or the post. On
   Android it asks for `POST_NOTIFICATIONS` at startup, and once that is answered has the
   background service show its notification again, which Android dropped if it was posted
   before the user allowed notifications.
@@ -491,8 +495,8 @@ plays through a fakesink.
   paste hook takes an image without text, or copied files), added to the blob store and
   shown with Remove buttons, at most 10; the composer and the message input share it. A
   pasted image has no file, so it is written to a temporary `pasted.png` (or its format's
-  extension) for `api::add_blob_from_file`. A video file also gets a poster on the
-  desktop (`player::poster`, off the main thread, then `api::add_poster`) before it
+  extension) for `api::add_blob_from_file`. A video file also gets a poster
+  (`player::poster`, off the main thread, then `api::add_poster`) before it
   counts as added; without one it is attached all the same. On Android a picked path is the fork's copy
   of the document in the app's cache directory, removed once the file is added or left
   out over the limit (so is a picked avatar's); elsewhere it is the user's own file and
@@ -514,7 +518,9 @@ plays through a fakesink.
   main thread. Tests play into alhazen's `NullOutput`, pulled in real time by a thread.
   `player::poster` makes the poster sent with a video: the backend's `poster_frame`
   decodes one frame (GStreamer through `videoflip video-direction=auto`, so a turned
-  phone video comes out upright; alhazen paused, after a seek), which is fitted to 960 by
+  phone video comes out upright; alhazen paused, after a seek; on Android the fork's
+  `media_player::poster_frame`, Android's `MediaMetadataRetriever` taking the nearest
+  sync frame, turned upright and already fitted), which is fitted to 960 by
   720 and encoded as JPEG at quality 80, 60 or 40, whichever first fits 256 KiB. Until
   the video plays, and while its player loads, the post shows the poster in a box of its
   shape under a Play mark (a box of that shape while the poster loads); a click on it
@@ -731,9 +737,9 @@ Problems and gaps:
     `vkSetDebugUtilsObjectNameEXT`). GPUI creates its wgpu instance with
     `InstanceFlags::default()`, which turns on validation and debug labels when
     `wgpu-types` is built with debug assertions. `android/build.sh` builds it without them.
-  - gpui-mobile's input connection turns the soft keyboard's Enter key and editor action
-    into a typed newline. GPUI never sees an `enter` keystroke, so submit-on-Enter cannot
-    fire; hence the Send button.
+  - The soft keyboard's enter key comes to GPUI as an `enter` keystroke (the fork's
+    `text_input`), and shows the focused input's action: Send in a conversation, a line
+    break in the post composer.
   - Video and audio. GStreamer stays out of the Android build (`gpui-video-player` is a
     desktop dependency); the fork plays through `MediaPlayer` instead (see Video below).
     Checked in the composer with an H.264/AAC MP4, a VP8/Vorbis WebM, an Ogg Vorbis sound

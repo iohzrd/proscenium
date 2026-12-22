@@ -13,18 +13,20 @@ use crate::scanner::{self, ScanEvent, Scanner, Unavailable};
 use crate::translate::{tr, tr_key, tr_n};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement,
-    ParentElement, PromptLevel, Render, SharedString, Styled, Subscription, Task, TestSupportExt,
-    Window, div, prelude::*,
+    ListAlignment, ListState, ParentElement, PromptLevel, Render, SharedString, Styled,
+    Subscription, Task, TestSupportExt, Window, div, list, prelude::*, px,
 };
 use node::api::{self, FollowOutcome};
 use node::error::CmdResult;
 use protocol::{FollowRequestEntry, Pubkey, SocialGraphEntry, short_id};
 use std::collections::HashSet;
 use std::future::Future;
+use std::ops::Range;
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,7 +43,7 @@ const TABS: [FollowsTab; 3] = [
 ];
 
 /// A collapsible list below the tabs.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Section {
     Resolved,
     Muted,
@@ -56,6 +58,23 @@ impl Section {
             Section::Blocked => "blocked",
         }
     }
+}
+
+/// A row of the list below the tabs. Indexes point into the view's lists.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Row {
+    /// The input for a Node ID to follow.
+    Add,
+    /// The text shown when the tab's list is empty.
+    Empty,
+    Following(usize),
+    Follower(usize),
+    /// A pending follow request.
+    Request(usize),
+    /// The toggle of a section and its number of users.
+    Toggle(Section, usize),
+    /// A user of an open section: a resolved request, or a muted or blocked user.
+    Entry(Section, usize),
 }
 
 /// A message about the last action.
@@ -73,6 +92,9 @@ pub struct FollowsView {
     muted: Vec<Pubkey>,
     blocked: Vec<Pubkey>,
     open_sections: HashSet<&'static str>,
+    /// The rows of the list below the tabs, drawn only when shown (`rows`).
+    rows: Vec<Row>,
+    list: ListState,
     input: Entity<InputState>,
     adding: bool,
     /// The scanner is open.
@@ -102,6 +124,19 @@ fn grouped(key: &str) -> String {
         .map(|group| group.iter().collect::<String>())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The part of `old` that `new` replaces, and the number of rows of `new` in its place:
+/// what is not in common at the start and at the end.
+fn changed<T: PartialEq>(old: &[T], new: &[T]) -> (Range<usize>, usize) {
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (start..old.len() - end, new.len() - start - end)
 }
 
 /// Each user once, in the order first listed: a device can list a user twice.
@@ -136,6 +171,8 @@ impl FollowsView {
             muted: Vec::new(),
             blocked: Vec::new(),
             open_sections: HashSet::new(),
+            rows: Vec::new(),
+            list: ListState::new(0, ListAlignment::Top, px(500.)),
             input,
             adding: false,
             scan: None,
@@ -186,20 +223,12 @@ impl FollowsView {
         .detach();
     }
 
-    fn load_profiles(&self, pubkeys: impl IntoIterator<Item = Pubkey>, cx: &mut Context<Self>) {
-        self.cache
-            .update(cx, |cache, cx| cache.load_profiles(pubkeys, cx));
-    }
-
     pub fn load_follows(&mut self, cx: &mut Context<Self>) {
         let fetch = Node::global(cx).call(|state| async move { api::get_follows(&state).await });
         self.load(
             fetch,
             tr_key!("Failed to load follows"),
-            |this, list, cx| {
-                this.follows = dedupe(list, |f| &f.pubkey);
-                this.load_profiles(this.follows.iter().map(|f| f.pubkey.clone()), cx);
-            },
+            |this, list, _| this.follows = dedupe(list, |f| &f.pubkey),
             cx,
         );
     }
@@ -209,10 +238,7 @@ impl FollowsView {
         self.load(
             fetch,
             tr_key!("Failed to load followers"),
-            |this, list, cx| {
-                this.followers = dedupe(list, |f| &f.pubkey);
-                this.load_profiles(this.followers.iter().map(|f| f.pubkey.clone()), cx);
-            },
+            |this, list, _| this.followers = dedupe(list, |f| &f.pubkey),
             cx,
         );
     }
@@ -223,10 +249,7 @@ impl FollowsView {
         self.load(
             fetch,
             tr_key!("Failed to load follow requests"),
-            |this, list, cx| {
-                this.requests = dedupe(list, |r| &r.pubkey);
-                this.load_profiles(this.requests.iter().map(|r| r.pubkey.clone()), cx);
-            },
+            |this, list, _| this.requests = dedupe(list, |r| &r.pubkey),
             cx,
         );
     }
@@ -237,10 +260,7 @@ impl FollowsView {
         self.load(
             fetch,
             tr_key!("Failed to load muted users"),
-            |this, list, cx| {
-                this.muted = dedupe(list, |p| p);
-                this.load_profiles(this.muted.clone(), cx);
-            },
+            |this, list, _| this.muted = dedupe(list, |p| p),
             cx,
         );
     }
@@ -251,10 +271,7 @@ impl FollowsView {
         self.load(
             fetch,
             tr_key!("Failed to load blocked users"),
-            |this, list, cx| {
-                this.blocked = dedupe(list, |p| p);
-                this.load_profiles(this.blocked.clone(), cx);
-            },
+            |this, list, _| this.blocked = dedupe(list, |p| p),
             cx,
         );
     }
@@ -706,9 +723,113 @@ impl FollowsView {
             .into_any_element()
     }
 
-    fn following_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The rows of the list below the tabs, in order: the shown tab's, then the muted and
+    /// the blocked users.
+    fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        match self.tab {
+            FollowsTab::Following => {
+                rows.push(Row::Add);
+                rows.extend((0..self.follows.len()).map(Row::Following));
+                if self.follows.is_empty() {
+                    rows.push(Row::Empty);
+                }
+            }
+            FollowsTab::Followers => {
+                rows.extend((0..self.followers.len()).map(Row::Follower));
+                if self.followers.is_empty() {
+                    rows.push(Row::Empty);
+                }
+            }
+            FollowsTab::Requests => {
+                let (pending, resolved): (Vec<usize>, Vec<usize>) =
+                    (0..self.requests.len()).partition(|ix| self.requests[*ix].status == "pending");
+                if pending.is_empty() {
+                    rows.push(Row::Empty);
+                }
+                rows.extend(pending.into_iter().map(Row::Request));
+                self.section_rows(Section::Resolved, resolved, &mut rows);
+            }
+        }
+        self.section_rows(Section::Muted, (0..self.muted.len()).collect(), &mut rows);
+        self.section_rows(
+            Section::Blocked,
+            (0..self.blocked.len()).collect(),
+            &mut rows,
+        );
+        rows
+    }
+
+    /// The rows of the collapsible `section` with the entries `entries`, if it has any:
+    /// its toggle, and the entries while it is open.
+    fn section_rows(&self, section: Section, entries: Vec<usize>, rows: &mut Vec<Row>) {
+        if entries.is_empty() {
+            return;
+        }
+        rows.push(Row::Toggle(section, entries.len()));
+        if self.open_sections.contains(section.key()) {
+            rows.extend(entries.into_iter().map(|ix| Row::Entry(section, ix)));
+        }
+    }
+
+    /// Show the rows `rows` in the list, keeping its scroll position on the rows that
+    /// stay.
+    fn set_rows(&mut self, rows: Vec<Row>) {
+        if rows == self.rows {
+            return;
+        }
+        let (old, new) = changed(&self.rows, &rows);
+        self.list.splice(old, new);
+        self.rows = rows;
+    }
+
+    /// The row at `ix` of the list; the profile of its user loads.
+    fn row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.rows.get(ix).copied() else {
+            return div().into_any_element();
+        };
+        let user = match row {
+            Row::Following(ix) => self.follows.get(ix).map(|f| &f.pubkey),
+            Row::Follower(ix) => self.followers.get(ix).map(|f| &f.pubkey),
+            Row::Request(ix) | Row::Entry(Section::Resolved, ix) => {
+                self.requests.get(ix).map(|r| &r.pubkey)
+            }
+            Row::Entry(Section::Muted, ix) => self.muted.get(ix),
+            Row::Entry(Section::Blocked, ix) => self.blocked.get(ix),
+            Row::Add | Row::Empty | Row::Toggle(..) => None,
+        };
+        if let Some(pubkey) = user {
+            let pubkey = pubkey.clone();
+            self.cache
+                .update(cx, |cache, cx| cache.want_profiles([pubkey], cx));
+        }
+        match row {
+            Row::Add => self.add_row(cx),
+            Row::Empty => Self::empty(
+                match self.tab {
+                    FollowsTab::Following => {
+                        tr!("Not following anyone yet. Paste a Node ID above to follow someone!")
+                    }
+                    FollowsTab::Followers => {
+                        tr!("No followers yet. Share your Node ID for others to follow you!")
+                    }
+                    FollowsTab::Requests => tr!("No pending follow requests."),
+                },
+                cx,
+            ),
+            Row::Following(ix) => self.following_row(ix, cx),
+            Row::Follower(ix) => self.follower_row(ix, cx),
+            Row::Request(ix) => self.request_row(ix, cx),
+            Row::Toggle(section, count) => self.toggle(section, count, cx),
+            Row::Entry(Section::Resolved, ix) => self.resolved_row(ix, cx),
+            Row::Entry(section, ix) => self.moderated_row(section, ix, cx),
+        }
+    }
+
+    /// The input for a Node ID to follow, with Scan and Follow.
+    fn add_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let empty = self.input.read(cx).value().trim().is_empty();
-        let add = h_flex()
+        h_flex()
             .gap_2()
             .px_4()
             .py_2()
@@ -736,191 +857,150 @@ impl FollowsView {
                         cx.listener(|this, _, window, cx| this.follow_from_input(window, cx)),
                     ),
             )
+            .into_any_element()
+    }
+
+    fn following_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(follow) = self.follows.get(ix) else {
+            return div().into_any_element();
+        };
+        let pubkey = follow.pubkey.clone();
+        let unfollow = Button::new(SharedString::from(format!("unfollow-{pubkey}")))
+            .label(tr!("Unfollow"))
+            .small()
+            .danger()
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.unfollow(pubkey.clone(), window, cx)),
+            )
             .into_any_element();
-        let mut rows = vec![add];
-        for follow in &self.follows {
-            let pubkey = follow.pubkey.clone();
-            let unfollow =
-                Button::new(SharedString::from(format!("unfollow-{pubkey}")))
-                    .label(tr!("Unfollow"))
-                    .small()
-                    .danger()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.unfollow(pubkey.clone(), window, cx)
-                    }))
-                    .into_any_element();
-            let actions = vec![self.copy_button("following", &follow.pubkey, cx), unfollow];
-            rows.push(self.person("following", &follow.pubkey, None, actions, cx));
-        }
-        if self.follows.is_empty() {
-            rows.push(Self::empty(
-                tr!("Not following anyone yet. Paste a Node ID above to follow someone!"),
-                cx,
-            ));
-        }
-        rows
+        let actions = vec![self.copy_button("following", &follow.pubkey, cx), unfollow];
+        self.person("following", &follow.pubkey, None, actions, cx)
     }
 
-    fn followers_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
-        for follower in &self.followers {
-            let actions = vec![self.copy_button("followers", &follower.pubkey, cx)];
-            rows.push(self.person(
-                "followers",
-                &follower.pubkey,
-                Some(follower.is_online),
-                actions,
-                cx,
-            ));
-        }
-        if rows.is_empty() {
-            rows.push(Self::empty(
-                tr!("No followers yet. Share your Node ID for others to follow you!"),
-                cx,
-            ));
-        }
-        rows
-    }
-
-    fn requests_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
-        for request in self.pending() {
-            let decision = |approve: bool, cx: &mut Context<Self>| {
-                let pubkey = request.pubkey.clone();
-                let button = Button::new(SharedString::from(format!(
-                    "{}-{}",
-                    if approve { "approve" } else { "deny" },
-                    request.pubkey
-                )))
-                .label(if approve { tr!("Approve") } else { tr!("Deny") })
-                .small()
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.decide(pubkey.clone(), approve, cx)),
-                );
-                if approve {
-                    button.primary()
-                } else {
-                    button.danger()
-                }
-                .into_any_element()
-            };
-            let actions = vec![decision(true, cx), decision(false, cx)];
-            rows.push(self.person("requests", &request.pubkey, None, actions, cx));
-        }
-        if rows.is_empty() {
-            rows.push(Self::empty(tr!("No pending follow requests."), cx));
-        }
-        let theme = cx.theme();
-        let resolved: Vec<AnyElement> = self
-            .requests
-            .iter()
-            .filter(|r| r.status != "pending")
-            .map(|request| {
-                let status = div()
-                    .id(SharedString::from(format!("status-{}", request.pubkey)))
-                    .test_support()
-                    .text_sm()
-                    .text_color(match request.status.as_str() {
-                        "approved" => theme.success,
-                        "denied" => theme.danger,
-                        _ => theme.muted_foreground,
-                    })
-                    .child(match request.status.as_str() {
-                        "approved" => tr!("approved"),
-                        "denied" => tr!("denied"),
-                        other => SharedString::from(other.to_string()),
-                    })
-                    .into_any_element();
-                self.person("resolved", &request.pubkey, None, vec![status], cx)
-            })
-            .collect();
-        let title = tr!("Resolved ({count})", count = resolved.len());
-        rows.extend(self.section(Section::Resolved, title, resolved, cx));
-        rows
-    }
-
-    /// The collapsible `section` titled `title` with its `rows`, if it has any.
-    fn section(
-        &self,
-        section: Section,
-        title: SharedString,
-        rows: Vec<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if rows.is_empty() {
-            return None;
-        }
-        let theme = cx.theme();
-        let open = self.open_sections.contains(section.key());
-        let key = section.key();
-        Some(
-            v_flex()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("toggle-{key}")))
-                        .test_support()
-                        .px_4()
-                        .py_2()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(theme.foreground))
-                        .child(title)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.open_sections.remove(key) {
-                                this.open_sections.insert(key);
-                            }
-                            cx.notify();
-                        })),
-                )
-                .when(open, |this| this.children(rows))
-                .into_any_element(),
+    fn follower_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(follower) = self.followers.get(ix) else {
+            return div().into_any_element();
+        };
+        let actions = vec![self.copy_button("followers", &follower.pubkey, cx)];
+        self.person(
+            "followers",
+            &follower.pubkey,
+            Some(follower.is_online),
+            actions,
+            cx,
         )
     }
 
-    /// The muted or blocked users, with a button that lifts it; a blocked user also has
-    /// one that deletes what this device stores of them.
-    fn moderated(&self, section: Section, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn request_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(request) = self.requests.get(ix) else {
+            return div().into_any_element();
+        };
+        let decision = |approve: bool, cx: &mut Context<Self>| {
+            let pubkey = request.pubkey.clone();
+            let button = Button::new(SharedString::from(format!(
+                "{}-{}",
+                if approve { "approve" } else { "deny" },
+                request.pubkey
+            )))
+            .label(if approve { tr!("Approve") } else { tr!("Deny") })
+            .small()
+            .on_click(cx.listener(move |this, _, _, cx| this.decide(pubkey.clone(), approve, cx)));
+            if approve {
+                button.primary()
+            } else {
+                button.danger()
+            }
+            .into_any_element()
+        };
+        let actions = vec![decision(true, cx), decision(false, cx)];
+        self.person("requests", &request.pubkey, None, actions, cx)
+    }
+
+    fn resolved_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(request) = self.requests.get(ix) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let status = div()
+            .id(SharedString::from(format!("status-{}", request.pubkey)))
+            .test_support()
+            .text_sm()
+            .text_color(match request.status.as_str() {
+                "approved" => theme.success,
+                "denied" => theme.danger,
+                _ => theme.muted_foreground,
+            })
+            .child(match request.status.as_str() {
+                "approved" => tr!("approved"),
+                "denied" => tr!("denied"),
+                other => SharedString::from(other.to_string()),
+            })
+            .into_any_element();
+        self.person("resolved", &request.pubkey, None, vec![status], cx)
+    }
+
+    /// The toggle of the collapsible `section` of `count` users.
+    fn toggle(&self, section: Section, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let key = section.key();
+        let title = match section {
+            Section::Resolved => tr!("Resolved ({count})", count = count),
+            Section::Muted => tr!("Muted ({count})", count = count),
+            Section::Blocked => tr!("Blocked ({count})", count = count),
+        };
+        div()
+            .id(SharedString::from(format!("toggle-{key}")))
+            .test_support()
+            .px_4()
+            .py_2()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.muted_foreground)
+            .cursor_pointer()
+            .hover(|style| style.text_color(theme.foreground))
+            .child(title)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.open_sections.remove(key) {
+                    this.open_sections.insert(key);
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// A muted or blocked user, with a button that lifts it; a blocked user also has one
+    /// that deletes what this device stores of them.
+    fn moderated_row(&self, section: Section, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let (pubkeys, action, label) = match section {
             Section::Blocked => (&self.blocked, "unblock", tr!("Unblock")),
             _ => (&self.muted, "unmute", tr!("Unmute")),
         };
-        let rows: Vec<AnyElement> = pubkeys
-            .iter()
-            .map(|pubkey| {
-                let target = pubkey.clone();
-                let button = Button::new(SharedString::from(format!("{action}-{pubkey}")))
-                    .label(label.clone())
+        let Some(pubkey) = pubkeys.get(ix) else {
+            return div().into_any_element();
+        };
+        let target = pubkey.clone();
+        let button = Button::new(SharedString::from(format!("{action}-{pubkey}")))
+            .label(label)
+            .small()
+            .outline()
+            .on_click(cx.listener(move |this, _, _, cx| this.lift(target.clone(), section, cx)))
+            .into_any_element();
+        let mut actions = Vec::new();
+        if section == Section::Blocked {
+            let target = pubkey.clone();
+            actions.push(
+                Button::new(SharedString::from(format!("delete-posts-{pubkey}")))
+                    .label(tr!("Delete posts"))
                     .small()
                     .outline()
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.lift(target.clone(), section, cx)),
-                    )
-                    .into_any_element();
-                let mut actions = Vec::new();
-                if section == Section::Blocked {
-                    let target = pubkey.clone();
-                    actions.push(
-                        Button::new(SharedString::from(format!("delete-posts-{pubkey}")))
-                            .label(tr!("Delete posts"))
-                            .small()
-                            .outline()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.delete_content(target.clone(), window, cx)
-                            }))
-                            .into_any_element(),
-                    );
-                }
-                actions.push(button);
-                self.person(section.key(), pubkey, None, actions, cx)
-            })
-            .collect();
-        let title = match section {
-            Section::Blocked => tr!("Blocked ({count})", count = rows.len()),
-            _ => tr!("Muted ({count})", count = rows.len()),
-        };
-        self.section(section, title, rows, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.delete_content(target.clone(), window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        actions.push(button);
+        self.person(section.key(), pubkey, None, actions, cx)
     }
 
     #[cfg(test)]
@@ -951,13 +1031,8 @@ impl Render for FollowsView {
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
                 this.set_tab(TABS[*ix], cx);
             }));
-        let mut rows = match self.tab {
-            FollowsTab::Following => self.following_tab(cx),
-            FollowsTab::Followers => self.followers_tab(cx),
-            FollowsTab::Requests => self.requests_tab(cx),
-        };
-        rows.extend(self.moderated(Section::Muted, cx));
-        rows.extend(self.moderated(Section::Blocked, cx));
+        let rows = self.rows();
+        self.set_rows(rows);
         let theme = cx.theme();
         let notice = self.notice.as_ref().map(|notice| {
             div()
@@ -979,8 +1054,14 @@ impl Render for FollowsView {
                 .test_support()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .child(v_flex().children(rows)),
+                .child(
+                    list(
+                        self.list.clone(),
+                        cx.processor(|this, ix, _, cx| this.row(ix, cx)),
+                    )
+                    .size_full(),
+                )
+                .vertical_scrollbar(&self.list),
         )
     }
 }
@@ -994,6 +1075,19 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AnyWindowHandle, TestAppContext};
     use protocol::test_util::*;
+
+    #[test]
+    fn changed_rows_are_what_is_not_in_common_at_both_ends() {
+        assert_eq!(changed(&[1, 2, 3], &[1, 2, 3]), (3..3, 0));
+        assert_eq!(changed(&[1, 2, 3], &[1, 9, 3]), (1..2, 1));
+        assert_eq!(changed(&[1, 2, 3], &[1, 3]), (1..2, 0));
+        assert_eq!(changed(&[1, 3], &[1, 2, 3]), (1..1, 1));
+        assert_eq!(changed(&[], &[1, 2]), (0..0, 2));
+        assert_eq!(changed(&[1, 2], &[]), (0..2, 0));
+        // A repeated row is counted once, at the start.
+        assert_eq!(changed(&[1, 1], &[1]), (1..2, 0));
+        assert_eq!(changed(&[7, 1, 2], &[8, 1, 2]), (0..1, 1));
+    }
 
     fn act(
         window: AnyWindowHandle,

@@ -75,6 +75,34 @@ pub async fn unlike_post(state: &Arc<AppState>, target_post_id: Id) -> CmdResult
     Ok(())
 }
 
+/// Most posts `get_engagement` answers for in one call.
+pub const MAX_ENGAGEMENT_IDS: usize = 500;
+
+/// The counts, bookmark state and deletion state of each post in `ids` (at most
+/// `MAX_ENGAGEMENT_IDS`), in one query: what `get_post_counts`, `is_bookmarked` and
+/// `is_post_deleted` return for each. A repeated id is answered once.
+pub async fn get_engagement(
+    state: &Arc<AppState>,
+    ids: Vec<Id>,
+) -> CmdResult<Vec<crate::types::PostEngagement>> {
+    if ids.len() > MAX_ENGAGEMENT_IDS {
+        return Err(format!("at most {MAX_ENGAGEMENT_IDS} posts at once").into());
+    }
+    let my_id = state.identity.read().await.master_pubkey.clone();
+    let rows = state.storage.get_engagement(&my_id, &ids).await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, counts, bookmarked, deleted)| crate::types::PostEngagement {
+                id,
+                counts,
+                bookmarked,
+                deleted,
+            },
+        )
+        .collect())
+}
+
 pub async fn get_post_counts(state: &Arc<AppState>, target_post_id: Id) -> CmdResult<PostCounts> {
     let my_id = state.identity.read().await.master_pubkey.clone();
     let counts = state

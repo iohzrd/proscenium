@@ -11,13 +11,14 @@ use crate::translate::{tr, tr_key};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement,
-    PromptLevel, Rems, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window,
-    div, prelude::*, rems,
+    AnyElement, ClipboardItem, Context, Entity, FontWeight, IntoElement, ListSizingBehavior,
+    ParentElement, PromptLevel, Rems, Render, SharedString, Styled, Subscription, Task,
+    TestSupportExt, Window, div, prelude::*, rems, uniform_list,
 };
 use node::api::{self, FollowAccess, FollowOutcome};
 use node::error::{AppError, CmdResult};
 use protocol::{Id, Post, Profile, Pubkey, Signature, Visibility, short_id};
+use std::ops::Range;
 use std::time::Duration;
 
 const PAGE_SIZE: usize = 30;
@@ -220,12 +221,7 @@ impl ProfileView {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                let pubkeys = follows
-                    .iter()
-                    .chain(&followers)
-                    .flat_map(|list| list.pubkeys.clone());
-                this.cache
-                    .update(cx, |cache, cx| cache.load_profiles(pubkeys, cx));
+                // The users' profiles load as their rows are drawn (`social_rows`).
                 this.follows = follows;
                 this.followers = followers;
                 cx.notify();
@@ -245,7 +241,6 @@ impl ProfileView {
             (SocialKind::Followers, true) => tr!("Followers (hidden)"),
             (SocialKind::Followers, false) => tr!("Followers ({count})", count = count),
         };
-        let cache = self.cache.read(cx);
         v_flex()
             .gap_1()
             .child(
@@ -263,23 +258,52 @@ impl ProfileView {
                     })),
             )
             .when(open, |this| {
-                // A device can list the same user twice.
                 this.child(
-                    v_flex()
-                        .id(SharedString::from(format!("list-{}", kind.key())))
-                        .gap_1()
-                        .max_h(rems(12.5))
-                        .overflow_y_scroll()
-                        .children(list.pubkeys.iter().enumerate().map(|(ix, pubkey)| {
-                            author(
-                                SharedString::from(format!("{}-{ix}", kind.key())),
-                                pubkey,
-                                cache,
-                            )
-                        })),
+                    uniform_list(
+                        SharedString::from(format!("list-{}", kind.key())),
+                        count,
+                        cx.processor(move |this, range, _, cx| this.social_rows(kind, range, cx)),
+                    )
+                    .with_sizing_behavior(ListSizingBehavior::Infer)
+                    .max_h(rems(12.5)),
                 )
             })
             .into_any_element()
+    }
+
+    /// The rows in `range` of the open social list `kind`; their users' profiles load.
+    fn social_rows(
+        &self,
+        kind: SocialKind,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let list = match kind {
+            SocialKind::Follows => &self.follows,
+            SocialKind::Followers => &self.followers,
+        };
+        let shown = list
+            .as_ref()
+            .and_then(|list| list.pubkeys.get(range.clone()))
+            .unwrap_or_default();
+        self.cache
+            .update(cx, |cache, cx| cache.want_profiles(shown.to_vec(), cx));
+        let cache = self.cache.read(cx);
+        // A device can list the same user twice: rows are told apart by position.
+        shown
+            .iter()
+            .zip(range)
+            .map(|(pubkey, ix)| {
+                div()
+                    .pb_1()
+                    .child(author(
+                        SharedString::from(format!("{}-{ix}", kind.key())),
+                        pubkey,
+                        cache,
+                    ))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -2001,10 +2025,20 @@ mod tests {
             assert!(!follows.hidden);
             assert_eq!(follows.pubkeys, [node.pubkey()]);
         });
+        // The profiles of listed users load only once their rows are drawn.
+        let cache = view.read_with(cx, |view, _| view.cache.clone());
+        let tess = node.pubkey();
+        let name = move |cx: &mut TestAppContext| {
+            cache.read_with(cx, |cache, _| {
+                cache.profile(&tess).map(|p| p.display_name.clone())
+            })
+        };
+        assert_eq!(name(cx), None);
         assert!(!shows(window, "follows-0", cx));
         cx.update_window(window, |_, window, cx| window.click("toggle-follows", cx))
             .expect("profile window");
         assert!(shows(window, "follows-0", cx));
+        wait_until(cx, |cx| name(cx).as_deref() == Some("Tess"));
         cx.update_window(window, |_, window, cx| window.click("toggle-followers", cx))
             .expect("profile window");
         assert!(!shows(window, "follows-0", cx));

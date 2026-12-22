@@ -11,6 +11,7 @@ pub mod api;
 mod audio;
 mod call;
 mod confirm;
+mod conn_limit;
 mod constants;
 mod device_sync;
 mod dm;

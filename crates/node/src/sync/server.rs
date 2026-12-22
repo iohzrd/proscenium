@@ -245,17 +245,17 @@ pub async fn handle_sync(
             req.interaction_count,
             interactions_after_count,
         );
-        let mut offset = 0usize;
+        let mut cursor: Option<(u64, Id)> = None;
         loop {
             let batch = match (only_newer, lower) {
                 (false, None) => {
                     storage
-                        .get_interactions_paged(author, BATCH_SIZE, offset)
+                        .get_interactions_paged(author, BATCH_SIZE, cursor.as_ref())
                         .await
                 }
                 (false, Some(lower)) => {
                     storage
-                        .get_interactions_after(author, lower, BATCH_SIZE, offset)
+                        .get_interactions_after(author, lower, BATCH_SIZE, cursor.as_ref())
                         .await
                 }
                 (true, _) => {
@@ -264,16 +264,16 @@ pub async fn handle_sync(
                             author,
                             after(req.newest_interaction_timestamp),
                             BATCH_SIZE,
-                            offset,
+                            cursor.as_ref(),
                         )
                         .await
                 }
             }
             .map_err(map_err)?;
-            if batch.is_empty() {
+            let Some(last) = batch.last() else {
                 break;
-            }
-            offset += batch.len();
+            };
+            cursor = Some((last.timestamp, last.id.clone()));
             write_sync_frame(&mut data_send, &SyncFrame::Interactions(batch))
                 .await
                 .map_err(map_err)?;

@@ -100,7 +100,10 @@ impl ActiveStage {
                 }
             }
             StageControl::Reaction { emoji } => {
-                if self.participants.contains_key(&actor) {
+                let now = std::time::Instant::now();
+                if let Some(p) = self.participants.get_mut(&actor)
+                    && p.reactions.admit(now)
+                {
                     self.emit(StageEvent::Reaction {
                         pubkey: actor,
                         emoji,
@@ -108,7 +111,10 @@ impl ActiveStage {
                 }
             }
             StageControl::Chat { text } => {
-                if self.participants.contains_key(&actor) {
+                let now = std::time::Instant::now();
+                if let Some(p) = self.participants.get_mut(&actor)
+                    && p.chats.admit(now)
+                {
                     self.emit(StageEvent::Chat {
                         pubkey: actor,
                         text,
@@ -159,7 +165,7 @@ impl ActiveStage {
 
     /// Record a verified `Presence` of `actor`. Adds the participant if it is new and the
     /// participant limit is not reached.
-    async fn handle_presence(&mut self, actor: Pubkey) {
+    pub(super) async fn handle_presence(&mut self, actor: Pubkey) {
         let now = now_millis();
         if let Some(p) = self.participants.get_mut(&actor) {
             p.last_seen_ms = now;

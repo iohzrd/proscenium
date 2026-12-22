@@ -11,24 +11,13 @@ fn millis(value: u64) -> i64 {
 /// It is below every time, so no retention keeps the blob.
 const REMOVE: i64 = -1;
 
-/// Every blob that a stored post, direct message or profile names. The avatar of a
-/// blocked user is left out: it is not shown.
-const NAMED_MEDIA: &str = "SELECT hash FROM (
-    SELECT json_extract(media.value, '$.hash') AS hash
-    FROM posts, json_each(posts.media_json) AS media
-    UNION
-    SELECT json_extract(media.value, '$.poster.hash')
-    FROM posts, json_each(posts.media_json) AS media
-    UNION
-    SELECT json_extract(media.value, '$.hash')
-    FROM dm_messages, json_each(dm_messages.media_json) AS media
-    UNION
-    SELECT json_extract(media.value, '$.poster.hash')
-    FROM dm_messages, json_each(dm_messages.media_json) AS media
-    UNION
-    SELECT avatar_hash FROM profiles
-    WHERE pubkey NOT IN (SELECT pubkey FROM moderation WHERE kind='block' AND state='active')
-) WHERE hash IS NOT NULL";
+/// Whether a stored post, direct message or profile names the blob `value`, from the
+/// index the database keeps of them (`media_refs`). The avatar of a blocked user does not
+/// count: it is not shown.
+const NAMED: &str = "EXISTS (SELECT 1 FROM media_refs
+    WHERE media_refs.hash = value
+      AND NOT (source = 'avatar' AND owner IN
+          (SELECT pubkey FROM moderation WHERE kind='block' AND state='active')))";
 
 impl Storage {
     /// Record that the blob `hash` is downloaded at `now`, before the download starts, so
@@ -81,7 +70,7 @@ impl Storage {
         }
         let sql = format!(
             "INSERT INTO media_downloads (hash, downloaded_at)
-             SELECT value, {REMOVE} FROM json_each(?1) WHERE value NOT IN ({NAMED_MEDIA})
+             SELECT value, {REMOVE} FROM json_each(?1) WHERE NOT {NAMED}
              ON CONFLICT(hash) DO UPDATE SET downloaded_at = excluded.downloaded_at"
         );
         let result = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -89,6 +78,15 @@ impl Storage {
             .execute(&mut **tx)
             .await?;
         Ok(result.rows_affected())
+    }
+
+    /// `mark_unreferenced_media_for_removal` in a transaction of its own.
+    pub async fn mark_media_for_removal(&self, hashes: &[BlobHash]) -> Result<u64, AppError> {
+        let hashes: Vec<String> = hashes.iter().map(ToString::to_string).collect();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let marked = Self::mark_unreferenced_media_for_removal(&mut tx, &hashes).await?;
+        tx.commit().await?;
+        Ok(marked)
     }
 
     /// Whether a blob is marked for removal.
@@ -109,8 +107,9 @@ impl Storage {
         Ok(result.rows_affected())
     }
 
-    /// The blobs kept whatever their age: the media of the posts of `me` and of
-    /// bookmarked posts with their videos' posters, and the avatar of `me`.
+    /// The blobs kept whatever their age: the media of the posts of `me`, of bookmarked
+    /// posts and of the direct messages `me` sent, with their videos' posters, and the
+    /// avatar of `me`.
     pub async fn referenced_media(&self, me: &Pubkey) -> Result<Vec<BlobHash>, AppError> {
         let hashes: Vec<Option<String>> = sqlx::query_scalar(
             "SELECT json_extract(media.value, '$.hash')
@@ -122,6 +121,10 @@ impl Storage {
              FROM posts, json_each(posts.media_json) AS media
              WHERE posts.author = ?1
                 OR posts.id IN (SELECT post_id FROM bookmarks WHERE state = 'active')
+             UNION
+             SELECT media_refs.hash FROM media_refs
+             JOIN dm_messages ON dm_messages.id = media_refs.owner
+             WHERE media_refs.source = 'dm' AND dm_messages.from_pubkey = ?1
              UNION
              SELECT avatar_hash FROM profiles WHERE pubkey = ?1",
         )

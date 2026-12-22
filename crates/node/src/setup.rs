@@ -245,6 +245,9 @@ async fn build_network_stack(
         .await
         .map_err(|e| AppError::Other(format!("failed to open blob store: {e}")))?;
     log::info!("[setup] blob store opened at {}", blobs_dir.display());
+    if let Err(e) = crate::media_cleanup::untag_own_media(&blob_store, &storage).await {
+        log::warn!("[setup] failed to untag own media: {e}");
+    }
     let shutdown = CancellationToken::new();
     media_worker.spawn(
         blob_store.clone(),
@@ -337,7 +340,10 @@ async fn build_network_stack(
     );
 
     let router = Router::builder(endpoint.clone())
-        .accept(iroh_blobs::ALPN, blobs.clone())
+        .accept(
+            iroh_blobs::ALPN,
+            crate::conn_limit::LimitedBlobs::new(blobs.clone()),
+        )
         .accept(iroh_gossip::ALPN, gossip)
         .accept(PEER_ALPN, peer_handler.clone())
         .accept(DM_ALPN, dm_handler.clone())
