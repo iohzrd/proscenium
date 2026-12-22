@@ -460,10 +460,22 @@ impl ActivityView {
                 .p_4()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(if self.error.is_some() {
-                    "".into()
-                } else {
-                    tr!("Loading...")
+                .map(|row| match self.error.clone() {
+                    // Paging stops at a failed page until it is asked for again.
+                    Some(error) => row.child(
+                        h_flex().gap_2().items_center().child(error).child(
+                            Button::new("retry-more-notifications")
+                                .label(tr!("Retry"))
+                                .small()
+                                .outline()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.error = None;
+                                    this.load_more(cx);
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+                    None => row.child(tr!("Loading...")),
                 })
                 .into_any_element();
         };

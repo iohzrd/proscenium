@@ -1,6 +1,7 @@
 use crate::constants::{
     DM_SEND_TIMEOUT, DM_SEND_WAIT, OUTBOX_FIRST_ATTEMPT_MARGIN, OUTBOX_FLUSH_INTERVAL,
-    OUTBOX_MAX_AGE, OUTBOX_PASS_LIMIT, OUTBOX_RETRY_BASE, OUTBOX_RETRY_MAX,
+    OUTBOX_MAX_AGE, OUTBOX_PASS_LIMIT, OUTBOX_PEER_CONCURRENCY, OUTBOX_RETRY_BASE,
+    OUTBOX_RETRY_MAX,
 };
 use crate::error::AppError;
 use crate::host::AppEvent;
@@ -9,7 +10,7 @@ use iroh::EndpointId;
 use protocol::{
     DirectMessage, DmAck, DmEnvelope, DmPayload, Id, Pubkey, StoredMessage, now_millis, short_id,
 };
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -44,13 +45,14 @@ enum Target {
 enum QueuedOutcome {
     /// Acknowledged; the entry was removed and the message marked delivered.
     Delivered,
-    /// Rejected by the peer; the entry was removed.
+    /// Rejected by the peer; the entry was removed and the message marked failed.
     Rejected,
     /// Not acknowledged; the entry stays queued with a later attempt time.
     Failed,
     /// The entry no longer exists (delivered or deleted in the meantime).
     Gone,
-    /// The stored payload did not parse; the entry was removed.
+    /// The stored payload did not parse; the entry was removed and the message marked
+    /// failed.
     Invalid,
 }
 
@@ -65,6 +67,45 @@ fn outbox_retry_delay(attempts: u32) -> Duration {
 
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The outbox payload of a message the local user writes: the `DmPayload::Message` as
+/// JSON. Returns an error if the message exceeds a limit of `validate_direct_message` or
+/// its encoding exceeds `MAX_DM_PAYLOAD_LEN`.
+fn encode_message(message: &StoredMessage) -> Result<String, AppError> {
+    let direct_message = DirectMessage {
+        id: message.id.clone(),
+        content: message.content.clone(),
+        timestamp: message.timestamp,
+        media: message.media.clone(),
+        reply_to: message.reply_to.clone(),
+    };
+    super::validate_direct_message(&direct_message)?;
+    let payload = DmPayload::Message(direct_message);
+    let encoded_len = protocol::to_wire(&payload)?.len();
+    if encoded_len > MAX_DM_PAYLOAD_LEN {
+        return Err(AppError::Other(format!(
+            "message too large: {encoded_len} bytes encoded (max {MAX_DM_PAYLOAD_LEN})"
+        )));
+    }
+    Ok(serde_json::to_string(&payload)?)
+}
+
+/// Outbox entries `(message_id, peer, attempts)` grouped by peer, in the order of each
+/// peer's first entry, keeping the order of the entries of each peer.
+fn entries_by_peer(entries: Vec<(Id, Pubkey, u32)>) -> Vec<(Pubkey, Vec<(Id, u32)>)> {
+    let mut peers: Vec<(Pubkey, Vec<(Id, u32)>)> = Vec::new();
+    let mut index: HashMap<Pubkey, usize> = HashMap::new();
+    for (message_id, peer, attempts) in entries {
+        match index.get(&peer) {
+            Some(&i) => peers[i].1.push((message_id, attempts)),
+            None => {
+                index.insert(peer.clone(), peers.len());
+                peers.push((peer, vec![(message_id, attempts)]));
+            }
+        }
+    }
+    peers
 }
 
 impl DmHandler {
@@ -97,22 +138,32 @@ impl DmHandler {
         self.outbox_notify.notify_one();
     }
 
-    /// One flush pass: discard entries older than `OUTBOX_MAX_AGE`, then attempt the due
-    /// entries oldest first. After a failed attempt the remaining entries for that peer
-    /// are skipped in this pass.
+    /// One flush pass: give up the entries older than `OUTBOX_MAX_AGE`, then attempt the
+    /// due entries. The entries of different peers are attempted at the same time, at
+    /// most `OUTBOX_PEER_CONCURRENCY` peers at once, so an unreachable peer does not hold
+    /// up the others; those of one peer one after another, oldest first, so they arrive
+    /// in order. After a failed attempt the remaining entries for that peer are skipped
+    /// in this pass.
     async fn flush_outbox(&self, ignore_delay: bool) {
         let now = now_millis();
         match self
             .storage
-            .delete_expired_outbox(now.saturating_sub(millis(OUTBOX_MAX_AGE)))
+            .expire_outbox(now.saturating_sub(millis(OUTBOX_MAX_AGE)))
             .await
         {
-            Ok(0) => {}
-            Ok(discarded) => log::warn!(
-                "[dm] discarded {discarded} undelivered messages queued for more than {} days",
-                OUTBOX_MAX_AGE.as_secs() / 86_400
-            ),
-            Err(e) => log::error!("[dm] failed to discard expired outbox entries: {e}"),
+            Ok(expired) => {
+                if !expired.is_empty() {
+                    log::warn!(
+                        "[dm] gave up {} undelivered messages queued for more than {} days",
+                        expired.len(),
+                        OUTBOX_MAX_AGE.as_secs() / 86_400
+                    );
+                }
+                for (message_id, peer) in expired {
+                    self.host.emit(AppEvent::DmFailed { peer, message_id });
+                }
+            }
+            Err(e) => log::error!("[dm] failed to give up expired outbox entries: {e}"),
         }
 
         let entries = match self
@@ -127,19 +178,23 @@ impl DmHandler {
             }
         };
 
-        let mut failed_peers: HashSet<Pubkey> = HashSet::new();
-        for (message_id, peer_pubkey, attempts) in entries {
-            if failed_peers.contains(&peer_pubkey) {
-                continue;
+        let mut running = JoinSet::new();
+        for (peer, entries) in entries_by_peer(entries) {
+            while running.len() >= OUTBOX_PEER_CONCURRENCY {
+                running.join_next().await;
             }
-            if self
-                .deliver_queued(&message_id, &peer_pubkey, attempts)
-                .await
-                == QueuedOutcome::Failed
-            {
-                failed_peers.insert(peer_pubkey);
-            }
+            let handler = self.clone();
+            running.spawn(async move {
+                for (message_id, attempts) in entries {
+                    if handler.deliver_queued(&message_id, &peer, attempts).await
+                        == QueuedOutcome::Failed
+                    {
+                        break;
+                    }
+                }
+            });
         }
+        while running.join_next().await.is_some() {}
     }
 
     /// Store a message written by the local user together with its outbox entry, then
@@ -150,23 +205,7 @@ impl DmHandler {
     /// and `AppEvent::DmDelivered` is emitted when a later attempt succeeds. Returns an
     /// error, and stores nothing, if the message exceeds a size limit.
     pub async fn send_dm(&self, message: &StoredMessage) -> Result<bool, AppError> {
-        let direct_message = DirectMessage {
-            id: message.id.clone(),
-            content: message.content.clone(),
-            timestamp: message.timestamp,
-            media: message.media.clone(),
-            reply_to: message.reply_to.clone(),
-        };
-        super::validate_direct_message(&direct_message)?;
-        let payload = DmPayload::Message(direct_message);
-        let encoded_len = protocol::to_wire(&payload)?.len();
-        if encoded_len > MAX_DM_PAYLOAD_LEN {
-            return Err(AppError::Other(format!(
-                "message too large: {encoded_len} bytes encoded (max {MAX_DM_PAYLOAD_LEN})"
-            )));
-        }
-        // The outbox stores the payload as JSON text.
-        let payload_json = serde_json::to_string(&payload)?;
+        let payload_json = encode_message(message)?;
 
         // The flush loop must not select the entry while the first attempt is running.
         let first_flush_at = now_millis()
@@ -186,6 +225,40 @@ impl DmHandler {
             tokio::time::timeout(DM_SEND_WAIT, first_attempt).await,
             Ok(Ok(QueuedOutcome::Delivered))
         ))
+    }
+
+    /// Queue an undelivered message the local user sent again, typically one marked
+    /// failed (`AppEvent::DmFailed`), and wake the flush loop to attempt it at once. The
+    /// payload is built from the stored message as `send_dm` builds it, and the failed
+    /// state is cleared. Returns an error, and changes nothing, if `message_id` is not an
+    /// undelivered message of the local user or is queued already.
+    pub async fn retry_dm(&self, message_id: &Id) -> Result<(), AppError> {
+        let me = self.identity.read().await.master_pubkey.clone();
+        let message = self
+            .storage
+            .get_dm_messages_by_ids(std::slice::from_ref(message_id))
+            .await?
+            .pop()
+            .filter(|message| message.from_pubkey == me)
+            .ok_or("no message sent by you with this id")?;
+        if message.delivered {
+            return Err("the message was delivered".into());
+        }
+        let payload_json = encode_message(&message)?;
+        if !self
+            .storage
+            .requeue_dm(message_id, &me, &payload_json, now_millis())
+            .await?
+        {
+            return Err("the message is queued already".into());
+        }
+        log::info!(
+            "[dm] queued message {} to {} again",
+            short_id(message_id),
+            short_id(&message.to_pubkey)
+        );
+        self.outbox_notify.notify_one();
+        Ok(())
     }
 
     /// Send a typing signal or read receipt to every device of `peer_pubkey` without
@@ -253,15 +326,10 @@ impl DmHandler {
             Ok(payload) => payload,
             Err(e) => {
                 log::error!(
-                    "[dm] outbox entry {} does not parse, removing it: {e}",
+                    "[dm] outbox entry {} does not parse, giving it up: {e}",
                     short_id(message_id)
                 );
-                if let Err(e) = self.storage.remove_outbox_message(message_id).await {
-                    log::error!(
-                        "[dm] failed to remove outbox entry {}: {e}",
-                        short_id(message_id)
-                    );
-                }
+                self.give_up(message_id).await;
                 return QueuedOutcome::Invalid;
             }
         };
@@ -278,16 +346,11 @@ impl DmHandler {
             }
             Ok(Delivery::Rejected) => {
                 log::warn!(
-                    "[dm] {} rejected message {}; it is not sent again",
+                    "[dm] {} rejected message {}; it is marked failed",
                     short_id(peer_pubkey),
                     short_id(message_id)
                 );
-                if let Err(e) = self.storage.remove_outbox_message(message_id).await {
-                    log::error!(
-                        "[dm] failed to remove outbox entry {}: {e}",
-                        short_id(message_id)
-                    );
-                }
+                self.give_up(message_id).await;
                 QueuedOutcome::Rejected
             }
             Err(e) => {
@@ -312,6 +375,24 @@ impl DmHandler {
                 }
                 QueuedOutcome::Failed
             }
+        }
+    }
+
+    /// Remove the outbox entry of `message_id`, mark the message failed and emit
+    /// `AppEvent::DmFailed`; `retry_dm` queues it again.
+    async fn give_up(&self, message_id: &Id) {
+        let me = self.identity.read().await.master_pubkey.clone();
+        match self.storage.fail_queued_dm(message_id, &me).await {
+            Ok(Some(peer)) => self.host.emit(AppEvent::DmFailed {
+                peer,
+                message_id: message_id.clone(),
+            }),
+            // Delivered or deleted in the meantime.
+            Ok(None) => {}
+            Err(e) => log::error!(
+                "[dm] failed to give up outbox entry {}: {e}",
+                short_id(message_id)
+            ),
         }
     }
 
@@ -455,6 +536,27 @@ impl DmHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::test_util::*;
+
+    #[test]
+    fn entries_are_grouped_by_peer_in_order() {
+        let entry = |m: &str, p: &str, a| (id(m), pk(p), a);
+        let grouped = entries_by_peer(vec![
+            entry("m1", "bob", 0),
+            entry("m2", "carol", 1),
+            entry("m3", "bob", 2),
+            entry("m4", "dave", 0),
+            entry("m5", "carol", 0),
+        ]);
+        assert_eq!(
+            grouped,
+            vec![
+                (pk("bob"), vec![(id("m1"), 0), (id("m3"), 2)]),
+                (pk("carol"), vec![(id("m2"), 1), (id("m5"), 0)]),
+                (pk("dave"), vec![(id("m4"), 0)]),
+            ]
+        );
+    }
 
     #[test]
     fn retry_delay_doubles_up_to_the_maximum() {

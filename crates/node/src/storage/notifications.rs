@@ -13,7 +13,8 @@ pub(super) const MAX_NOTIFICATIONS: i64 = 5_000;
 
 impl Storage {
     /// Insert a notification unless one with the same kind, actor and post ids exists,
-    /// then delete the oldest rows beyond `MAX_NOTIFICATIONS`.
+    /// then delete the oldest rows beyond `MAX_NOTIFICATIONS`. Returns whether a row was
+    /// inserted.
     pub async fn insert_notification(
         &self,
         kind: &str,
@@ -21,7 +22,7 @@ impl Storage {
         target_post_id: Option<&Id>,
         post_id: Option<&Id>,
         timestamp: u64,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         let mut hasher = Sha256::new();
         hasher.update(kind.as_bytes());
         hasher.update(actor.as_bytes());
@@ -45,7 +46,8 @@ impl Storage {
         .bind(sql_timestamp(timestamp))
         .execute(&mut *tx)
         .await?;
-        if result.rows_affected() > 0 {
+        let inserted = result.rows_affected() > 0;
+        if inserted {
             sqlx::query(
                 "DELETE FROM notifications WHERE id IN (
                      SELECT id FROM notifications
@@ -56,7 +58,7 @@ impl Storage {
             .await?;
         }
         tx.commit().await?;
-        Ok(())
+        Ok(inserted)
     }
 
     /// Notifications without muted and blocked actors, ordered by `(timestamp, id)`

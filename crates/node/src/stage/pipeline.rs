@@ -721,6 +721,7 @@ async fn speaker_mic_send(
 /// the receiver is dropped.
 async fn send_silence(tx: mpsc::Sender<Vec<f32>>, cancel: CancellationToken) {
     let mut interval = tokio::time::interval(SILENCE_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,

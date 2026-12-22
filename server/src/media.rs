@@ -115,6 +115,14 @@ impl MediaFiles {
         Ok(Self { dir })
     }
 
+    /// The media directory of `data_dir` if it exists. Unlike `open` it creates nothing,
+    /// so an operator command run as another user than the server's leaves no directory
+    /// behind that the server cannot write to.
+    pub fn existing(data_dir: &Path) -> Option<Self> {
+        let dir = data_dir.join("media");
+        dir.is_dir().then_some(Self { dir })
+    }
+
     pub fn path(&self, hash: &BlobHash) -> PathBuf {
         self.dir.join(hash.to_string())
     }

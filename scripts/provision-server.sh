@@ -5,8 +5,10 @@
 # the systemd unit, install and start the server binary, and check that it answers on
 # 127.0.0.1. Later updates use deploy-server.sh.
 #
-# Running it again changes nothing that exists: an existing config, binary or database is
-# kept. The Caddyfile and the unit file are written again.
+# Running it again keeps an existing config, binary and database, but it is not without
+# effect: it upgrades every installed package (apt full-upgrade), writes the unit file and
+# /etc/caddy/Caddyfile again (any other site in the Caddyfile is lost), and restarts the
+# service and reloads Caddy.
 #
 # Required environment:
 #   PROVISION_HOST     ssh destination with root or sudo, for example root@203.0.113.7

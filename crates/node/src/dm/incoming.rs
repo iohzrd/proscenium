@@ -3,8 +3,8 @@ use crate::host::AppEvent;
 use crate::storage::{ReceivedDm, Storage};
 use iroh::EndpointId;
 use protocol::{
-    DmAck, DmEnvelope, DmPayload, Pubkey, StoredMessage, now_millis, short_id,
-    verify_linked_devices_announcement,
+    DmAck, DmEnvelope, DmPayload, MAX_TIMESTAMP_DRIFT_MS, Pubkey, StoredMessage, now_millis,
+    short_id, verify_linked_devices_announcement,
 };
 
 use super::{CallSignal, DmHandler, validate_direct_message};
@@ -22,6 +22,21 @@ fn validate_payload(payload: &DmPayload) -> Result<(), String> {
         | DmPayload::CallReject { .. }
         | DmPayload::CallHangup { .. } => Ok(()),
     }
+}
+
+/// The timestamp a received message is stored with: the sender's `sent`, or `None` if it
+/// is more than `MAX_TIMESTAMP_DRIFT_MS` after the local clock `now`.
+///
+/// Every device of the user stores a message with the same timestamp, whether it received
+/// it from the sender or from another device in a device sync: a deleted conversation is
+/// recorded up to the newest timestamp of its messages (`Storage::delete_conversation`),
+/// and another device deletes its copies up to that time, so a copy stored with a later
+/// time on one device would survive the deletion there. Clamping to the local clock would
+/// give each device a different time. A message too far ahead is therefore not stored
+/// with a changed time but not accepted yet: the sender keeps it queued and sends it
+/// again, and once the local clock has caught up, it is stored with its own timestamp.
+fn received_timestamp(sent: u64, now: u64) -> Option<u64> {
+    (sent <= now.saturating_add(MAX_TIMESTAMP_DRIFT_MS)).then_some(sent)
 }
 
 /// Reason to refuse `envelope` received from the device `remote` by `me`, or `None` if
@@ -60,7 +75,8 @@ impl DmHandler {
     /// within `MAX_STRANGER_NOTIFICATIONS` per `STRANGER_WINDOW`.
     ///
     /// `Ok(DmAck::Rejected)` means the envelope was refused. `Err` means a local failure
-    /// (storage); no answer is sent, so the sender keeps the message queued.
+    /// (storage), or a message dated after the local clock (`received_timestamp`); no
+    /// answer is sent, so the sender keeps the message queued.
     pub(super) async fn handle_envelope(
         &self,
         remote: EndpointId,
@@ -100,16 +116,23 @@ impl DmHandler {
                 // A stranger is not followed, so `known_sender` is false only if no
                 // conversation with it exists.
                 let new_stranger_conversation = stranger && !known_sender;
-                let now = now_millis();
+                let Some(timestamp) = received_timestamp(msg.timestamp, now_millis()) else {
+                    log::info!(
+                        "[dm] not accepting message {} from {} yet: dated after the local clock",
+                        short_id(&msg.id),
+                        short_id(&sender)
+                    );
+                    return Err(AppError::Other(
+                        "message timestamp is ahead of the local clock".into(),
+                    ));
+                };
                 let stored_msg = StoredMessage {
                     id: msg.id.clone(),
                     conversation_id: conv_id.clone(),
                     from_pubkey: sender.clone(),
                     to_pubkey: me.clone(),
                     content: msg.content.clone(),
-                    // A timestamp after the local clock would keep the conversation at
-                    // the top of the list.
-                    timestamp: msg.timestamp.min(now),
+                    timestamp,
                     media: msg.media.clone(),
                     read: false,
                     delivered: true,
@@ -253,6 +276,70 @@ mod tests {
                 sender_devices: self.devices(),
                 payload: DmPayload::Typing,
             }
+        }
+    }
+
+    #[test]
+    fn a_message_ahead_of_the_clock_is_not_accepted_yet() {
+        let now = 10 * MAX_TIMESTAMP_DRIFT_MS;
+        assert_eq!(received_timestamp(now - 5, now), Some(now - 5));
+        let ahead = now + MAX_TIMESTAMP_DRIFT_MS;
+        assert_eq!(received_timestamp(ahead, now), Some(ahead));
+        assert_eq!(received_timestamp(ahead + 1, now), None);
+        assert_eq!(received_timestamp(u64::MAX, u64::MAX), Some(u64::MAX));
+    }
+
+    /// Two devices of the user receive the same message, dated after both clocks, at
+    /// different times. Deleting the conversation on one and applying the deletion on
+    /// the other leaves nothing that device sync could bring back.
+    #[tokio::test]
+    async fn a_deletion_removes_the_copies_received_at_other_times() {
+        let (me, peer) = (pk("me"), pk("peer"));
+        let conv = Storage::conversation_id(&me, &peer);
+        let sent = 1_000_000;
+        let (phone, laptop) = (
+            Storage::open_in_memory().await.unwrap(),
+            Storage::open_in_memory().await.unwrap(),
+        );
+        let mut copies = Vec::new();
+        for (device, now) in [(&phone, sent - 60_000), (&laptop, sent - 1_000)] {
+            let message = StoredMessage {
+                id: id("m1"),
+                conversation_id: conv.clone(),
+                from_pubkey: peer.clone(),
+                to_pubkey: me.clone(),
+                content: "hi".into(),
+                timestamp: received_timestamp(sent, now).unwrap(),
+                media: vec![],
+                read: false,
+                delivered: true,
+                reply_to: None,
+            };
+            assert_eq!(
+                device
+                    .receive_dm_message(&peer, &message, "hi")
+                    .await
+                    .unwrap(),
+                ReceivedDm::Stored
+            );
+            copies.push(message);
+        }
+
+        assert_eq!(phone.delete_conversation(&me, &peer).await.unwrap(), 1);
+        for deletion in phone.get_dm_deletions(10).await.unwrap() {
+            laptop.apply_dm_deletion(&me, &deletion).await.unwrap();
+        }
+        assert!(laptop.get_conversations().await.unwrap().is_empty());
+        assert!(
+            laptop
+                .get_dm_messages(&conv, 10, None, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // Neither device takes a copy back from the other.
+        for (device, copy) in [(&phone, &copies[1]), (&laptop, &copies[0])] {
+            assert!(!device.import_synced_dm(&peer, copy, true).await.unwrap());
         }
     }
 

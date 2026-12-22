@@ -100,6 +100,8 @@ pub struct FollowsView {
     /// The scanner is open.
     scan: Option<Subscription>,
     notice: Option<Notice>,
+    /// The last read of a list failed, so an empty list is not known to be empty.
+    load_failed: bool,
     /// The pubkey last copied, shown as "Copied!" for a moment.
     copied: Option<Pubkey>,
     _copied_reset: Option<Task<()>>,
@@ -177,6 +179,7 @@ impl FollowsView {
             adding: false,
             scan: None,
             notice: None,
+            load_failed: false,
             copied: None,
             _copied_reset: None,
             _subscriptions: subscriptions,
@@ -211,8 +214,12 @@ impl FollowsView {
             let result = fetch.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(value) => apply(this, value, cx),
+                    Ok(value) => {
+                        this.load_failed = false;
+                        apply(this, value, cx);
+                    }
                     Err(e) => {
+                        this.load_failed = true;
                         log::warn!("{failure}: {e}");
                         this.show(crate::translate::text(failure), true);
                     }
@@ -806,6 +813,10 @@ impl FollowsView {
         }
         match row {
             Row::Add => self.add_row(cx),
+            Row::Empty if self.load_failed => Self::empty(
+                tr!("The list could not be read. Open the page again to retry."),
+                cx,
+            ),
             Row::Empty => Self::empty(
                 match self.tab {
                     FollowsTab::Following => {

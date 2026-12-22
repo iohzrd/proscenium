@@ -41,15 +41,15 @@ impl ReportError {
 }
 
 /// Store `report`, which came in through `source` (`web` or `api`) from `address`.
-/// Returns the report's id: of the open report it repeats if it is a duplicate, which is
-/// not stored again (`Storage::insert_report`). A duplicate counts against the limit of
-/// the address all the same.
+/// A report that repeats an open report, and one of a user or post the server knows
+/// nothing of, is answered as received and not stored (`Storage::insert_report`); it
+/// counts against the limit of the address all the same.
 pub async fn store(
     state: &AppState,
     address: ClientAddress,
     report: ReportRequest,
     source: &str,
-) -> Result<i64, ReportError> {
+) -> Result<(), ReportError> {
     if !state
         .rate_limits
         .reports
@@ -72,9 +72,9 @@ pub async fn store(
                 report.reason.as_str(),
                 report.target.fmt_short()
             );
-            Ok(id)
+            Ok(())
         }
-        ReportOutcome::Duplicate(id) => Ok(id),
+        ReportOutcome::Duplicate(_) | ReportOutcome::Unknown => Ok(()),
         ReportOutcome::OverLimit => Err(ReportError::TooMany),
     }
 }

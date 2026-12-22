@@ -14,6 +14,7 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
@@ -129,6 +130,34 @@ public final class GpuiMediaPlayer {
      * width, its height, then its pixels as ARGB, row by row. It blocks while the frame is
      * decoded.
      */
+    /**
+     * Whether the video the retriever reads, turned as it is to be shown, is wider than
+     * {@code maxWidth} or taller than {@code maxHeight}; false when its size is unknown.
+     */
+    private static boolean largerThan(
+            MediaMetadataRetriever retriever, int maxWidth, int maxHeight) {
+        try {
+            int width =
+                    Integer.parseInt(
+                            retriever.extractMetadata(
+                                    MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+            int height =
+                    Integer.parseInt(
+                            retriever.extractMetadata(
+                                    MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+            String rotation =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+            if ("90".equals(rotation) || "270".equals(rotation)) {
+                int turned = width;
+                width = height;
+                height = turned;
+            }
+            return width > maxWidth || height > maxHeight;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
     public static int[] posterFrame(String path, long atUs, int maxWidth, int maxHeight)
             throws Exception {
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
@@ -139,8 +168,18 @@ public final class GpuiMediaPlayer {
             if (duration != null) {
                 atUs = Math.min(atUs, Long.parseLong(duration) * 1000 / 2);
             }
+            // A frame larger than the box is decoded at the box's size where Android can
+            // (8.1 and later): a 4K frame at full size alone takes 33 MB.
             Bitmap frame =
-                    retriever.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1
+                                    && largerThan(retriever, maxWidth, maxHeight)
+                            ? retriever.getScaledFrameAtTime(
+                                    atUs,
+                                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                    maxWidth,
+                                    maxHeight)
+                            : retriever.getFrameAtTime(
+                                    atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
             if (frame == null) {
                 throw new IllegalStateException("the video has no frame to show");
             }

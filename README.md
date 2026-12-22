@@ -56,7 +56,7 @@ All data is persisted in a local SQLite database, in WAL mode with `synchronous=
 - Create and delete posts (text + media attachments); deleting asks the devices that hold a post to delete it, and a setting lets a device keep the posts others delete, marked as deleted
 - Likes, reposts, and replies with real-time interaction counts
 - Follow/unfollow users by Node ID, with the expected identity checked
-- Follow requests for Listed and Private profiles. The follow is stored when the request is sent and removed if the request is denied, so content arrives once the request is approved. A Private user approves requests from users they follow, then sends a follow request back; a request from a user they do not follow is stored as pending and shown, and following that user later approves it, so a Private user and anyone who follows them become mutuals in either order. The follow and the request can be on different devices of the user: after a device sync merges either, the pending requests of followed users are approved. The approval is made only once the user's own follow request was not denied. A node returns a Listed or Private profile only to approved followers (Private: mutuals) and the user's other devices. At most 500 pending requests are kept; a new request replaces the oldest. Followers are also learned from the user's own gossip topic, which anyone can join while the profile is Public: a neighbor's identity is queried (at most 16 at once, each neighbor once until its query ends) and recorded as a follower. At 10,000 follower rows a new one takes the place of the offline follower seen longest ago whom the user neither approved nor follows, whose cached identity is deleted if nothing else refers to it, or is not recorded. A follower whose approval was withdrawn, for example by a block that was later removed, does not need to follow again: its node sends a new request the next time its sync is refused (see Sync).
+- Follow requests for Listed and Private profiles. The follow is stored when the request is sent and removed if the request is denied, so content arrives once the request is approved. A Private user approves requests from users they follow, then sends a follow request back; a request from a user they do not follow is stored as pending and shown, and following that user later approves it, so a Private user and anyone who follows them become mutuals in either order. The follow and the request can be on different devices of the user: after a device sync merges either, the pending requests of followed users are approved. The approval is made only once the user's own follow request was not denied. A node returns a Listed or Private profile only to approved followers (Private: mutuals) and the user's other devices. At most 500 pending requests are kept; a new request replaces the oldest. Followers are also learned from the user's own gossip topic, which anyone can join while the profile is Public: a neighbor's identity is queried (at most 16 at once, each neighbor once until its query ends) and recorded as a follower. A neighbor whose NodeId is mapped to a recorded follower marks that follower online at once, and its identity is queried again only every 6 hours. A follower is online while one of its devices is a neighbor on the topic; approving a request does not make one online, and every follower is offline when the topic is opened or closed. If the node misses neighbor events of the topic, it subscribes again, which reports the current neighbors. At 10,000 follower rows a new one takes the place of the offline follower seen longest ago whom the user neither approved nor follows, whose cached identity is deleted if nothing else refers to it, or is not recorded. A follower whose approval was withdrawn, for example by a block that was later removed, does not need to follow again: its node sends a new request the next time its sync is refused (see Sync).
 - View user profiles with their post history and media filters
 - Profile page with your own post history
 - Thread view with inline reply composer
@@ -230,18 +230,19 @@ A file is served only while a stored post or the profile of an active registrati
 
 The server shows the documents of `docs/` as pages: `/terms`, `/privacy`, `/child-safety` and `/data-deletion`, with `server.contact` in place of `[CONTACT EMAIL]`. The documents are written for discovery.identia.app; an operator of another server replaces them with their own before building.
 
-Anyone can report a user or a post at `/report`, which every post and profile page links to, or with `POST /api/v1/reports`, which Report in the Android app uses. A report is the user's public key, the post's id and a reason: it is not signed, names no reporter and carries no text. The server stores at most `reports_per_address_per_hour` reports within an hour from one client address, and `max_reports_per_hour` from everyone together; reports about the safety of children are not held to nor counted against `max_reports_per_hour`, unless it is 0. A report of the same user or post for the same reason as an open report is answered as received and not stored again. The operator reads and acts on reports with commands of the same binary, which work on the database of the data directory and exit, also while the server runs:
+Anyone can report a user or a post at `/report`, which every post and profile page links to, or with `POST /api/v1/reports`, which Report in the Android app uses. A report is the user's public key, the post's id and a reason: it is not signed, names no reporter and carries no text. The server stores at most `reports_per_address_per_hour` reports within an hour from one client address, and `max_reports_per_hour` from everyone together; reports about the safety of children are not held to nor counted against `max_reports_per_hour`, unless it is 0. A report of the same user or post for the same reason as an open report is answered as received and not stored again, and so is a report of a user without an active registration who was not removed, or of a post that is not stored and was neither deleted by its author nor removed. Resolved reports are deleted 90 days after they were resolved. The operator reads and acts on reports with commands of the same binary, which work on the database of the data directory and exit, also while the server runs. Run them as the user the service runs as (`proscenium` on a host set up by `provision-server.sh`), so that every file they create stays writable by the server:
 
 ```bash
-proscenium-server --config config.toml reports            # open reports; --all includes resolved ones
-proscenium-server --config config.toml resolve 3 4        # mark reports as resolved
-proscenium-server --config config.toml remove-post <author> <id>
-proscenium-server --config config.toml ban <pubkey> --reason "..."
-proscenium-server --config config.toml unban <pubkey>
-proscenium-server --config config.toml banned             # the removed users
+cd /opt/proscenium
+sudo -u proscenium ./proscenium-server --config config.toml reports       # open reports; --all includes resolved ones
+sudo -u proscenium ./proscenium-server --config config.toml resolve 3 4   # mark reports as resolved
+sudo -u proscenium ./proscenium-server --config config.toml remove-post <author> <id>
+sudo -u proscenium ./proscenium-server --config config.toml ban <pubkey> --reason "..."
+sudo -u proscenium ./proscenium-server --config config.toml unban <pubkey>
+sudo -u proscenium ./proscenium-server --config config.toml banned        # the removed users
 ```
 
-`remove-post` deletes one post and refuses it from then on, as a deletion signed by its author does. `ban` deletes the user's registration, posts and interactions and refuses a new registration with status 403; a running server stops following the user at its next periodic sync. Neither reaches the devices of other users or other servers.
+`remove-post` deletes one post if it is stored and refuses it from then on, also if its author is not registered at the time, stops being public or registers again. `ban` deletes the user's registration, posts and interactions and refuses a new registration with status 403; a running server stops following the user at its next periodic sync. Neither reaches the devices of other users or other servers.
 
 ### Provisioning
 
@@ -249,7 +250,7 @@ proscenium-server --config config.toml banned             # the removed users
 PROVISION_HOST=root@host PUBLIC_HOSTNAME=discovery.example.org scripts/provision-server.sh
 ```
 
-Prepares a fresh Debian or Ubuntu host once: installs Caddy from its package repository as the TLS reverse proxy (it obtains the certificate when the name resolves to the host), opens 80, 443 and UDP in ufw if ufw is active, creates the `proscenium` user, `/opt/proscenium` with a config whose `public_url` is `https://$PUBLIC_HOSTNAME` and whose server listens on `127.0.0.1:3000`, and the systemd unit, then installs and starts the server and checks that it answers. An existing config, binary or database is kept. Optional: `PROVISION_SSH_KEY`, `SERVER_NAME`, `SERVER_DESCRIPTION`, `SERVER_CONTACT`, `DEPLOY_DIR`, `DEPLOY_SERVICE`, `SERVER_PORT`.
+Prepares a fresh Debian or Ubuntu host once: installs Caddy from its package repository as the TLS reverse proxy (it obtains the certificate when the name resolves to the host), opens 80, 443 and UDP in ufw if ufw is active, creates the `proscenium` user, `/opt/proscenium` with a config whose `public_url` is `https://$PUBLIC_HOSTNAME` and whose server listens on `127.0.0.1:3000`, and the systemd unit, then installs and starts the server and checks that it answers. Run again, it keeps an existing config, binary and database, but upgrades all packages, writes the unit file and the Caddyfile again (replacing any other site in it) and restarts the service. Optional: `PROVISION_SSH_KEY`, `SERVER_NAME`, `SERVER_DESCRIPTION`, `SERVER_CONTACT`, `DEPLOY_DIR`, `DEPLOY_SERVICE`, `SERVER_PORT`.
 
 ### Deploying
 
@@ -265,12 +266,12 @@ Builds the binary, uploads it to a temporary directory on the host, verifies its
 - `POST /api/v1/register` -- Register (signed)
 - `PUT /api/v1/register` -- Replace the stored profile (signed profile inside a signed request)
 - `DELETE /api/v1/register` -- Unregister (signed)
-- `GET /api/v1/feed` -- Aggregated post feed
+- `GET /api/v1/feed` -- Aggregated post feed, newest first (`limit`, `authors`; the next page with `before` and `before_id`, the timestamp and id of the last post of the page before, or `before` alone for the posts older than that timestamp)
 - `GET /api/v1/trending` -- Trending hashtags
 - `GET /api/v1/users` -- User directory
 - `GET /api/v1/users/search?q=` -- Search users
 - `GET /api/v1/users/{pubkey}` -- One user
-- `GET /api/v1/users/{pubkey}/posts` -- Posts of one user
+- `GET /api/v1/users/{pubkey}/posts` -- Posts of one user, newest first (`limit`, `before`, `before_id` as for the feed)
 - `GET /api/v1/users/{pubkey}/devices` -- Transport NodeIds of a registered user (404 without an active registration)
 - `GET /api/v1/posts/search?q=` -- Full-text post search
 - `GET /api/v1/posts/{author}/{id}/interactions` -- Interactions of one post
@@ -295,7 +296,7 @@ Direct messages over a QUIC protocol (`proscenium/dm/4`), sent from one device t
 Every payload (message, receipt, typing signal, call signal) is sent on its own QUIC connection to each device it is for. There is no session state and no encryption layer of its own: the QUIC connection (TLS 1.3 with the NodeIds of both devices and an ephemeral X25519MLKEM768 key exchange, which combines X25519 with the post-quantum ML-KEM-768; X25519 alone with a peer that does not offer it) encrypts the payload and authenticates both devices, and no server or other device stores or forwards it.
 
 - **Envelope**: the recipient's master pubkey, the sender's signed device list and the payload.
-- **Checks**: the receiving device accepts an envelope only if the recipient is the local user, the device list verifies, is not the local user's, and lists the NodeId of the connection, the sender (the master of that list) is not blocked, and the payload is valid. The device list is cached after a stored message, or for another payload if a conversation with the sender exists or the sender is followed.
+- **Checks**: the receiving device accepts an envelope only if the recipient is the local user, the device list verifies, is not the local user's, and lists the NodeId of the connection, the sender (the master of that list) is not blocked, and the payload is valid. The device list is cached after a stored message, or for another payload if a conversation with the sender exists or the sender is followed; a list that is cached already, from a NodeId already mapped to its user, writes nothing.
 - **Unknown senders**: a sender the local user does not follow, has not approved as follower and has not written to is a stranger. A stranger's conversation holds at most 50 of its messages; further ones are refused. At most 100 stranger conversations are kept: a new one deletes the one with the oldest last message. Messages that device sync copies from another device of the user are subject to the same limits.
 - **Notifications**: each message of a contact raises an OS notification with its text. Of a stranger, only the first message of a new conversation raises one, at most 3 per hour, without its text ("New message request").
 - **Connections**: at most 64 incoming connections are handled at once.
@@ -306,7 +307,9 @@ Every payload (message, receipt, typing signal, call signal) is sent on its own 
 
 Messages, receipts and typing signals go to every device in the recipient's cached device list at once. Each device answers with an acknowledgement; the sender marks a message delivered when one device acknowledges it. Call signals go to one device: the offer to the first device that answers, every later signal to the device of the call.
 
-Undelivered messages are queued with their payload. Retries back off from 30 seconds to 15 minutes; entries older than 7 days are dropped. The message view can request an immediate retry.
+Undelivered messages are queued with their payload. Retries back off from 30 seconds to 15 minutes; the messages of up to 8 peers are sent at the same time, those of one peer in order. A message the peer rejects, or one still undelivered after 7 days, is not sent again: it is marked failed, and sending it again queues it for another 7 days. A delivery receipt that arrives later clears the mark. The message view can request an immediate retry of the queue.
+
+A received message keeps the sender's timestamp, so every device of the recipient stores it with the same time. A message dated more than 5 minutes after the receiver's clock is not acknowledged, so the sender keeps it queued until the receiver's clock has caught up.
 
 Device sync copies messages between the devices of one user, so a device that was offline when a message arrived, or that did not send it, receives it from a sibling device.
 

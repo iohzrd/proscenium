@@ -78,6 +78,11 @@ pub struct DiscoverView {
     /// replace a later one.
     latest: HashMap<&'static str, u64>,
     searches: usize,
+    /// Whether the lists hold search results rather than the server's lists.
+    searched: bool,
+    /// The tab whose list is not for the words typed (another tab was searched since),
+    /// read again when it is selected.
+    stale: Option<DiscoverTab>,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -90,8 +95,14 @@ impl DiscoverView {
             window,
             |this, _, event: &InputEvent, _, cx| match event {
                 InputEvent::PressEnter { .. } => this.search(cx),
-                // Search is enabled only with text in the input.
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    // A cleared search shows the server's lists again.
+                    if this.searched && this.query(cx).is_empty() {
+                        this.search(cx);
+                    }
+                    // Search is enabled only with text in the input.
+                    cx.notify();
+                }
                 _ => {}
             },
         )];
@@ -111,6 +122,8 @@ impl DiscoverView {
             generation: 0,
             latest: HashMap::new(),
             searches: 0,
+            searched: false,
+            stale: None,
             error: None,
             _subscriptions: subscriptions,
         }
@@ -293,11 +306,28 @@ impl DiscoverView {
         .detach();
     }
 
+    /// Search the selected tab for the words typed, or without any show the server's
+    /// lists again. The other tab's list is read for the same words when it is selected.
     fn search(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
-        if query.is_empty() || self.server.is_none() {
+        if self.server.is_none() {
             return;
         }
+        self.stale = match self.tab {
+            DiscoverTab::Users => Some(DiscoverTab::Posts),
+            DiscoverTab::Posts => Some(DiscoverTab::Users),
+            DiscoverTab::Trending => self.stale,
+        };
+        if query.is_empty() {
+            self.searched = false;
+            match self.tab {
+                DiscoverTab::Users => self.load_users(cx),
+                DiscoverTab::Posts => self.load_posts(cx),
+                DiscoverTab::Trending => {}
+            }
+            return;
+        }
+        self.searched = true;
         let node = Node::global(cx);
         match self.tab {
             DiscoverTab::Users => self.search_request(
@@ -336,11 +366,13 @@ impl DiscoverView {
         self.input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx)
         });
-        let browsing = self.query(cx).is_empty();
-        match tab {
-            DiscoverTab::Users if self.users.is_empty() && browsing => self.load_users(cx),
-            DiscoverTab::Posts if self.posts.is_empty() && browsing => self.load_posts(cx),
-            _ => {}
+        let empty = match tab {
+            DiscoverTab::Users => self.users.is_empty(),
+            DiscoverTab::Posts => self.posts.is_empty(),
+            DiscoverTab::Trending => false,
+        };
+        if empty || self.stale == Some(tab) {
+            self.search(cx);
         }
         cx.notify();
     }
@@ -387,6 +419,7 @@ impl DiscoverView {
                 match result {
                     Ok(FollowOutcome::Followed) => {
                         this.followed.insert(pubkey);
+                        crate::app::reload_mention_users(cx);
                     }
                     Ok(FollowOutcome::Pending) => {
                         // A pending request stores the follow too.
@@ -919,6 +952,15 @@ mod tests {
                 .iter()
                 .any(|r| r.starts_with("GET /api/v1/users/search?q=bea&"))
         );
+
+        // Searching with the input cleared shows the server's list again.
+        act(window, cx, |window, cx| {
+            input.update(cx, |input, cx| input.set_value("", window, cx))
+        });
+        view.update(cx, |view, cx| view.search(cx));
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| view.users().len() == 3 && view.searches == 0)
+        });
 
         // A trending tag searches the posts that carry it.
         act(window, cx, |window, cx| {

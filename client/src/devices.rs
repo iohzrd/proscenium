@@ -106,6 +106,16 @@ impl DevicesView {
         }
     }
 
+    /// The page was opened: what was said on an earlier visit is gone, unless a link is
+    /// in progress, and the devices are read again.
+    pub fn open(&mut self, cx: &mut Context<Self>) {
+        if !self.linking {
+            self.status = None;
+            self.error = None;
+        }
+        self.reload(cx);
+    }
+
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let fetch = Node::global(cx).call(|state| async move {
             Ok((

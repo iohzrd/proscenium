@@ -3,7 +3,7 @@ use super::media::media_href;
 use super::report::report_href;
 use crate::api::{AppState, clamp_offset, internal_error};
 use crate::content::{extract_hashtags, fts_query, normalize_hashtag};
-use crate::storage::{AuthorCard, PostStats};
+use crate::storage::{AuthorCard, PageStart, PostStats};
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -368,9 +368,23 @@ fn media_url(state: &AppState, hash: &BlobHash) -> String {
 
 // --- Feed page ---
 
+/// Where a page of posts starts: after the post `before_id` with the timestamp `before`
+/// (`PageStart`), the last post of the page before.
 #[derive(Deserialize)]
 struct FeedParams {
     before: Option<i64>,
+    before_id: Option<Id>,
+}
+
+impl FeedParams {
+    fn page_start(self) -> Option<PageStart> {
+        PageStart::from_params(self.before, self.before_id)
+    }
+}
+
+/// The query of the link to the page after the one that ends with `last`.
+fn older_posts_query(last: &Post) -> String {
+    format!("?before={}&before_id={}", last.timestamp, last.id)
 }
 
 async fn feed_page(
@@ -379,11 +393,10 @@ async fn feed_page(
 ) -> Result<Html<String>, StatusCode> {
     let posts = state
         .storage
-        .get_feed(PAGE_POSTS, params.before, None)
+        .get_feed(PAGE_POSTS, params.page_start().as_ref(), None)
         .await
         .map_err(internal_error)?;
     let view = load_view(&state, &posts.iter().collect::<Vec<_>>()).await?;
-    let oldest_ts = posts.last().map(|p| p.timestamp);
 
     let content = html! {
         h1.section-title { "Latest Posts" }
@@ -391,8 +404,8 @@ async fn feed_page(
             p.empty { "No posts yet. Be the first!" }
         } @else {
             (render_posts(&posts, &view))
-            @if let Some(ts) = oldest_ts {
-                a.load-more href=(format!("/?before={ts}")) { "Load older posts" }
+            @if let Some(last) = posts.last() {
+                a.load-more href=(format!("/{}", older_posts_query(last))) { "Load older posts" }
             }
         }
     };
@@ -419,7 +432,7 @@ async fn user_page(
     // Empty unless the registration is public.
     let posts = state
         .storage
-        .get_user_posts(&user.pubkey, PAGE_POSTS, params.before)
+        .get_user_posts(&user.pubkey, PAGE_POSTS, params.page_start().as_ref())
         .await
         .map_err(internal_error)?;
 
@@ -435,7 +448,6 @@ async fn user_page(
     }
     load_avatars(&state, &mut view).await?;
 
-    let oldest_ts = posts.last().map(|p| p.timestamp);
     let server_name = &state.config.server.name;
     let display_name = user.display_name.as_deref().filter(|n| !n.is_empty());
     let display = display_name.unwrap_or("Anonymous");
@@ -493,8 +505,8 @@ async fn user_page(
             p.empty { "No posts yet." }
         } @else {
             (render_posts(&posts, &view))
-            @if let Some(ts) = oldest_ts {
-                a.load-more href=(format!("{}?before={ts}", user_page_path(&user.pubkey))) {
+            @if let Some(last) = posts.last() {
+                a.load-more href=(format!("{}{}", user_page_path(&user.pubkey), older_posts_query(last))) {
                     "Load older posts"
                 }
             }

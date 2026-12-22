@@ -29,13 +29,28 @@ pub enum ReportOutcome {
     Duplicate(i64),
     /// Not stored: the hourly limit of all reports is reached.
     OverLimit,
+    /// Not stored: the server knows nothing of what is reported. The user has no active
+    /// registration and was not removed by the operator, or the post is not stored, was not
+    /// deleted by its author (as far as the server keeps deletions) and was not removed.
+    Unknown,
+}
+
+/// What `Storage::remove_post` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PostRemoval {
+    /// The post was stored and is deleted.
+    pub deleted: bool,
+    /// The post was not removed before.
+    pub newly_removed: bool,
 }
 
 impl Storage {
     /// Store `report`, which came in through `source`.
     ///
-    /// A report that repeats an open report (same user, post and reason, not resolved)
-    /// is not stored and not counted. The reports are not authenticated, so their rate is
+    /// A report of a user the server knows nothing of, or of a post it knows nothing of
+    /// (`ReportOutcome::Unknown`), is not stored and not counted. A report that repeats an
+    /// open report (same user, post and reason, not resolved) is not stored and not
+    /// counted. The reports are not authenticated, so their rate is
     /// limited as a whole: nothing is stored if `max_per_hour` reports were stored within
     /// the last hour. Reports about the safety of children are neither limited by nor
     /// counted against `max_per_hour`, so that other reports cannot crowd them out; only
@@ -51,6 +66,9 @@ impl Storage {
         }
         let now = now_millis();
         let mut tx = self.begin_write().await?;
+        if !Self::is_known(&mut tx, report).await? {
+            return Ok(ReportOutcome::Unknown);
+        }
         let open: Option<i64> = sqlx::query_scalar(
             "SELECT id FROM reports
              WHERE target_pubkey = ?1 AND target_post_id IS ?2 AND reason = ?3
@@ -92,6 +110,36 @@ impl Storage {
         .await?;
         tx.commit().await?;
         Ok(ReportOutcome::Stored(id))
+    }
+
+    /// Whether the server knows what `report` names: the user has an active registration
+    /// or was removed, and the post, if one is named, is stored, deleted by its author
+    /// (a tombstone) or removed by the operator.
+    async fn is_known(
+        conn: &mut sqlx::SqliteConnection,
+        report: &ReportRequest,
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT (EXISTS (SELECT 1 FROM registrations WHERE pubkey = ?1 AND is_active = 1)
+                     OR EXISTS (SELECT 1 FROM banned_users WHERE pubkey = ?1))
+                AND (?2 IS NULL
+                     OR EXISTS (SELECT 1 FROM posts WHERE author = ?1 AND id = ?2)
+                     OR EXISTS (SELECT 1 FROM post_tombstones WHERE author = ?1 AND id = ?2)
+                     OR EXISTS (SELECT 1 FROM removed_posts WHERE author = ?1 AND id = ?2))",
+        )
+        .bind(&report.target)
+        .bind(&report.post)
+        .fetch_one(conn)
+        .await
+    }
+
+    /// Delete the reports resolved before `before_ms`. Returns how many were deleted.
+    pub async fn prune_resolved_reports(&self, before_ms: i64) -> anyhow::Result<u64> {
+        let result = sqlx::query("DELETE FROM reports WHERE resolved_at < ?1")
+            .bind(before_ms)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected())
     }
 
     /// The reports that are not resolved, or with `resolved_too` every report, oldest
@@ -183,12 +231,33 @@ impl Storage {
         Ok(banned)
     }
 
-    /// Remove the post `id` of `author` and keep it from being stored again, as a deletion
-    /// by its author does (`apply_tombstones`). Returns whether the post was stored.
-    pub async fn remove_post(&self, author: &Pubkey, id: &Id) -> anyhow::Result<bool> {
-        Ok(self
-            .apply_tombstones(author, std::slice::from_ref(id))
+    /// Remove the post `id` of `author`: delete it if it is stored, and refuse it from now
+    /// on, whatever the registration of `author` is or becomes (`removed_posts`), in one
+    /// transaction.
+    pub async fn remove_post(&self, author: &Pubkey, id: &Id) -> anyhow::Result<PostRemoval> {
+        let now = to_i64(now_millis());
+        let mut tx = self.begin_write().await?;
+        let newly_removed = sqlx::query(
+            "INSERT OR IGNORE INTO removed_posts (author, id, removed_at) VALUES (?1, ?2, ?3)",
+        )
+        .bind(author)
+        .bind(id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        let deleted = sqlx::query("DELETE FROM posts WHERE author = ?1 AND id = ?2")
+            .bind(author)
+            .bind(id)
+            .execute(&mut *tx)
             .await?
-            > 0)
+            .rows_affected()
+            > 0;
+        tx.commit().await?;
+        Ok(PostRemoval {
+            deleted,
+            newly_removed,
+        })
     }
 }

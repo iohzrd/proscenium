@@ -327,7 +327,10 @@ impl MessagesView {
         self.cache
             .update(cx, |cache, cx| cache.load_profiles([peer.clone()], cx));
         let fetch = Node::global(cx).call(move |state| async move {
-            api::get_dm_messages(&state, peer, Some(PAGE_SIZE), None, None).await
+            let messages =
+                api::get_dm_messages(&state, peer.clone(), Some(PAGE_SIZE), None, None).await?;
+            let failed = api::get_failed_dm_ids(&state, peer).await?;
+            Ok((messages, failed))
         });
         let peer = self.active.clone();
         cx.spawn(async move |this, cx| {
@@ -337,16 +340,22 @@ impl MessagesView {
                     return;
                 }
                 match result {
-                    Ok(messages) => {
+                    Ok((messages, failed)) => {
                         this.older_exhausted = messages.len() < PAGE_SIZE;
                         this.load_images(&messages, cx);
-                        // Own messages still queued, such as ones from an earlier session.
+                        // Own messages the node gave up on, and ones still queued, such as
+                        // ones from an earlier session.
                         let own = Node::global(cx).pubkey().clone();
+                        let failed: HashSet<Id> = failed.into_iter().collect();
                         for message in &messages {
+                            if failed.contains(&message.id) {
+                                continue;
+                            }
                             if message.from_pubkey == own && !message.delivered && !message.read {
                                 this.await_acknowledgement(&message.id, message.timestamp, cx);
                             }
                         }
+                        this.failed = failed;
                         this.messages = messages;
                         let count = this.messages.len();
                         this.scroller
@@ -628,13 +637,28 @@ impl MessagesView {
         self.failed.remove(id);
     }
 
-    /// Ask the node to try again to deliver its queued messages, after the user chose to
-    /// retry the failed message `id`.
+    /// The node gave up delivering the own message `message_id` to `peer`: it was refused,
+    /// or not delivered for days. It shows failed, with a retry.
+    pub fn on_failed(&mut self, peer: &Pubkey, message_id: &Id, cx: &mut Context<Self>) {
+        if self.active.as_ref() == Some(peer) {
+            self.unacknowledged.remove(message_id);
+            self.failed.insert(message_id.clone());
+            cx.notify();
+        }
+    }
+
+    /// Retry the failed message `id`: the node queues it again if it gave up on it
+    /// (`api::retry_dm`), and otherwise, as it is still queued, tries its queue now.
     fn retry(&mut self, id: &Id, cx: &mut Context<Self>) {
         self.failed.remove(id);
         self.await_acknowledgement(id, now_millis(), cx);
-        let flush =
-            Node::global(cx).call(|state| async move { api::flush_dm_outbox(&state).await });
+        let message_id = id.clone();
+        let flush = Node::global(cx).call(|state| async move {
+            if api::retry_dm(&state, message_id).await.is_err() {
+                api::flush_dm_outbox(&state).await?;
+            }
+            Ok(())
+        });
         cx.spawn(async move |this, cx| {
             if let Err(e) = flush.await {
                 let _ = this.update(cx, |this, cx| {

@@ -19,6 +19,37 @@ pub enum InteractionOutcome {
     Stored,
 }
 
+/// Store a notification (`Storage::insert_notification`) and emit
+/// `AppEvent::NotificationReceived` if a row was inserted. A storage error is logged.
+/// Returns whether a row was inserted.
+pub(crate) async fn notify(
+    storage: &Storage,
+    host: &Host,
+    kind: &str,
+    actor: &Pubkey,
+    target_post_id: Option<&Id>,
+    post_id: Option<&Id>,
+    timestamp: u64,
+) -> bool {
+    match storage
+        .insert_notification(kind, actor, target_post_id, post_id, timestamp)
+        .await
+    {
+        Ok(true) => {
+            host.emit(AppEvent::NotificationReceived);
+            true
+        }
+        Ok(false) => false,
+        Err(e) => {
+            log::error!(
+                "[notifications] failed to store a {kind} notification of {}: {e}",
+                short_id(actor)
+            );
+            false
+        }
+    }
+}
+
 /// Validate a post, verify that its author signed it, and insert it unless a tombstone
 /// exists for its `(author, id)`.
 ///
@@ -77,42 +108,27 @@ pub async fn verify_and_store_post(
     }
 
     if post.author != my_id {
-        if parse_mentions(&post.content).iter().any(|m| m == my_id) {
-            let _ = storage
-                .insert_notification(
-                    "mention",
-                    &post.author,
-                    None,
-                    Some(&post.id),
-                    post.timestamp,
-                )
-                .await;
+        let notification = |kind, target| {
+            notify(
+                storage,
+                host,
+                kind,
+                &post.author,
+                target,
+                Some(&post.id),
+                post.timestamp,
+            )
+        };
+        if parse_mentions(&post.content).iter().any(|m| m == my_id)
+            && notification("mention", None).await
+        {
             host.emit(AppEvent::MentionedInPost(post.clone()));
-            host.emit(AppEvent::NotificationReceived);
         }
         if post.reply_to_author.as_ref() == Some(my_id) {
-            let _ = storage
-                .insert_notification(
-                    "reply",
-                    &post.author,
-                    post.reply_to.as_ref(),
-                    Some(&post.id),
-                    post.timestamp,
-                )
-                .await;
-            host.emit(AppEvent::NotificationReceived);
+            notification("reply", post.reply_to.as_ref()).await;
         }
         if post.quote_of_author.as_ref() == Some(my_id) {
-            let _ = storage
-                .insert_notification(
-                    "quote",
-                    &post.author,
-                    post.quote_of.as_ref(),
-                    Some(&post.id),
-                    post.timestamp,
-                )
-                .await;
-            host.emit(AppEvent::NotificationReceived);
+            notification("quote", post.quote_of.as_ref()).await;
         }
     }
     true
@@ -182,16 +198,16 @@ pub async fn verify_and_store_interaction(
             .await
             .unwrap_or(false)
     {
-        let _ = storage
-            .insert_notification(
-                "like",
-                &interaction.author,
-                Some(&interaction.target_post_id),
-                None,
-                interaction.timestamp,
-            )
-            .await;
-        host.emit(AppEvent::NotificationReceived);
+        notify(
+            storage,
+            host,
+            "like",
+            &interaction.author,
+            Some(&interaction.target_post_id),
+            None,
+            interaction.timestamp,
+        )
+        .await;
     }
     InteractionOutcome::Stored
 }

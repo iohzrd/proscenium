@@ -311,25 +311,77 @@ impl ProfileView {
         self.editor.as_ref().map(|(editor, _)| editor.clone())
     }
 
-    /// Open the form for the user's own profile.
+    /// Escape (Back) while the form is open: close it, asking first whether to discard
+    /// changes. Returns whether the form was open.
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((editor, _)) = &self.editor else {
+            return false;
+        };
+        if !editor.read(cx).dirty(cx) {
+            self.editor = None;
+            cx.notify();
+            return true;
+        }
+        let (discard, keep) = (tr!("Discard"), tr!("Keep editing"));
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &tr!("Discard the changes to your profile?"),
+            None,
+            &[discard.as_ref(), keep.as_ref()],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |this, cx| {
+                    this.editor = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        true
+    }
+
+    /// Open the form for the user's own profile, as stored: from the cache, or read from
+    /// the node while the cache does not have it yet. A blank form there would replace
+    /// the stored name, avatar and visibility on Save.
     pub fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.own || self.editor.is_some() {
             return;
         }
-        let stored = self
-            .cache
-            .read(cx)
-            .profile(&self.pubkey)
-            .cloned()
-            .unwrap_or_else(|| Profile {
-                display_name: String::new(),
-                bio: String::new(),
-                avatar_hash: None,
-                avatar_ticket: None,
-                visibility: Visibility::default(),
-                updated_at: 0,
-                signature: Signature::default(),
+        if let Some(stored) = self.cache.read(cx).profile(&self.pubkey).cloned() {
+            return self.open_editor(stored, window, cx);
+        }
+        let read = Node::global(cx).call(|state| async move { api::get_my_profile(&state).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = read.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(stored) => {
+                    // None: the user has not saved a profile yet.
+                    let stored = stored.unwrap_or_else(|| Profile {
+                        display_name: String::new(),
+                        bio: String::new(),
+                        avatar_hash: None,
+                        avatar_ticket: None,
+                        visibility: Visibility::default(),
+                        updated_at: 0,
+                        signature: Signature::default(),
+                    });
+                    this.open_editor(stored, window, cx);
+                }
+                Err(e) => {
+                    this.notice = Some(tr!("Your profile could not be read: {error}", error = e));
+                    cx.notify();
+                }
             });
+        })
+        .detach();
+    }
+
+    fn open_editor(&mut self, stored: Profile, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            return;
+        }
         let (pubkey, cache) = (self.pubkey.clone(), self.cache.clone());
         let editor = cx.new(|cx| ProfileEditor::new(pubkey, stored, cache, window, cx));
         let events = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {

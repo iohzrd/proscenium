@@ -163,7 +163,7 @@ impl Storage {
         .await?;
         let approved = result.rows_affected() > 0;
         if approved {
-            Self::upsert_follower_tx(&mut tx, me, pubkey, now).await?;
+            Self::upsert_follower_tx(&mut tx, me, pubkey, now, false).await?;
         }
         tx.commit().await?;
         Ok(approved)
@@ -193,7 +193,7 @@ impl Storage {
         .fetch_all(&mut *tx)
         .await?;
         for pubkey in &approved {
-            Self::upsert_follower_tx(&mut tx, me, pubkey, now).await?;
+            Self::upsert_follower_tx(&mut tx, me, pubkey, now, false).await?;
         }
         tx.commit().await?;
         Ok(approved)
@@ -240,7 +240,7 @@ impl Storage {
         .bind(expires_at as i64)
         .execute(&mut *tx)
         .await?;
-        Self::upsert_follower_tx(&mut tx, me, pubkey, now).await?;
+        Self::upsert_follower_tx(&mut tx, me, pubkey, now, false).await?;
         tx.commit().await?;
         Ok(approval)
     }
@@ -368,7 +368,7 @@ impl Storage {
             merged += 1;
             match entry.status.as_str() {
                 "approved" => {
-                    Self::upsert_follower_tx(&mut tx, me, &entry.pubkey, now).await?;
+                    Self::upsert_follower_tx(&mut tx, me, &entry.pubkey, now, false).await?;
                 }
                 "denied" => Self::delete_follower_tx(&mut tx, me, &entry.pubkey).await?,
                 _ => {}

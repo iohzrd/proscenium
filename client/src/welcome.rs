@@ -125,6 +125,22 @@ impl WelcomeView {
         }
     }
 
+    /// Escape (Back): one step back, to the intro, or from the check of the phrase to the
+    /// phrase. Returns false on the intro, where Back leaves the app.
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.step {
+            Step::Intro => false,
+            Step::Verification { .. } => {
+                self.show_phrase(window, cx);
+                true
+            }
+            Step::Recovery | Step::Phrase { .. } | Step::Profile { .. } => {
+                self.go(Step::Intro, cx);
+                true
+            }
+        }
+    }
+
     /// Show `step`. No step entered through here holds the phrase.
     fn go(&mut self, step: Step, cx: &mut Context<Self>) {
         self.error = None;

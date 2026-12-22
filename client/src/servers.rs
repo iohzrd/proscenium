@@ -261,6 +261,16 @@ impl ServersView {
         .detach();
     }
 
+    /// Escape (Back) on a server's details: back to the list. Returns whether they were
+    /// shown.
+    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.detail.is_none() {
+            return false;
+        }
+        self.close_detail(cx);
+        true
+    }
+
     fn close_detail(&mut self, cx: &mut Context<Self>) {
         self.selection += 1;
         self.detail = None;

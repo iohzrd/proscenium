@@ -127,7 +127,9 @@ permission request that does not block the event loop), so the copy stays.
   gives the focus up, so that an app it interrupted (a music player) may play again.
   `media_player::poster_frame` takes one frame for a video's poster with
   `MediaMetadataRetriever.getFrameAtTime` (the nearest sync frame, which Android turns
-  upright), scaled down in Java to the box asked for and returned as ARGB pixels.
+  upright), scaled down in Java to the box asked for and returned as ARGB pixels. A video
+  larger than the box is decoded at the box's size with `getScaledFrameAtTime` from
+  Android 8.1, rather than at full size first (33 MB for a 4K frame).
 - **Picked files.** `GpuiPathPicker` copies each picked document into a directory of its
   own in the cache directory, as upstream does, since access to it ends with the pick.
   Upstream never removes the copies; here the app removes each with

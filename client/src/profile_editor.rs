@@ -256,7 +256,7 @@ impl ProfileEditor {
         this
     }
 
-    fn dirty(&self, cx: &App) -> bool {
+    pub fn dirty(&self, cx: &App) -> bool {
         self.name.read(cx).value() != self.stored.display_name.as_str()
             || self.bio.read(cx).value() != self.stored.bio.as_str()
             || self.avatar.as_ref().map(|a| &a.hash) != self.stored.avatar_hash.as_ref()
@@ -625,6 +625,61 @@ mod tests {
     use crate::test_node::{TestNode, png_file, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+
+    #[gpui_kit::test]
+    fn the_form_opens_on_the_stored_profile_and_back_closes_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let pubkey = node.pubkey();
+        let cache = cx.new(Cache::new);
+        let opening = cx.update(|cx| {
+            let pubkey = pubkey.clone();
+            let cache = cache.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|cx| ProfileView::new(pubkey, cache, cx))
+            })
+        });
+        let (any, view) = crate::opened(opening, cx);
+        // Edit before the cache has the profile: the form reads it from the node.
+        cache.update(cx, |cache, _| cache.forget_profile(&pubkey));
+        cx.update_window(any, |_, window, cx| {
+            view.update(cx, |v, cx| v.edit(window, cx))
+        })
+        .expect("profile window");
+        wait_until(cx, |cx| view.read_with(cx, |v, _| v.editor().is_some()));
+        let editor = view.read_with(cx, |v, _| v.editor()).unwrap();
+        let name = |cx: &mut TestAppContext| {
+            editor.read_with(cx, |e, cx| e.name.read(cx).value().to_string())
+        };
+        assert_eq!(name(cx), "Tess");
+
+        // Back without changes closes the form; with changes it asks first.
+        cx.update_window(any, |_, window, cx| {
+            editor.update(cx, |e, cx| {
+                e.name
+                    .update(cx, |n, cx| n.set_value("Tess Two", window, cx))
+            })
+        })
+        .expect("profile window");
+        let escape = |cx: &mut TestAppContext| {
+            cx.update_window(any, |_, window, cx| {
+                view.update(cx, |v, cx| v.escape(window, cx))
+            })
+            .expect("profile window")
+        };
+        assert!(escape(cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Keep editing");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.editor().is_some()));
+        assert!(escape(cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Discard");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.editor().is_none()));
+        assert!(!escape(cx));
+    }
 
     #[gpui_kit::test]
     fn the_own_profile_is_edited_and_saved(cx: &mut TestAppContext) {

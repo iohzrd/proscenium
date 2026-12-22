@@ -19,7 +19,9 @@ use gpui_kit::{
 use node::api;
 use protocol::validation::MAX_POST_CONTENT_LEN;
 use protocol::{Id, Post, Pubkey, short_id};
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// Most users shown in the mention list.
 const MAX_CANDIDATES: usize = 8;
@@ -61,8 +63,9 @@ struct DraftCopy {
     stored: String,
     /// A write is on its way to the node.
     saving: bool,
-    /// The text changed while a write was on its way.
-    changed: bool,
+    /// The text as it changed while a write was on its way: the write's task writes it
+    /// next, even once the composer is gone (closed, or Cancel's cleared text).
+    next: Rc<RefCell<Option<String>>>,
 }
 
 /// Writes a post, a reply or a quote. Typing `@` lists followed users and followers by
@@ -120,7 +123,7 @@ impl Composer {
             },
             stored: String::new(),
             saving: false,
-            changed: false,
+            next: Rc::default(),
         };
         let this = Self {
             input,
@@ -165,33 +168,43 @@ impl Composer {
     }
 
     /// Have the node keep the text as it is now. One write is on its way at a time, and
-    /// a change during it is written after it, so the node ends with the latest text.
+    /// a change during it is written after it, so the node ends with the latest text. The
+    /// writes do not need the composer, so the last one is made after it closes too.
     fn save_draft(&mut self, cx: &mut Context<Self>) {
         let Some(node) = cx.try_global::<Node>().cloned() else {
             return;
         };
+        let text = self.input.read(cx).value().to_string();
         if self.draft.saving {
-            self.draft.changed = true;
+            *self.draft.next.borrow_mut() = Some(text);
             return;
         }
-        let text = self.input.read(cx).value().to_string();
         if text == self.draft.stored {
             return;
         }
         self.draft.saving = true;
-        let (of, content) = (self.draft.of.clone(), text.clone());
-        let save =
-            node.call(move |state| async move { api::save_draft(&state, of, content).await });
+        let (of, next) = (self.draft.of.clone(), self.draft.next.clone());
         cx.spawn(async move |this, cx| {
-            let result = save.await;
-            let _ = this.update(cx, |this, cx| {
-                this.draft.saving = false;
-                match result {
-                    Ok(()) => this.draft.stored = text,
+            let mut text = text;
+            let mut stored = None;
+            loop {
+                let (of, content) = (of.clone(), text.clone());
+                let save = node
+                    .call(move |state| async move { api::save_draft(&state, of, content).await });
+                match save.await {
+                    Ok(()) => stored = Some(text.clone()),
                     Err(e) => log::warn!("keeping a draft: {e}"),
                 }
-                if std::mem::take(&mut this.draft.changed) {
-                    this.save_draft(cx);
+                let following = next.borrow_mut().take();
+                match following {
+                    Some(following) if stored.as_ref() != Some(&following) => text = following,
+                    _ => break,
+                }
+            }
+            let _ = this.update(cx, |this, _| {
+                this.draft.saving = false;
+                if let Some(stored) = stored {
+                    this.draft.stored = stored;
                 }
             });
         })

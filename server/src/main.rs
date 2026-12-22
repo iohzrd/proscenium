@@ -31,6 +31,8 @@ const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(3600);
 /// Time an inactive registration row (its replay and downgrade floors) is kept after
 /// deactivation.
 const INACTIVE_REGISTRATION_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Time a resolved report is kept after the operator resolved it.
+const RESOLVED_REPORT_TTL: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 
 #[derive(Parser)]
 #[command(name = "proscenium-server", about = "Proscenium discovery server")]
@@ -120,8 +122,9 @@ async fn shutdown_signal() {
 
 /// Delete posts and interactions older than `retention_days` (if not 0), deactivate
 /// registrations inactive for `registration_expiry_days` (if not 0), delete the content of
-/// users who stopped being public whose deletion did not complete, and delete inactive
-/// registration rows older than `INACTIVE_REGISTRATION_TTL`.
+/// users who stopped being public whose deletion did not complete, delete inactive
+/// registration rows older than `INACTIVE_REGISTRATION_TTL`, and delete reports resolved
+/// longer than `RESOLVED_REPORT_TTL` ago.
 async fn run_maintenance(
     storage: &storage::Storage,
     retention_days: u64,
@@ -166,6 +169,13 @@ async fn run_maintenance(
         Ok(0) => {}
         Ok(rows) => tracing::info!("deleted {rows} inactive registration rows"),
         Err(e) => tracing::error!("pruning of inactive registrations failed: {e}"),
+    }
+
+    let ttl_ms = u64::try_from(RESOLVED_REPORT_TTL.as_millis()).unwrap_or(u64::MAX);
+    match storage.prune_resolved_reports(cutoff(ttl_ms)).await {
+        Ok(0) => {}
+        Ok(rows) => tracing::info!("deleted {rows} resolved reports"),
+        Err(e) => tracing::error!("pruning of resolved reports failed: {e}"),
     }
 }
 

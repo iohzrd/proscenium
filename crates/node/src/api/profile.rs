@@ -72,23 +72,45 @@ pub async fn save_my_profile(
         tokio::spawn(async move { crate::device_sync::sync_all_devices(&state).await });
     }
 
-    if let Ok(servers) = state.storage.get_servers().await {
-        for server in servers {
-            if server.registered_at.is_some()
-                && let Err(e) = crate::api::servers::sync_profile_to_server(
+    send_profile_to_servers(state);
+    Ok(())
+}
+
+/// Send the stored own profile to every server the user is registered on, at the same
+/// time, in a background task, so a slow or unreachable server does not hold up the save.
+/// A server that did not accept it receives it again from `tasks::server_profile`.
+fn send_profile_to_servers(state: &Arc<AppState>) {
+    let state = Arc::clone(state);
+    let token = state.shutdown().child_token();
+    tokio::spawn(async move {
+        let servers = match state.storage.get_servers().await {
+            Ok(servers) => servers,
+            Err(e) => {
+                log::warn!("[profile] failed to read the server list: {e}");
+                return;
+            }
+        };
+        let mut sends = tokio::task::JoinSet::new();
+        for server in servers.into_iter().filter(|s| s.registered_at.is_some()) {
+            let state = Arc::clone(&state);
+            sends.spawn(async move {
+                if let Err(e) = crate::api::servers::sync_profile_to_server(
                     &state.http_client,
                     &state.storage,
                     &state.identity,
                     &server.url,
                 )
                 .await
-            {
-                log::warn!("[profile] profile sync to {} failed: {e}", server.url);
-            }
+                {
+                    log::warn!("[profile] profile sync to {} failed: {e}", server.url);
+                }
+            });
         }
-    }
-
-    Ok(())
+        tokio::select! {
+            _ = token.cancelled() => {}
+            _ = async { while sends.join_next().await.is_some() {} } => {}
+        }
+    });
 }
 
 pub async fn get_remote_profile(

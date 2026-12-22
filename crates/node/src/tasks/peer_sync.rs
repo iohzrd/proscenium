@@ -106,8 +106,7 @@ async fn run(state: Arc<AppState>, mut sync_rx: mpsc::Receiver<SyncCommand>) {
     scheduler.enqueue_follows("startup").await;
     scheduler.start_queued();
 
-    let mut drip_interval = tokio::time::interval(DRIP_IDLE_INTERVAL);
-    drip_interval.tick().await; // consume the immediate first tick
+    let mut drip_interval = drip(DRIP_IDLE_INTERVAL);
 
     let mut follows_iter: Vec<Pubkey> = Vec::new();
     let mut follow_idx: usize = 0;
@@ -129,8 +128,7 @@ async fn run(state: Arc<AppState>, mut sync_rx: mpsc::Receiver<SyncCommand>) {
                 // Switch to the active interval after an on-demand request.
                 if !active_interval {
                     active_interval = true;
-                    drip_interval = tokio::time::interval(DRIP_ACTIVE_INTERVAL);
-                    drip_interval.tick().await;
+                    drip_interval = drip(DRIP_ACTIVE_INTERVAL);
                 }
             }
 
@@ -152,13 +150,21 @@ async fn run(state: Arc<AppState>, mut sync_rx: mpsc::Receiver<SyncCommand>) {
                 // Revert to the idle interval if nothing has happened for a while.
                 if active_interval && last_activity.elapsed() > DRIP_ACTIVE_INTERVAL * 3 {
                     active_interval = false;
-                    drip_interval = tokio::time::interval(DRIP_IDLE_INTERVAL);
-                    drip_interval.tick().await;
+                    drip_interval = drip(DRIP_IDLE_INTERVAL);
                 }
             }
         }
         scheduler.start_queued();
     }
+}
+
+/// An interval whose first tick is one `period` from now. Ticks missed while the process
+/// was suspended (Android freezes a backgrounded app) are skipped instead of firing in a
+/// burst on resume.
+fn drip(period: std::time::Duration) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval
 }
 
 async fn wait_for_relay(state: &AppState) {

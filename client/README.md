@@ -125,8 +125,10 @@ plays through a fakesink.
   `app::open_profile` and `app::open_thread`, which reach the app view through a GPUI
   `Global`. Each opened profile or thread is a page carrying its own view entity, and Back
   returns through a history of up to 20 pages; the sidebar buttons start a new history.
-  Escape, which is Back on Android, closes the More menu, then a conversation that fills a
-  narrow window, then returns through the history, and then to the feed; on the feed
+  Escape, which is Back on Android, closes the More menu, then what the page has open (the
+  profile form, asking first when it holds changes; a server's details; a step of the
+  welcome, back to the one before), then a conversation that fills a narrow window, then
+  returns through the history, and then to the feed; on the feed
   with nothing to close it falls through, and Android leaves the app. The overlays (the
   lightbox, the scanner, the player, prompts) take it first. With no focus GPUI hands keys
   only to the window's root, so the app view takes the focus while nothing else has it.
@@ -192,8 +194,9 @@ plays through a fakesink.
   the message input shows the count only over its limit. The node keeps the text as a
   draft (`api::Draft`: the new post, or the reply to or quote of one post) on every
   change, one write at a time with the latest text last, and a composer starts with the
-  draft of what it writes; posting removes the draft and so does Cancel. Attachments are
-  not part of a draft.
+  draft of what it writes; posting removes the draft and so does Cancel. The writes run
+  in a task that does not need the composer, so the last one is made after it closes.
+  Attachments are not part of a draft.
 - `messages.rs`: conversations beside a thread in gpui-component's `MessageScroller` (tail
   following, prepending older pages) with `Bubble`s; below 900 px at the default size, one
   of the two with a Back button. Attach and Send buttons sit beside the input, which
@@ -205,8 +208,11 @@ plays through a fakesink.
   (`Window::is_window_active`, kept current with `observe_window_activation`). Typing
   sends the peer a typing signal at most every 3 seconds; the peer's signal shows "is
   typing..." for 4 seconds, or until their message arrives. An own message with no
-  delivery acknowledgement 30 seconds after it was sent shows "failed, retry", which asks
-  the node to flush its outbox (one GPUI timer per waiting message). Delete in the
+  delivery acknowledgement 30 seconds after it was sent shows "failed, retry" (one GPUI
+  timer per waiting message), as does one the node gave up on (`AppEvent::DmFailed`,
+  `api::get_failed_dm_ids` when the conversation opens): refused by the peer, or not
+  delivered for 7 days. Retry has the node queue a message it gave up on again
+  (`api::retry_dm`), and otherwise flush its outbox. Delete in the
   thread header asks first, then deletes the conversation from all of the user's devices
   (`api::delete_conversation`) and goes back to the list. A sent message is added to its
   conversation only if that is still open once `api::send_dm` returns (it waits up to 10
@@ -230,7 +236,7 @@ plays through a fakesink.
   start of the list. Its list ends with a loading entry while older notifications remain;
   GPUI's list reports scrolling only for wheel events, so the entry asks for the next page
   when the list lays it out, which also keeps loading while a filter leaves too few rows
-  to scroll. Each row's elements sit under its own id, so a post shown by two
+  to scroll. A page that fails to load stops paging and shows the error with Retry. Each row's elements sit under its own id, so a post shown by two
   notifications keeps separate element state. A follow request links to the Requests tab
   of the Follows page (`app::open_follow_requests`).
 - `follows.rs`: the Follows page under a gpui-component `TabBar`: Following, with an input
@@ -244,12 +250,15 @@ plays through a fakesink.
   collapsible sections with Unmute and Unblock; a blocked user also has Delete posts,
   which deletes what this device stores of them once confirmed. The lists are read
   again each time the page is shown, since follows, mutes and blocks also change on
-  profiles, and the followers and requests on their node events.
+  profiles, and the followers and requests on their node events. While a list could not
+  be read it says so instead of being empty.
 - `discover.rs`: the Discover page for the discovery servers the user added: a chip per
   server when there are several, a search input, and Users (with Follow through the device
   the server names, checked against the key it lists, and Following, which unfollows once
   confirmed), Posts (the server's feed, or a search, with author names from the user list)
-  and Trending tabs; a tag searches its posts. Answers from a server no longer selected,
+  and Trending tabs; a tag searches its posts. Clearing the search shows the server's
+  lists again, and a tab selected after another was searched is searched for the same
+  words. Answers from a server no longer selected,
   and to searches made before the latest, are dropped. The server list and follows are
   read again each time the page is shown, keeping the server shown if it is still listed;
   the view keeps its window's handle so that this reload, started by navigation, can clear
@@ -314,7 +323,8 @@ plays through a fakesink.
   camera and falls back to pasting it when the camera is refused or fails, or the code
   read is not a link code. The code is checked (`parse_link_code`); the page asks to
   acknowledge losing an identity whose phrase is not backed up, and once the node has
-  replaced the identity starts the app again, as every view holds the old one.
+  replaced the identity starts the app again, as every view holds the old one. Opening
+  the page clears what it said on an earlier visit, unless a link is in progress.
 - `scanner.rs`: the QR code scanner, over the whole window like the lightbox: the
   camera's picture, dimmed outside a viewfinder, with a hint and Cancel (or Escape,
   which Android's Back is). The camera is a `Global` that only the Android app sets
@@ -339,8 +349,11 @@ plays through a fakesink.
 - `notifications.rs`: system notifications, through GPUI's `show_system_notification`: a
   direct message the node allows a notification for (`notify`), titled with the sender's
   name, with the text cut to 100 characters, or "New message request" for a stranger,
-  unless its conversation is open in the active window; and a mention, "Name mentioned
-  you", unless the Activity page is shown in the active window. A newer message from the
+  unless its conversation is open in the active window; a mention, "Name mentioned
+  you", unless the Activity page is shown in the active window; an incoming call, "Name
+  is calling", while the window is not active, dismissed once the call stops coming in;
+  and a follow request, unless the Follows page is shown in the active window, whose tap
+  opens the requests. A newer message from the
   same peer replaces the older one's notification where the platform can (Android). The
   tag names what the notification is about, so a tap (`on_system_notification_response`)
   opens the conversation or the post. A conversation read in the app, or the Activity page
@@ -494,7 +507,9 @@ plays through a fakesink.
   `canvas` paints each row's runs of dark modules as quads, whole pixels each, inside a
   four-module quiet zone. A test draws the runs into a bitmap and reads the link back with
   the scanner's decoder.
-- `profile_editor.rs`: the user's own profile, opened with Edit profile: an avatar picked
+- `profile_editor.rs`: the user's own profile, opened with Edit profile on the profile as
+  stored (read from the node while the cache does not have it yet, as a blank form would
+  replace the stored name, avatar and visibility on Save): an avatar picked
   with `App::prompt_for_paths` (pictures only; one larger than 512 px or 512 KB is fitted
   to 512 px and encoded again, as PNG with transparency and else JPEG, an animated GIF
   excepted) or removed, display name and bio
@@ -541,7 +556,8 @@ plays through a fakesink.
   alhazen-core (0.7, local files only: no HTTP, HLS or ffmpeg fallback), which keeps the
   video in step with its sound and decodes at most 1920 by 1080; every 16 ms the player
   takes the frame due, if it is a new one, and copies its BGRA into a picture off the
-  main thread. Tests play into alhazen's `NullOutput`, pulled in real time by a thread.
+  main thread. The cache keeps the players of the two attachments started or played last;
+  an older one closes and its file is removed, and plays again from the start. Tests play into alhazen's `NullOutput`, pulled in real time by a thread.
   `player::poster` makes the poster sent with a video: the backend's `poster_frame`
   decodes one frame (GStreamer through `videoflip video-direction=auto`, so a turned
   phone video comes out upright; alhazen paused, after a seek; on Android the fork's

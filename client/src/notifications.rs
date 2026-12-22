@@ -27,6 +27,10 @@ enum Subject {
     Conversation(Pubkey),
     /// This post.
     Post(Id),
+    /// This call, coming in.
+    Call(Id),
+    /// The follow request of this user.
+    FollowRequest(Pubkey),
 }
 
 impl Subject {
@@ -34,12 +38,20 @@ impl Subject {
         match self {
             Subject::Conversation(peer) => format!("{MESSAGE_TAG}{peer}"),
             Subject::Post(id) => format!("{MENTION_TAG}{id}"),
+            Subject::Call(id) => format!("{CALL_TAG}{id}"),
+            Subject::FollowRequest(pubkey) => format!("{FOLLOW_REQUEST_TAG}{pubkey}"),
         }
     }
 
     fn from_tag(tag: &str) -> Option<Self> {
         if let Some(peer) = tag.strip_prefix(MESSAGE_TAG) {
             return peer.parse().ok().map(Subject::Conversation);
+        }
+        if let Some(id) = tag.strip_prefix(CALL_TAG) {
+            return id.parse().ok().map(Subject::Call);
+        }
+        if let Some(pubkey) = tag.strip_prefix(FOLLOW_REQUEST_TAG) {
+            return pubkey.parse().ok().map(Subject::FollowRequest);
         }
         tag.strip_prefix(MENTION_TAG)?
             .parse()
@@ -52,6 +64,9 @@ impl Subject {
         match self {
             Subject::Conversation(peer) => open_conversation(peer, cx),
             Subject::Post(id) => open_thread(id, cx),
+            // The call shows over every page of the app, which the tap brought up.
+            Subject::Call(_) => {}
+            Subject::FollowRequest(_) => crate::app::open_follow_requests(cx),
         }
     }
 }
@@ -102,6 +117,8 @@ pub fn mentions_read(cx: &mut App) {
 
 const MESSAGE_TAG: &str = "message-";
 const MENTION_TAG: &str = "mention-";
+const CALL_TAG: &str = "call-";
+const FOLLOW_REQUEST_TAG: &str = "follow-request-";
 
 /// Give the platform the app's identity, which notifications need, and on Android ask for
 /// the permission to post them. A tap on a notification opens what it is about.
@@ -147,6 +164,38 @@ pub fn mention(post: &Post, cx: &mut App) {
         body,
         cx,
     );
+}
+
+/// Notify of the call `call_id` coming in from `from`.
+pub fn incoming_call(from: Pubkey, call_id: &Id, cx: &mut App) {
+    let tag = Subject::Call(call_id.clone()).tag();
+    let body = tr!("Incoming call").to_string();
+    show(
+        from,
+        |name| tr!("{name} is calling", name = name).to_string(),
+        tag,
+        body,
+        cx,
+    );
+}
+
+/// The call `call_id` is no longer coming in: answered, declined or over.
+pub fn call_ended(call_id: &Id, cx: &mut App) {
+    let tag = Subject::Call(call_id.clone()).tag();
+    dismiss(cx, |shown| {
+        if shown.contains(&tag) {
+            vec![tag]
+        } else {
+            Vec::new()
+        }
+    });
+}
+
+/// Notify of the follow request of `from`.
+pub fn follow_request(from: Pubkey, cx: &mut App) {
+    let tag = Subject::FollowRequest(from.clone()).tag();
+    let body = tr!("Wants to follow you").to_string();
+    show(from, |name| name, tag, body, cx);
 }
 
 /// The first `BODY_CHARS` characters of `text`, or `fallback` when it is empty.
@@ -270,6 +319,56 @@ mod tests {
             quote_of_author: None,
             signature: Signature::default(),
         })
+    }
+
+    #[gpui_kit::test]
+    fn a_call_notifies_while_the_window_is_inactive_until_it_stops_coming_in(
+        cx: &mut TestAppContext,
+    ) {
+        use node::types::{CallEvent, CallState};
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        let window = active_app(cx, &mut node);
+        let bea = pk("bea");
+        let call = |state: CallState, call_id: &Id| {
+            AppEvent::CallState(CallEvent {
+                call_id: call_id.clone(),
+                peer_pubkey: bea.clone(),
+                state,
+            })
+        };
+        // In the active window the call shows in the app only.
+        cx.run_until_parked();
+        let active = cx
+            .update_window(window, |_, window, _| window.is_window_active())
+            .unwrap();
+        assert!(active);
+        let first = Id::random();
+        node.emit(call(CallState::Incoming, &first));
+        cx.run_until_parked();
+        assert!(shown(cx).is_empty(), "{:?}", shown(cx));
+
+        VisualTestContext::from_window(window, cx).deactivate_window();
+        let second = Id::random();
+        node.emit(call(CallState::Incoming, &second));
+        let tag = format!("call-{second}");
+        wait_until(cx, |cx| shown(cx).len() == 1);
+        assert_eq!(shown(cx)[0].0, tag);
+        node.emit(call(CallState::Ended, &second));
+        wait_until(cx, |cx| {
+            cx.dismissed_system_notifications() == [tag.as_str()]
+        });
+
+        // A follow request notifies too, and a tap opens the requests.
+        node.emit(AppEvent::FollowRequestReceived(bea.clone()));
+        let tag = format!("follow-request-{bea}");
+        wait_until(cx, |cx| shown(cx).len() == 2);
+        assert_eq!(shown(cx)[1].0, tag);
+        cx.simulate_system_notification_response(gpui_kit::SystemNotificationResponse {
+            tag: tag.into(),
+            action_id: None,
+        });
+        wait_until(cx, |cx| shows(window, "follows-list", cx));
     }
 
     #[gpui_kit::test]

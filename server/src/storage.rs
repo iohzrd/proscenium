@@ -235,6 +235,39 @@ struct RegistrationRow {
 }
 
 /// Join that restricts `posts p` to authors with an active public registration.
+/// Where a page of posts, newest first, starts: after the post with `timestamp` and `id`,
+/// which is the last post of the page before. Without `id`, after every post with
+/// `timestamp`, as a client that sends only `before` asks; a post that shares the
+/// timestamp of the last one of the page before but was not on it is then skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageStart {
+    pub timestamp: i64,
+    pub id: Option<Id>,
+}
+
+impl PageStart {
+    /// The page start of the parameters `before` and `before_id` of a request. `before_id`
+    /// alone is ignored.
+    pub fn from_params(before: Option<i64>, before_id: Option<Id>) -> Option<Self> {
+        before.map(|timestamp| Self {
+            timestamp,
+            id: before_id,
+        })
+    }
+
+    /// The bound `(timestamp, id)` that the posts of the page are below. An empty id is
+    /// below every id, so that without one no post with `timestamp` is on the page.
+    fn bounds(start: Option<&Self>) -> (i64, String) {
+        match start {
+            Some(start) => (
+                start.timestamp,
+                start.id.as_ref().map(Id::to_string).unwrap_or_default(),
+            ),
+            None => (i64::MAX, String::new()),
+        }
+    }
+}
+
 const PUBLIC_AUTHOR_JOIN: &str =
     "JOIN registrations r ON r.pubkey = p.author AND r.is_active = 1 AND r.visibility = 'public'";
 
@@ -414,6 +447,10 @@ impl Storage {
         (
             "005_open_reports",
             include_str!("../migrations/005_open_reports.sql"),
+        ),
+        (
+            "006_removed_posts",
+            include_str!("../migrations/006_removed_posts.sql"),
         ),
     ];
 
@@ -1093,8 +1130,8 @@ impl Storage {
     /// Insert verified posts of `author` in one transaction.
     ///
     /// Nothing is inserted unless `author` has an active public registration. A post is
-    /// skipped if its author differs from `author`, a tombstone exists for its id, or it is
-    /// already stored. If `author` then has more than `max_posts` posts, the oldest one is
+    /// skipped if its author differs from `author`, a tombstone exists for its id, the
+    /// operator removed it (`remove_post`), or it is already stored. If `author` then has more than `max_posts` posts, the oldest one is
     /// deleted, so the newest `max_posts` are kept. A post of `posts` deleted that way
     /// counts as `over_limit`, not as `stored`.
     pub async fn insert_posts(
@@ -1131,7 +1168,8 @@ impl Storage {
                     (id, author, content, timestamp, media_json, reply_to, reply_to_author,
                      quote_of, quote_of_author, signature, indexed_at)
                  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
-                 WHERE NOT EXISTS (SELECT 1 FROM post_tombstones WHERE author = ?2 AND id = ?1)",
+                 WHERE NOT EXISTS (SELECT 1 FROM post_tombstones WHERE author = ?2 AND id = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM removed_posts WHERE author = ?2 AND id = ?1)",
             )
             .bind(&post.id)
             .bind(&post.author)
@@ -1299,50 +1337,54 @@ impl Storage {
         Ok(post)
     }
 
-    /// Posts of `pubkey`, newest first. Empty unless `pubkey` has an active public
-    /// registration.
+    /// Posts of `pubkey`, newest first, from `before` on. Empty unless `pubkey` has an
+    /// active public registration.
     pub async fn get_user_posts(
         &self,
         pubkey: &Pubkey,
         limit: i64,
-        before: Option<i64>,
+        before: Option<&PageStart>,
     ) -> anyhow::Result<Vec<Post>> {
+        let (before, before_id) = PageStart::bounds(before);
         let sql = format!(
             "SELECT p.* FROM posts p {PUBLIC_AUTHOR_JOIN}
-             WHERE p.author = ?1 AND p.timestamp < ?2
+             WHERE p.author = ?1 AND (p.timestamp, p.id) < (?2, ?4)
              ORDER BY p.timestamp DESC, p.id DESC LIMIT ?3"
         );
         let posts = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(pubkey)
-            .bind(before.unwrap_or(i64::MAX))
+            .bind(before)
             .bind(limit)
+            .bind(before_id)
             .try_map(post_from_row)
             .fetch_all(&self.pool)
             .await?;
         Ok(posts)
     }
 
-    /// Posts of authors with an active public registration, newest first.
-    /// `authors` restricts the result to those authors.
+    /// Posts of authors with an active public registration, newest first, from `before`
+    /// on. `authors` restricts the result to those authors.
     pub async fn get_feed(
         &self,
         limit: i64,
-        before: Option<i64>,
+        before: Option<&PageStart>,
         authors: Option<&[Pubkey]>,
     ) -> anyhow::Result<Vec<Post>> {
-        let before = before.unwrap_or(i64::MAX);
+        let (before, before_id) = PageStart::bounds(before);
         let posts = match authors {
             Some([]) => vec![],
             Some(authors) => {
                 let sql = format!(
                     "SELECT p.* FROM posts p {PUBLIC_AUTHOR_JOIN}
-                     WHERE p.timestamp < ?1 AND p.author IN (SELECT value FROM json_each(?3))
+                     WHERE (p.timestamp, p.id) < (?1, ?4)
+                       AND p.author IN (SELECT value FROM json_each(?3))
                      ORDER BY p.timestamp DESC, p.id DESC LIMIT ?2"
                 );
                 sqlx::query(sqlx::AssertSqlSafe(sql))
                     .bind(before)
                     .bind(limit)
                     .bind(serde_json::to_string(authors)?)
+                    .bind(before_id)
                     .try_map(post_from_row)
                     .fetch_all(&self.pool)
                     .await?
@@ -1350,12 +1392,13 @@ impl Storage {
             None => {
                 let sql = format!(
                     "SELECT p.* FROM posts p {PUBLIC_AUTHOR_JOIN}
-                     WHERE p.timestamp < ?1
+                     WHERE (p.timestamp, p.id) < (?1, ?3)
                      ORDER BY p.timestamp DESC, p.id DESC LIMIT ?2"
                 );
                 sqlx::query(sqlx::AssertSqlSafe(sql))
                     .bind(before)
                     .bind(limit)
+                    .bind(before_id)
                     .try_map(post_from_row)
                     .fetch_all(&self.pool)
                     .await?

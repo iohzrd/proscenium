@@ -1,9 +1,10 @@
 use super::{AppState, clamp_limit, internal_error};
+use crate::storage::PageStart;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use protocol::{PostsResponse, Pubkey};
+use protocol::{Id, PostsResponse, Pubkey};
 use serde::Deserialize;
 
 /// Maximum number of pubkeys in the `authors` query parameter.
@@ -12,7 +13,10 @@ const MAX_FEED_AUTHORS: usize = 100;
 #[derive(Deserialize)]
 struct FeedParams {
     limit: Option<i64>,
+    /// Posts older than this timestamp, or with `before_id` too, older than the post with
+    /// this timestamp and id (the last post of the page before).
     before: Option<i64>,
+    before_id: Option<Id>,
     authors: Option<String>,
 }
 
@@ -39,9 +43,10 @@ async fn get_feed(
         None => None,
     };
 
+    let before = PageStart::from_params(params.before, params.before_id);
     let posts = state
         .storage
-        .get_feed(limit, params.before, authors.as_deref())
+        .get_feed(limit, before.as_ref(), authors.as_deref())
         .await
         .map_err(internal_error)?;
 

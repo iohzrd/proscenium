@@ -143,10 +143,13 @@ pub const OUTBOX_FLUSH_INTERVAL: Duration = Duration::from_secs(60);
 pub const OUTBOX_RETRY_BASE: Duration = Duration::from_secs(30);
 /// Upper bound of the delay between two delivery attempts.
 pub const OUTBOX_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
-/// A queued message older than this is discarded without further attempts.
+/// A queued message older than this is given up without further attempts: its outbox
+/// entry is removed and the message marked failed (`api::retry_dm` queues it again).
 pub const OUTBOX_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Maximum number of queued messages one flush pass attempts.
 pub const OUTBOX_PASS_LIMIT: u32 = 200;
+/// Peers whose queued messages one flush pass sends at the same time.
+pub const OUTBOX_PEER_CONCURRENCY: usize = 8;
 /// Time allowed for one delivery of a DM payload to the devices of the recipient: connect,
 /// write and acknowledgement for each device.
 pub const DM_SEND_TIMEOUT: Duration = Duration::from_secs(60);

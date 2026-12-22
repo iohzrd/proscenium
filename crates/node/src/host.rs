@@ -42,6 +42,10 @@ pub enum AppEvent {
     },
     /// A message the local user sent was delivered.
     DmDelivered { message_id: Id },
+    /// A message the local user sent to `peer` will not be sent again: the peer rejected
+    /// it, or it stayed undelivered for `OUTBOX_MAX_AGE`. `api::retry_dm` queues it
+    /// again; `api::get_failed_dm_ids` lists the failed messages of a conversation.
+    DmFailed { peer: Pubkey, message_id: Id },
     /// The peer read the messages up to this one.
     DmRead { message_id: Id },
     /// A device sync imported messages of the conversation with `peer`.

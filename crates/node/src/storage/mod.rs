@@ -132,6 +132,10 @@ impl Storage {
             "008_identity_reference_indexes",
             include_str!("../../migrations/008_identity_reference_indexes.sql"),
         ),
+        (
+            "009_dm_failed",
+            include_str!("../../migrations/009_dm_failed.sql"),
+        ),
     ];
 
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {

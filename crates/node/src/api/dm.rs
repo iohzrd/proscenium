@@ -89,6 +89,25 @@ pub async fn get_dm_messages(
     Ok(msgs)
 }
 
+/// Ids of the messages the local user sent to `peer_pubkey` that are marked failed: the
+/// peer rejected them, or they stayed undelivered for `OUTBOX_MAX_AGE`, so they are not
+/// sent again unless `retry_dm` queues them. `AppEvent::DmFailed` reports each message
+/// marked; `AppEvent::DmDelivered` one that was delivered after all.
+pub async fn get_failed_dm_ids(state: &Arc<AppState>, peer_pubkey: Pubkey) -> CmdResult<Vec<Id>> {
+    let my_id = state.identity.read().await.master_pubkey.clone();
+    let conv_id = Storage::conversation_id(&my_id, &peer_pubkey);
+    state.storage.get_failed_dm_ids(&conv_id).await
+}
+
+/// Queue the undelivered message `message_id` of the local user again, typically one
+/// marked failed, and attempt it at once; its failed state is cleared. Returns before the
+/// attempt ends: `AppEvent::DmDelivered` or `AppEvent::DmFailed` reports the outcome,
+/// and an unreachable peer is tried again as for a new message. Returns an error if the
+/// message is not an undelivered message of the local user, or is queued already.
+pub async fn retry_dm(state: &Arc<AppState>, message_id: Id) -> CmdResult<()> {
+    state.dm().retry_dm(&message_id).await
+}
+
 /// Delete the conversation with `peer_pubkey`: its messages, the sending of own messages
 /// not yet delivered, and its place in the list. The user's other devices delete the
 /// same messages at their next device sync, and do not send them back; the peer keeps

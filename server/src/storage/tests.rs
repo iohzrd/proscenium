@@ -1,3 +1,4 @@
+use super::moderation::PostRemoval;
 use super::*;
 use crate::content::fts_query;
 use crate::test_util::{TestUser, node_id};
@@ -1016,6 +1017,104 @@ async fn tombstone_deletes_post_and_blocks_reinsertion() {
     );
 }
 
+/// Insert `post` and return whether it was stored.
+async fn stored(storage: &Storage, post: &Post) -> bool {
+    storage
+        .insert_posts(&post.author, std::slice::from_ref(post), 100)
+        .await
+        .unwrap()
+        .stored
+        == 1
+}
+
+#[tokio::test]
+async fn removed_post_stays_refused_across_visibility_changes_and_registrations() {
+    let storage = Storage::open_in_memory()
+        .await
+        .unwrap()
+        .with_content_limits(ContentLimits {
+            max_tombstones_per_user: 1,
+            ..ContentLimits::default()
+        });
+    let user = TestUser::new(1);
+    let pk = &user.master_pubkey;
+    register(&storage, &user, 1_000, Visibility::Public)
+        .await
+        .unwrap();
+    let removed = user.post("removed", 100);
+    let kept = user.post("kept", 101);
+    assert!(stored(&storage, &removed).await);
+    assert!(stored(&storage, &kept).await);
+
+    let removal = storage.remove_post(pk, &removed.id).await.unwrap();
+    assert_eq!(
+        removal,
+        PostRemoval {
+            deleted: true,
+            newly_removed: true
+        }
+    );
+    assert!(storage.get_post(pk, &removed.id).await.unwrap().is_none());
+    assert!(storage.get_post(pk, &kept.id).await.unwrap().is_some());
+    assert!(!stored(&storage, &removed).await);
+    let again = storage.remove_post(pk, &removed.id).await.unwrap();
+    assert!(!again.deleted && !again.newly_removed);
+
+    // Deletions of the author past `max_tombstones_per_user` do not end the removal.
+    let deleted = [user.post("a", 102), user.post("b", 103)];
+    for post in &deleted {
+        storage
+            .apply_tombstones(pk, std::slice::from_ref(&post.id))
+            .await
+            .unwrap();
+    }
+    assert!(!stored(&storage, &removed).await);
+
+    // Neither does the purge of the author's content when they stop being public.
+    let listed = user.profile("name", Visibility::Listed, 2);
+    peer_profile(&storage, &user, &listed).await.unwrap();
+    assert_eq!(post_count(&storage, pk).await, 0);
+    let public = user.profile("name", Visibility::Public, 3);
+    peer_profile(&storage, &user, &public).await.unwrap();
+    assert!(!stored(&storage, &removed).await);
+    assert!(stored(&storage, &kept).await);
+
+    // Nor an unregistration, the pruning of the registration row and a new registration.
+    unregister(&storage, &user, 2_000).await.unwrap();
+    storage
+        .prune_inactive_registrations(i64::MAX)
+        .await
+        .unwrap();
+    assert!(!storage.is_registered(pk).await.unwrap());
+    register(&storage, &user, 3_000, Visibility::Public)
+        .await
+        .unwrap();
+    assert!(!stored(&storage, &removed).await);
+    assert!(stored(&storage, &kept).await);
+}
+
+#[tokio::test]
+async fn post_removed_while_its_author_is_not_registered_is_refused_later() {
+    let storage = storage().await;
+    let user = TestUser::new(1);
+    let pk = &user.master_pubkey;
+    let post = user.post("removed", 100);
+    let removal = storage.remove_post(pk, &post.id).await.unwrap();
+    assert_eq!(
+        removal,
+        PostRemoval {
+            deleted: false,
+            newly_removed: true
+        }
+    );
+
+    register(&storage, &user, 1_000, Visibility::Public)
+        .await
+        .unwrap();
+    assert!(!stored(&storage, &post).await);
+    assert!(stored(&storage, &user.post("other", 101)).await);
+}
+
 #[tokio::test]
 async fn sync_cursor_reports_stored_rows() {
     let storage = storage().await;
@@ -1222,6 +1321,14 @@ async fn interactions_of_non_public_authors_are_not_returned() {
     assert!(stats.is_empty());
 }
 
+/// The page start after the post with `timestamp` and `id`.
+fn at(timestamp: i64, id: Option<&Id>) -> PageStart {
+    PageStart {
+        timestamp,
+        id: id.cloned(),
+    }
+}
+
 #[tokio::test]
 async fn feed_is_ordered_and_paginated_by_timestamp() {
     let storage = storage().await;
@@ -1257,7 +1364,12 @@ async fn feed_is_ordered_and_paginated_by_timestamp() {
         ["a3"]
     );
     assert_eq!(
-        contents(storage.get_feed(50, Some(300), None).await.unwrap()),
+        contents(
+            storage
+                .get_feed(50, Some(&at(300, None)), None)
+                .await
+                .unwrap()
+        ),
         ["b2", "a1"]
     );
     let only_b = vec![b.master_pubkey.clone()];
@@ -1275,12 +1387,63 @@ async fn feed_is_ordered_and_paginated_by_timestamp() {
     assert_eq!(
         contents(
             storage
-                .get_user_posts(&a.master_pubkey, 50, Some(300))
+                .get_user_posts(&a.master_pubkey, 50, Some(&at(300, None)))
                 .await
                 .unwrap()
         ),
         ["a1"]
     );
+}
+
+#[tokio::test]
+async fn pages_continue_after_the_last_post_among_posts_of_one_timestamp() {
+    let storage = storage().await;
+    let a = TestUser::new(1);
+    register(&storage, &a, 1_000, Visibility::Public)
+        .await
+        .unwrap();
+    let posts: Vec<Post> = (0..5).map(|i| a.post(&format!("p{i}"), 200)).collect();
+    storage
+        .insert_posts(&a.master_pubkey, &posts, 100)
+        .await
+        .unwrap();
+    storage
+        .insert_posts(&a.master_pubkey, &[a.post("older", 100)], 100)
+        .await
+        .unwrap();
+    let pk = &a.master_pubkey;
+    let only_a = vec![pk.clone()];
+
+    // Page by page, every post is read once, whichever way the posts are read.
+    for read in 0..3 {
+        let mut seen = Vec::new();
+        let mut start: Option<PageStart> = None;
+        loop {
+            let page = match read {
+                0 => storage.get_feed(2, start.as_ref(), None).await,
+                1 => storage.get_feed(2, start.as_ref(), Some(&only_a)).await,
+                _ => storage.get_user_posts(pk, 2, start.as_ref()).await,
+            }
+            .unwrap();
+            let Some(last) = page.last() else { break };
+            start = Some(at(last.timestamp as i64, Some(&last.id)));
+            seen.extend(page.into_iter().map(|p| p.content));
+        }
+        let mut expected: Vec<&Post> = posts.iter().collect();
+        expected.sort_by(|x, y| y.id.cmp(&x.id));
+        let mut expected: Vec<String> = expected.iter().map(|p| p.content.clone()).collect();
+        expected.push("older".to_string());
+        assert_eq!(seen, expected, "read {read}");
+    }
+
+    // `before` alone skips every post of that timestamp, as before.
+    let first = storage.get_feed(2, None, None).await.unwrap();
+    let next = storage
+        .get_feed(2, Some(&at(first[1].timestamp as i64, None)), None)
+        .await
+        .unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].content, "older");
 }
 
 #[tokio::test]

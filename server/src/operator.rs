@@ -57,19 +57,22 @@ pub async fn run(storage: &Storage, data_dir: &Path, command: Command) -> anyhow
             }
         }
         Command::RemovePost { author, id } => {
-            if storage.remove_post(&author, &id).await? {
-                writeln!(out, "post {id} of {author} removed")?;
+            let removal = storage.remove_post(&author, &id).await?;
+            let refused = if removal.newly_removed {
+                "it is refused from now on"
             } else {
-                writeln!(
-                    out,
-                    "post {id} of {author} was not stored; it is refused from now on"
-                )?;
+                "it was removed before and stays refused"
+            };
+            if removal.deleted {
+                writeln!(out, "post {id} of {author} deleted; {refused}")?;
+            } else {
+                writeln!(out, "post {id} of {author} was not stored; {refused}")?;
             }
         }
     }
-    if removes {
-        // The pages stop serving the media with the removal; this deletes the files.
-        let files = MediaFiles::open(data_dir)?;
+    // The pages stop serving the media with the removal; this deletes the files. Without
+    // a media directory there is no file to delete, and none is created.
+    if removes && let Some(files) = MediaFiles::existing(data_dir) {
         let deleted = remove_unreferenced(storage, &files).await?;
         if deleted > 0 {
             writeln!(out, "media files deleted: {deleted}")?;
@@ -153,10 +156,12 @@ mod tests {
         }
     }
 
-    /// Run `command` with a data directory of its own.
+    /// Run `command` with a data directory of its own, without a media directory, which
+    /// the command does not create.
     async fn run_in(storage: &Storage, command: Command) -> anyhow::Result<String> {
         let dir = crate::test_util::temp_dir("operator");
         let result = run(storage, &dir, command).await;
+        assert!(!dir.join("media").exists());
         std::fs::remove_dir_all(&dir).unwrap();
         result
     }
@@ -219,7 +224,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(removed.contains("removed"), "{removed}");
+        assert!(
+            removed.ends_with("deleted; it is refused from now on\n"),
+            "{removed}"
+        );
         assert!(
             storage
                 .get_post(&post.author, &post.id)
@@ -229,6 +237,19 @@ mod tests {
         );
         // A removed post is not stored again.
         insert(&storage, &post).await;
+        let again = run_in(
+            &storage,
+            Command::RemovePost {
+                author: user.master_pubkey.clone(),
+                id: post.id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            again.ends_with("was not stored; it was removed before and stays refused\n"),
+            "{again}"
+        );
         assert!(
             storage
                 .get_post(&post.author, &post.id)
@@ -254,6 +275,12 @@ mod tests {
     #[tokio::test]
     async fn reports_are_limited_within_an_hour_and_duplicates_are_not_stored() {
         let storage = Storage::open_in_memory().await.unwrap();
+        for seed in 1..=5 {
+            assert_eq!(
+                register(&storage, &TestUser::new(seed), now_millis()).await,
+                None
+            );
+        }
         let report = |seed: u8, reason: ReportReason| ReportRequest {
             target: TestUser::new(seed).master_pubkey,
             post: None,
@@ -309,11 +336,82 @@ mod tests {
         ));
         // A report of a post of the user is not a duplicate of the report of the user,
         // and counts against the limit.
+        let post = TestUser::new(1).post("hello", now_millis());
+        storage
+            .insert_posts(&post.author, std::slice::from_ref(&post), 100)
+            .await
+            .unwrap();
         let of_post = ReportRequest {
-            post: Some(TestUser::new(1).post("hello", now_millis()).id),
+            post: Some(post.id),
             ..report(1, ReportReason::Other)
         };
         assert_eq!(insert(of_post, 3).await, ReportOutcome::OverLimit);
+    }
+
+    #[tokio::test]
+    async fn reports_of_users_and_posts_the_server_does_not_know_are_not_stored() {
+        let storage = Storage::open_in_memory().await.unwrap();
+        let now = now_millis();
+        let user = TestUser::new(1);
+        let pk = &user.master_pubkey;
+        let report = |target: &TestUser, post: Option<&Post>| ReportRequest {
+            target: target.master_pubkey.clone(),
+            post: post.map(|p| p.id.clone()),
+            reason: ReportReason::Spam,
+        };
+        let outcome = |request: ReportRequest| {
+            let storage = &storage;
+            async move { storage.insert_report(&request, "api", 100).await.unwrap() }
+        };
+        let stored = |outcome: ReportOutcome| matches!(outcome, ReportOutcome::Stored(_));
+
+        // Neither a user without a registration nor their post.
+        let post = user.post("hello", now);
+        assert_eq!(outcome(report(&user, None)).await, ReportOutcome::Unknown);
+        assert_eq!(
+            outcome(report(&user, Some(&post))).await,
+            ReportOutcome::Unknown
+        );
+
+        // A registered user, their stored post, and a post they deleted.
+        assert_eq!(register(&storage, &user, now).await, None);
+        assert!(stored(outcome(report(&user, None)).await));
+        assert_eq!(
+            outcome(report(&user, Some(&post))).await,
+            ReportOutcome::Unknown
+        );
+        insert(&storage, &post).await;
+        assert!(stored(outcome(report(&user, Some(&post))).await));
+        let deleted = user.post("deleted", now + 1);
+        storage
+            .apply_tombstones(pk, std::slice::from_ref(&deleted.id))
+            .await
+            .unwrap();
+        assert!(stored(outcome(report(&user, Some(&deleted))).await));
+        // The post of another user is not theirs.
+        let other = TestUser::new(2);
+        assert_eq!(register(&storage, &other, now).await, None);
+        assert_eq!(
+            outcome(report(&other, Some(&post))).await,
+            ReportOutcome::Unknown
+        );
+
+        // A removed user and the posts the operator removed are known.
+        storage.remove_post(pk, &post.id).await.unwrap();
+        storage.ban_user(pk, "").await.unwrap();
+        storage.resolve_reports(&[1, 2, 3]).await.unwrap();
+        assert!(stored(outcome(report(&user, None)).await));
+        assert!(stored(outcome(report(&user, Some(&post))).await));
+        assert_eq!(
+            outcome(report(&user, Some(&deleted))).await,
+            ReportOutcome::Unknown
+        );
+        assert_eq!(storage.list_reports(true).await.unwrap().len(), 5);
+
+        // Resolved reports are deleted once old enough; open ones are kept.
+        assert_eq!(storage.prune_resolved_reports(0).await.unwrap(), 0);
+        assert_eq!(storage.prune_resolved_reports(i64::MAX).await.unwrap(), 3);
+        assert_eq!(storage.list_reports(true).await.unwrap().len(), 2);
     }
 
     #[tokio::test]

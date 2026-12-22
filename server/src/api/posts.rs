@@ -1,5 +1,6 @@
 use super::{AppState, clamp_limit, clamp_offset, internal_error};
 use crate::content::fts_query;
+use crate::storage::PageStart;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -13,7 +14,9 @@ const MAX_INTERACTIONS: i64 = 500;
 #[derive(Deserialize)]
 struct UserPostsParams {
     limit: Option<i64>,
+    /// As `before` and `before_id` of `/api/v1/feed`.
     before: Option<i64>,
+    before_id: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -30,9 +33,10 @@ async fn get_user_posts(
     Query(params): Query<UserPostsParams>,
 ) -> Result<Json<PostsResponse>, StatusCode> {
     let limit = clamp_limit(params.limit, 50, 200);
+    let before = PageStart::from_params(params.before, params.before_id);
     let posts = state
         .storage
-        .get_user_posts(&pubkey, limit, params.before)
+        .get_user_posts(&pubkey, limit, before.as_ref())
         .await
         .map_err(internal_error)?;
 

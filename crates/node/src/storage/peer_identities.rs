@@ -95,6 +95,29 @@ impl Storage {
     ) -> Result<AnnouncementOutcome, AppError> {
         let json = serde_json::to_string(announcement)?;
         let master = &announcement.master_pubkey;
+        let delivered_by = delivered_by
+            .filter(|node_id| announcement.devices.iter().any(|d| d.node_id == **node_id));
+
+        // A peer sends its device list with every envelope, typing signals and receipts
+        // included. If this very list is cached and the delivering NodeId is already
+        // mapped, the writes below would change nothing, so they are not made: no write
+        // lock is taken.
+        let (same_list, mapped): (bool, bool) = sqlx::query_as(
+            "SELECT
+                EXISTS(SELECT 1 FROM peer_device_announcements
+                    WHERE master_pubkey = ?1 AND announcement_json = ?2),
+                ?3 IS NULL OR EXISTS(SELECT 1 FROM peer_transports
+                    WHERE node_id = ?3 AND master_pubkey = ?1)",
+        )
+        .bind(master)
+        .bind(&json)
+        .bind(delivered_by)
+        .fetch_one(&self.pool)
+        .await?;
+        if same_list && mapped {
+            return Ok(AnnouncementOutcome::NotNewer);
+        }
+
         let mut tx = self.pool.begin().await?;
         // The version comparison is part of the first statement, a write, so no other
         // writer can store an announcement between the comparison and the update. The
@@ -143,9 +166,7 @@ impl Storage {
 
         // The cached list decides, so an older list delivered by a device maps it only
         // if the newer cached list still contains it.
-        if let Some(node_id) = delivered_by
-            && announcement.devices.iter().any(|d| d.node_id == *node_id)
-        {
+        if let Some(node_id) = delivered_by {
             sqlx::query(
                 "INSERT INTO peer_transports (node_id, master_pubkey)
                  SELECT ?1, ?2 WHERE EXISTS (
@@ -153,7 +174,8 @@ impl Storage {
                           json_each(a.announcement_json, '$.devices') d
                      WHERE a.master_pubkey = ?2 AND json_extract(d.value, '$.node_id') = ?1
                  )
-                 ON CONFLICT(node_id) DO UPDATE SET master_pubkey = excluded.master_pubkey",
+                 ON CONFLICT(node_id) DO UPDATE SET master_pubkey = excluded.master_pubkey
+                 WHERE peer_transports.master_pubkey != excluded.master_pubkey",
             )
             .bind(node_id)
             .bind(master)

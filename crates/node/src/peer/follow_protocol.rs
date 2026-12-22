@@ -113,13 +113,18 @@ impl PeerHandler {
                                 "[follow-req] stored pending request from {}",
                                 short_id(requester)
                             );
-                            let _ = self
-                                .storage
-                                .insert_notification("follow_request", requester, None, None, now)
-                                .await;
+                            crate::ingest::notify(
+                                &self.storage,
+                                &self.host,
+                                "follow_request",
+                                requester,
+                                None,
+                                None,
+                                now,
+                            )
+                            .await;
                             self.host
                                 .emit(AppEvent::FollowRequestReceived(requester.clone()));
-                            self.host.emit(AppEvent::NotificationReceived);
                         }
                         return Self::respond(send, conn, &FollowResponse::Pending).await;
                     }

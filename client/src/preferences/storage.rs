@@ -67,6 +67,7 @@ impl PreferencesView {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok((retention, auto_load, usage)) => {
+                        this.media.error = None;
                         this.media.retention = Some(retention);
                         this.media.auto_load = Some(auto_load);
                         this.media.usage = Some(usage);

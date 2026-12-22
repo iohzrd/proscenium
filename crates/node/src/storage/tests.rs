@@ -1236,9 +1236,79 @@ async fn social_followers() {
     assert!(followers[0].is_online);
     assert_eq!(followers[0].last_seen, 2000);
 
-    s.set_follower_offline(&pk("me"), &pk("f1")).await.unwrap();
+    assert!(s.set_follower_offline(&pk("me"), &pk("f1")).await.unwrap());
+    assert!(!s.set_follower_offline(&pk("me"), &pk("f1")).await.unwrap());
     let followers = s.get_followers(&pk("me")).await.unwrap();
     assert!(!followers[0].is_online);
+}
+
+#[tokio::test]
+async fn followers_come_online_only_as_neighbors() {
+    let s = test_storage().await;
+    let me = pk("me");
+    let online = || async {
+        s.get_followers(&me)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.is_online)
+            .map(|f| f.pubkey)
+            .collect::<Vec<_>>()
+    };
+
+    // Approving a request records an offline follower.
+    s.record_follow_request(&pk("a"), 1, 1000, 9000)
+        .await
+        .unwrap();
+    assert!(s.approve_follow_request(&me, &pk("a"), 1000).await.unwrap());
+    s.approve_follower_directly(&me, &pk("b"), 1, 1000, 9000)
+        .await
+        .unwrap();
+    assert_eq!(s.get_followers(&me).await.unwrap().len(), 2);
+    assert!(online().await.is_empty());
+
+    // A neighbor marks a recorded follower online; an approval then keeps that state
+    // and the time it was seen.
+    assert_eq!(
+        s.set_follower_online(&me, &pk("b"), 2000).await.unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        s.set_follower_online(&me, &pk("b"), 2500).await.unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        s.set_follower_online(&me, &pk("stranger"), 2000)
+            .await
+            .unwrap(),
+        None
+    );
+    s.approve_follower_directly(&me, &pk("b"), 2, 3000, 9000)
+        .await
+        .unwrap();
+    let b = s
+        .get_followers(&me)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.pubkey == pk("b"))
+        .unwrap();
+    assert!(b.is_online);
+    assert_eq!(b.last_seen, 2500);
+    s.upsert_follower(&me, &pk("c"), 2000).await.unwrap();
+    s.upsert_follower(&pk("other"), &pk("d"), 2000)
+        .await
+        .unwrap();
+
+    // Every follower of `me` goes offline at once, as when the own feed topic closes.
+    let mut changed = s.set_followers_offline(&me).await.unwrap();
+    changed.sort();
+    let mut expected = vec![pk("b"), pk("c")];
+    expected.sort();
+    assert_eq!(changed, expected);
+    assert!(online().await.is_empty());
+    assert!(s.set_followers_offline(&me).await.unwrap().is_empty());
+    assert!(s.get_followers(&pk("other")).await.unwrap()[0].is_online);
 }
 
 #[tokio::test]
@@ -2254,7 +2324,7 @@ async fn messaging_outbox() {
         Some(format!(r#"{{"payload":"{}"}}"#, id("msg1")).as_str())
     );
 
-    s.remove_outbox_message(&id("msg1")).await.unwrap();
+    s.fail_queued_dm(&id("msg1"), &pk("me")).await.unwrap();
     assert!(s.get_outbox_payload(&id("msg1")).await.unwrap().is_none());
     assert_eq!(
         s.get_due_outbox_entries(5000, false, 10)
@@ -2692,12 +2762,15 @@ async fn messaging_outbox_expiry() {
     send_message(&s, &id("old"), &pk("bob"), "old", 1000, 0).await;
     send_message(&s, &id("new"), &pk("bob"), "new", 9000, 0).await;
 
-    assert_eq!(s.delete_expired_outbox(1000).await.unwrap(), 0);
-    assert_eq!(s.delete_expired_outbox(5000).await.unwrap(), 1);
+    assert!(s.expire_outbox(1000).await.unwrap().is_empty());
+    assert_eq!(
+        s.expire_outbox(5000).await.unwrap(),
+        vec![(id("old"), pk("bob"))]
+    );
     assert!(s.get_outbox_payload(&id("old")).await.unwrap().is_none());
     assert!(s.get_outbox_payload(&id("new")).await.unwrap().is_some());
 
-    // The message row stays; only the queued copy is discarded.
+    // The message row stays, marked failed; only the queued copy is discarded.
     let conv_id = Storage::conversation_id(&pk("me"), &pk("bob"));
     assert_eq!(
         s.get_dm_messages(&conv_id, 50, None, None)
@@ -2706,6 +2779,56 @@ async fn messaging_outbox_expiry() {
             .len(),
         2
     );
+    assert_eq!(
+        s.get_failed_dm_ids(&conv_id).await.unwrap(),
+        vec![id("old")]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_message_is_queued_again_and_cleared_by_delivery() {
+    let s = test_storage().await;
+    let (me, bob) = (pk("me"), pk("bob"));
+    let conv_id = Storage::conversation_id(&me, &bob);
+    send_message(&s, &id("m1"), &bob, "one", 1000, 0).await;
+    send_message(&s, &id("m2"), &bob, "two", 2000, 0).await;
+    assert!(receive_message(&s, &id("in"), &bob, "in", 1500).await);
+
+    // A queued message cannot be queued twice, nor can one of the peer.
+    assert!(!s.requeue_dm(&id("m1"), &me, "{}", 3000).await.unwrap());
+    assert!(!s.requeue_dm(&id("in"), &me, "{}", 3000).await.unwrap());
+    assert_eq!(s.fail_queued_dm(&id("in"), &me).await.unwrap(), None);
+
+    // A rejected message is marked failed and leaves the outbox.
+    assert_eq!(
+        s.fail_queued_dm(&id("m1"), &me).await.unwrap(),
+        Some(bob.clone())
+    );
+    assert!(s.get_outbox_payload(&id("m1")).await.unwrap().is_none());
+    assert_eq!(s.get_failed_dm_ids(&conv_id).await.unwrap(), vec![id("m1")]);
+
+    // Queued again: due at once, created now, and no longer failed.
+    assert!(s.requeue_dm(&id("m1"), &me, "payload", 3000).await.unwrap());
+    assert!(s.get_failed_dm_ids(&conv_id).await.unwrap().is_empty());
+    assert_eq!(
+        s.get_outbox_payload(&id("m1")).await.unwrap().as_deref(),
+        Some("payload")
+    );
+    assert!(
+        s.get_due_outbox_entries(0, false, 10)
+            .await
+            .unwrap()
+            .contains(&(id("m1"), bob.clone(), 0))
+    );
+    assert!(s.expire_outbox(2500).await.unwrap() == vec![(id("m2"), bob.clone())]);
+    assert!(s.get_outbox_payload(&id("m1")).await.unwrap().is_some());
+
+    // A delivery receipt that arrives after the message was given up clears the state.
+    assert_eq!(s.get_failed_dm_ids(&conv_id).await.unwrap(), vec![id("m2")]);
+    assert!(s.mark_dm_delivered(&conv_id, &me, &id("m2")).await.unwrap());
+    assert!(s.get_failed_dm_ids(&conv_id).await.unwrap().is_empty());
+    // A delivered message is not queued again.
+    assert!(!s.requeue_dm(&id("m2"), &me, "{}", 4000).await.unwrap());
 }
 
 // ── Peer Identities ──────────────────────────────────────────────────────────
@@ -2721,6 +2844,62 @@ async fn peer_identity_cache_and_retrieve() {
         .await
         .unwrap();
     assert_eq!(ids, vec![pk("transport_1"), pk("transport_2")]);
+}
+
+#[tokio::test]
+async fn a_repeated_device_list_writes_nothing() {
+    let s = test_storage().await;
+    let total_changes = || async {
+        sqlx::query_scalar::<_, i64>("SELECT total_changes()")
+            .fetch_one(s.pool())
+            .await
+            .unwrap()
+    };
+    let a = make_identity(&pk("a"), &["node"], 1);
+    let delivered = Some(&a.node_id);
+    assert_eq!(
+        s.cache_peer_announcement(&a.announcement, delivered)
+            .await
+            .unwrap(),
+        AnnouncementOutcome::Stored
+    );
+    let before = total_changes().await;
+    for _ in 0..3 {
+        assert_eq!(
+            s.cache_peer_announcement(&a.announcement, delivered)
+                .await
+                .unwrap(),
+            AnnouncementOutcome::NotNewer
+        );
+    }
+    assert_eq!(total_changes().await, before);
+    assert_eq!(
+        s.try_get_master_pubkey_for_transport(&pk("node"))
+            .await
+            .unwrap(),
+        Some(pk("a"))
+    );
+
+    // The same list delivered by a NodeId mapped to another user maps it back.
+    let b = make_identity(&pk("b"), &["node"], 1);
+    s.cache_peer_announcement(&b.announcement, Some(&b.node_id))
+        .await
+        .unwrap();
+    assert_eq!(
+        s.try_get_master_pubkey_for_transport(&pk("node"))
+            .await
+            .unwrap(),
+        Some(pk("b"))
+    );
+    s.cache_peer_announcement(&a.announcement, delivered)
+        .await
+        .unwrap();
+    assert_eq!(
+        s.try_get_master_pubkey_for_transport(&pk("node"))
+            .await
+            .unwrap(),
+        Some(pk("a"))
+    );
 }
 
 #[tokio::test]

@@ -216,8 +216,9 @@ impl Storage {
         })
     }
 
-    /// Set `delivered` on message `message_id` and delete its outbox entry, only if the
-    /// message is in `conversation_id` and was sent by `from_pubkey`.
+    /// Set `delivered` on message `message_id`, clear its failed state and delete its
+    /// outbox entry, only if the message is in `conversation_id` and was sent by
+    /// `from_pubkey`.
     /// Returns true if such a message exists.
     pub async fn mark_dm_delivered(
         &self,
@@ -227,7 +228,7 @@ impl Storage {
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin().await?;
         let updated = sqlx::query(
-            "UPDATE dm_messages SET delivered = 1
+            "UPDATE dm_messages SET delivered = 1, failed = 0
              WHERE id=?1 AND conversation_id=?2 AND from_pubkey=?3",
         )
         .bind(message_id)
@@ -324,12 +325,81 @@ impl Storage {
         Ok(payload)
     }
 
-    pub async fn remove_outbox_message(&self, message_id: &Id) -> Result<(), AppError> {
+    /// Give up sending `message_id`: delete its outbox entry and, if it is an undelivered
+    /// message sent by `from_pubkey`, mark it failed (`get_failed_dm_ids`). Returns the
+    /// peer it was sent to if it was marked.
+    pub async fn fail_queued_dm(
+        &self,
+        message_id: &Id,
+        from_pubkey: &Pubkey,
+    ) -> Result<Option<Pubkey>, AppError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query("DELETE FROM dm_outbox WHERE message_id=?1")
             .bind(message_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        Ok(())
+        let peer: Option<Pubkey> = sqlx::query_scalar(
+            "UPDATE dm_messages SET failed = 1
+             WHERE id=?1 AND from_pubkey=?2 AND delivered = 0 RETURNING to_pubkey",
+        )
+        .bind(message_id)
+        .bind(from_pubkey)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(peer)
+    }
+
+    /// Ids of the messages of `conversation_id` that are marked failed, oldest first.
+    pub async fn get_failed_dm_ids(&self, conversation_id: &str) -> Result<Vec<Id>, AppError> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM dm_messages WHERE conversation_id=?1 AND failed = 1
+             ORDER BY timestamp, id",
+        )
+        .bind(conversation_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Queue an undelivered message that `from_pubkey` sent again, with `payload_json`
+    /// due at once, and clear its failed state. The new entry is created at `now`, so it
+    /// is kept another `OUTBOX_MAX_AGE`. Returns false, and writes nothing, unless
+    /// `message_id` is such a message without an outbox entry.
+    pub async fn requeue_dm(
+        &self,
+        message_id: &Id,
+        from_pubkey: &Pubkey,
+        payload_json: &str,
+        now: u64,
+    ) -> Result<bool, AppError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let peer: Option<Pubkey> = sqlx::query_scalar(
+            "UPDATE dm_messages SET failed = 0
+             WHERE id=?1 AND from_pubkey=?2 AND delivered = 0
+               AND NOT EXISTS (SELECT 1 FROM dm_outbox WHERE message_id=?1)
+             RETURNING to_pubkey",
+        )
+        .bind(message_id)
+        .bind(from_pubkey)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(peer) = peer else {
+            tx.commit().await?;
+            return Ok(false);
+        };
+        sqlx::query(
+            "INSERT INTO dm_outbox
+                 (message_id, peer_pubkey, payload_json, created_at, attempts, next_attempt_at)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0)",
+        )
+        .bind(message_id)
+        .bind(&peer)
+        .bind(payload_json)
+        .bind(to_db_millis(now))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Record a failed delivery of `message_id`: increment its attempt counter and set its
@@ -367,12 +437,24 @@ impl Storage {
     /// Clear the next attempt time of the entries for `peer_pubkey` that have at least one
     /// failed attempt and a next attempt time after `now`. Returns the number of entries
     /// changed. Entries without a failed attempt keep their time: their first delivery
-    /// may still be running.
+    /// may still be running. Called for every envelope a peer sends, so it reads before
+    /// it writes: with no such entry, the usual case, it takes no write lock.
     pub async fn make_peer_outbox_due(
         &self,
         peer_pubkey: &Pubkey,
         now: u64,
     ) -> Result<u64, AppError> {
+        let backed_off: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM dm_outbox
+                 WHERE peer_pubkey=?1 AND attempts > 0 AND next_attempt_at > ?2)",
+        )
+        .bind(peer_pubkey)
+        .bind(to_db_millis(now))
+        .fetch_one(&self.pool)
+        .await?;
+        if !backed_off {
+            return Ok(0);
+        }
         let result = sqlx::query(
             "UPDATE dm_outbox SET next_attempt_at = 0
              WHERE peer_pubkey=?1 AND attempts > 0 AND next_attempt_at > ?2",
@@ -384,13 +466,27 @@ impl Storage {
         Ok(result.rows_affected())
     }
 
-    /// Delete outbox entries created before `created_before`. Returns the number deleted.
-    pub async fn delete_expired_outbox(&self, created_before: u64) -> Result<u64, AppError> {
-        let result = sqlx::query("DELETE FROM dm_outbox WHERE created_at < ?1")
-            .bind(to_db_millis(created_before))
-            .execute(&self.pool)
+    /// Give up the outbox entries created before `created_before`: delete them and mark
+    /// their messages failed, as `fail_queued_dm` does. Returns `(message_id, peer)` of
+    /// each message marked.
+    pub async fn expire_outbox(&self, created_before: u64) -> Result<Vec<(Id, Pubkey)>, AppError> {
+        let created_before = to_db_millis(created_before);
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let failed: Vec<(Id, Pubkey)> = sqlx::query_as(
+            "UPDATE dm_messages SET failed = 1
+             WHERE delivered = 0
+               AND id IN (SELECT message_id FROM dm_outbox WHERE created_at < ?1)
+             RETURNING id, to_pubkey",
+        )
+        .bind(created_before)
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM dm_outbox WHERE created_at < ?1")
+            .bind(created_before)
+            .execute(&mut *tx)
             .await?;
-        Ok(result.rows_affected())
+        tx.commit().await?;
+        Ok(failed)
     }
 
     /// True if `peer_pubkey` is a stranger to `me`: `me` does not follow it, has not

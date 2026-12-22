@@ -58,6 +58,9 @@ const LINK_COPIED_SHOWN: Duration = Duration::from_secs(2);
 /// take the slots of the downloads the user asks for. The app fits the avatars it adds
 /// to 512 pixels.
 const AVATAR_MAX_BYTES: u64 = 5 * 1024 * 1024;
+/// Players kept open: the one in use and the one used before it (`player_used`).
+#[cfg(not(target_os = "ios"))]
+const PLAYERS_KEPT: usize = 2;
 /// Least time between two retries of the profiles that were not stored and the avatars
 /// that failed to load (`reload_missing`).
 const RETRY_INTERVAL: Duration = Duration::from_secs(120);
@@ -113,6 +116,9 @@ pub struct Cache {
     /// Video and audio players by blob ticket.
     #[cfg(not(target_os = "ios"))]
     players: HashMap<String, (Entity<Player>, Subscription)>,
+    /// The tickets of the players, the one started or played last at the end.
+    #[cfg(not(target_os = "ios"))]
+    players_used: Vec<String>,
     /// The directory played files are written to, removed when the app quits.
     #[cfg(not(target_os = "ios"))]
     media_dir: Option<(tempfile::TempDir, Subscription)>,
@@ -160,6 +166,8 @@ impl Cache {
             posts: HashMap::new(),
             #[cfg(not(target_os = "ios"))]
             players: HashMap::new(),
+            #[cfg(not(target_os = "ios"))]
+            players_used: Vec::new(),
             #[cfg(not(target_os = "ios"))]
             media_dir: None,
             #[cfg(not(target_os = "ios"))]
@@ -235,13 +243,34 @@ impl Cache {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((player, _)) = self.players.remove(&attachment.ticket)
+        self.close_player(&attachment.ticket, cx);
+        self.start_player(attachment, true, window, cx);
+    }
+
+    /// Drop the player of `ticket` and remove its file.
+    #[cfg(not(target_os = "ios"))]
+    fn close_player(&mut self, ticket: &str, cx: &mut Context<Self>) {
+        self.players_used.retain(|used| used != ticket);
+        if let Some((player, _)) = self.players.remove(ticket)
             && let Some(path) = player.read(cx).path()
             && let Err(e) = std::fs::remove_file(path)
         {
             log::debug!("removing {}: {e}", path.display());
         }
-        self.start_player(attachment, true, window, cx);
+    }
+
+    /// The player of `ticket` was started or played: it is used last. Beyond the last
+    /// `PLAYERS_KEPT` used, players close, as each holds a copy of its file, a decoder
+    /// and its timers; one played again is opened again.
+    #[cfg(not(target_os = "ios"))]
+    fn player_used(&mut self, ticket: &str, cx: &mut Context<Self>) {
+        self.players_used.retain(|used| used != ticket);
+        self.players_used.push(ticket.to_string());
+        let unused = self.players_used.len().saturating_sub(PLAYERS_KEPT);
+        let old: Vec<String> = self.players_used.drain(..unused).collect();
+        for ticket in old {
+            self.close_player(&ticket, cx);
+        }
     }
 
     #[cfg(not(target_os = "ios"))]
@@ -262,19 +291,29 @@ impl Cache {
                         other.update(cx, |other, cx| other.pause(cx));
                     }
                 }
+                if let Some(ticket) = cache.ticket_of(&player) {
+                    cache.player_used(&ticket, cx);
+                }
+                cx.notify();
             }
             PlayerEvent::Closed => {
-                cache.players.retain(|_, (open, _)| *open != player);
-                if let Some(path) = player.read(cx).path()
-                    && let Err(e) = std::fs::remove_file(path)
-                {
-                    log::debug!("removing {}: {e}", path.display());
+                if let Some(ticket) = cache.ticket_of(&player) {
+                    cache.close_player(&ticket, cx);
                 }
                 cx.notify();
             }
         });
-        self.players.insert(ticket, (player, events));
+        self.players.insert(ticket.clone(), (player, events));
+        self.player_used(&ticket, cx);
         cx.notify();
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn ticket_of(&self, player: &Entity<Player>) -> Option<String> {
+        self.players
+            .iter()
+            .find(|(_, (open, _))| open == player)
+            .map(|(ticket, _)| ticket.clone())
     }
 
     /// Pause every player, as when the page they are on is left.
@@ -300,6 +339,7 @@ impl Cache {
                 })?;
             let on_quit = cx.on_app_quit(|cache, _| {
                 cache.players.clear();
+                cache.players_used.clear();
                 cache.media_dir = None;
                 async {}
             });
@@ -779,6 +819,13 @@ impl Cache {
 
     /// Load the profile of `pubkey` again, after it changed or the user was blocked or
     /// unblocked.
+    /// Drop the profile of `pubkey`, as if it had not loaded yet.
+    #[cfg(test)]
+    pub fn forget_profile(&mut self, pubkey: &Pubkey) {
+        self.profiles.remove(pubkey);
+        self.requested_profiles.remove(pubkey);
+    }
+
     pub fn reload_profile(&mut self, pubkey: Pubkey, cx: &mut Context<Self>) {
         if pubkey == *Node::global(cx).pubkey() {
             // The own profile's visibility decides with the servers whether Report shows.

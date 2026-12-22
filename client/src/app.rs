@@ -614,13 +614,25 @@ impl AppView {
     }
 
     /// Escape, which is Back on Android, when nothing over the page took it: close the
-    /// More menu, else the conversation filling a narrow window, else return to the
-    /// previous page, else to the feed. Returns false on the feed with nothing to close,
+    /// More menu, else what the page has open (the profile form, a server's details, a
+    /// step of the welcome), else the conversation filling a narrow window, else return
+    /// to the previous page, else to the feed. Returns false on the feed with nothing to close,
     /// where Back leaves the app.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.more_open {
             self.more_open = false;
             cx.notify();
+            return true;
+        }
+        let page_took_it = match &self.page {
+            Page::Feed => self.welcome.as_ref().is_some_and(|(welcome, _)| {
+                welcome.update(cx, |welcome, cx| welcome.escape(window, cx))
+            }),
+            Page::Profile(profile) => profile.update(cx, |profile, cx| profile.escape(window, cx)),
+            Page::Servers => self.servers.update(cx, |servers, cx| servers.escape(cx)),
+            _ => false,
+        };
+        if page_took_it {
             return true;
         }
         if matches!(self.page, Page::Messages)
@@ -749,7 +761,7 @@ impl AppView {
             Page::Preferences => self
                 .preferences
                 .update(cx, |preferences, cx| preferences.reload(cx)),
-            Page::Devices => self.devices.update(cx, |devices, cx| devices.reload(cx)),
+            Page::Devices => self.devices.update(cx, |devices, cx| devices.open(cx)),
             _ => {}
         }
         cx.notify();
@@ -922,6 +934,11 @@ impl AppView {
                 self.messages
                     .update(cx, |messages, cx| messages.on_typing(&peer, cx));
             }
+            AppEvent::DmFailed { peer, message_id } => {
+                self.messages.update(cx, |messages, cx| {
+                    messages.on_failed(&peer, &message_id, cx)
+                });
+            }
             AppEvent::DmRead { message_id } => {
                 self.messages
                     .update(cx, |messages, cx| messages.on_read(&message_id, cx));
@@ -931,7 +948,10 @@ impl AppView {
                 self.follows
                     .update(cx, |follows, cx| follows.load_followers(cx));
             }
-            AppEvent::FollowRequestReceived(_) => {
+            AppEvent::FollowRequestReceived(from) => {
+                if !(window.is_window_active() && matches!(self.page, Page::Follows)) {
+                    notifications::follow_request(from, cx);
+                }
                 self.follows
                     .update(cx, |follows, cx| follows.load_requests(cx));
             }
@@ -944,7 +964,14 @@ impl AppView {
                 self.messages
                     .update(cx, |m, cx| m.on_synced(peer, messages, cx));
             }
-            AppEvent::CallState(event) => self.on_call(event, cx),
+            AppEvent::CallState(event) => {
+                if event.state != CallState::Incoming {
+                    notifications::call_ended(&event.call_id, cx);
+                } else if !window.is_window_active() {
+                    notifications::incoming_call(event.peer_pubkey.clone(), &event.call_id, cx);
+                }
+                self.on_call(event, cx);
+            }
             AppEvent::Stage(event) => self.stage.update(cx, |stage, cx| stage.apply(event, cx)),
             AppEvent::StageAnnounced {
                 stage_id,

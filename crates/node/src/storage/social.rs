@@ -212,7 +212,7 @@ impl Storage {
         now: u64,
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let is_new = Self::upsert_follower_tx(&mut tx, me, pubkey, now).await?;
+        let is_new = Self::upsert_follower_tx(&mut tx, me, pubkey, now, true).await?;
         tx.commit().await?;
         Ok(is_new)
     }
@@ -260,7 +260,7 @@ impl Storage {
             Self::delete_follower_tx(&mut tx, me, &evicted).await?;
             super::peer_identities::delete_unreferenced_identities_tx(&mut tx, &[evicted]).await?;
         }
-        let is_new = Self::upsert_follower_tx(&mut tx, me, pubkey, now).await?;
+        let is_new = Self::upsert_follower_tx(&mut tx, me, pubkey, now, true).await?;
         tx.commit().await?;
         Ok(Some(is_new))
     }
@@ -279,12 +279,18 @@ impl Storage {
         Ok(())
     }
 
-    /// `upsert_follower` inside an open write transaction.
+    /// Record `pubkey` as a follower of `me` inside an open write transaction. With
+    /// `online`, the follower is marked online and seen at `now`: it is a neighbor on the
+    /// own feed topic. Without, as when a follow request is approved, a new row is
+    /// offline and an existing row keeps its online state and `last_seen`: an approval
+    /// says nothing about whether a device of the follower is connected. Returns `true`
+    /// if no follower row existed before.
     pub(super) async fn upsert_follower_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         me: &Pubkey,
         pubkey: &Pubkey,
         now: u64,
+        online: bool,
     ) -> Result<bool, AppError> {
         let existing: bool = sqlx::query_scalar(
             "SELECT COUNT(*) > 0 FROM social_graph
@@ -296,28 +302,80 @@ impl Storage {
         .await?;
         sqlx::query(
             "INSERT INTO social_graph (follower, followee, first_seen, last_seen, is_online)
-             VALUES (?1, ?2, ?3, ?3, 1)
+             VALUES (?1, ?2, ?3, ?3, ?4)
              ON CONFLICT(follower, followee) DO UPDATE SET
-                first_seen = COALESCE(first_seen, ?3), last_seen = ?3, is_online = 1",
+                first_seen = COALESCE(first_seen, ?3),
+                last_seen = CASE WHEN ?4 THEN ?3 ELSE COALESCE(last_seen, ?3) END,
+                is_online = CASE WHEN ?4 THEN 1 ELSE is_online END",
         )
         .bind(pubkey)
         .bind(me)
         .bind(now as i64)
+        .bind(online)
         .execute(&mut **tx)
         .await?;
         Ok(!existing)
     }
 
-    pub async fn set_follower_offline(&self, me: &Pubkey, pubkey: &Pubkey) -> Result<(), AppError> {
-        sqlx::query(
+    /// Mark the recorded follower `pubkey` of `me` online, seen at `now`. Returns `None`
+    /// if `pubkey` is not recorded as a follower, else whether it was offline before.
+    pub async fn set_follower_online(
+        &self,
+        me: &Pubkey,
+        pubkey: &Pubkey,
+        now: u64,
+    ) -> Result<Option<bool>, AppError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let was_online: Option<bool> = sqlx::query_scalar(
+            "SELECT is_online != 0 FROM social_graph
+             WHERE follower=?1 AND followee=?2 AND first_seen IS NOT NULL",
+        )
+        .bind(pubkey)
+        .bind(me)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if was_online.is_some() {
+            sqlx::query(
+                "UPDATE social_graph SET is_online=1, last_seen=?3
+                 WHERE follower=?1 AND followee=?2",
+            )
+            .bind(pubkey)
+            .bind(me)
+            .bind(now as i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(was_online.map(|online| !online))
+    }
+
+    /// Mark the follower `pubkey` of `me` offline. Returns whether it was online.
+    pub async fn set_follower_offline(
+        &self,
+        me: &Pubkey,
+        pubkey: &Pubkey,
+    ) -> Result<bool, AppError> {
+        let result = sqlx::query(
             "UPDATE social_graph SET is_online=0
-             WHERE follower=?1 AND followee=?2",
+             WHERE follower=?1 AND followee=?2 AND is_online=1",
         )
         .bind(pubkey)
         .bind(me)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Mark every follower of `me` offline, as when the own feed topic is opened, closed
+    /// or its neighbor events were missed. Returns the followers that were online.
+    pub async fn set_followers_offline(&self, me: &Pubkey) -> Result<Vec<Pubkey>, AppError> {
+        Ok(sqlx::query_scalar(
+            "UPDATE social_graph SET is_online=0
+             WHERE followee=?1 AND is_online=1 RETURNING follower",
+        )
+        .bind(me)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     pub async fn get_followers(&self, me: &Pubkey) -> Result<Vec<SocialGraphEntry>, AppError> {

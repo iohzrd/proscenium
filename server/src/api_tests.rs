@@ -462,6 +462,71 @@ async fn read_routes_validate_input_and_filter_by_visibility() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pages_of_posts_continue_after_the_last_post_of_the_page_before() {
+    let app = TestApp::new("").await;
+    let user = TestUser::new(1);
+    let pk = &user.master_pubkey;
+    let now = now_millis();
+    let request = user.registration(URL, now, Visibility::Public, None);
+    let reply = app.send_json(Method::POST, REGISTER, &request).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    let timestamp = now - 1_000;
+    let posts: Vec<_> = (0..3)
+        .map(|i| user.post(&format!("post {i}"), timestamp))
+        .collect();
+    app.storage.insert_posts(pk, &posts, 100).await.unwrap();
+    let mut ids: Vec<String> = posts.iter().map(|p| p.id.to_string()).collect();
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    let page_ids = |reply: Reply| -> Vec<String> {
+        reply.json()["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    for path in [
+        "/api/v1/feed".to_string(),
+        format!("/api/v1/users/{pk}/posts"),
+    ] {
+        let first = page_ids(app.get(&format!("{path}?limit=2")).await);
+        assert_eq!(first, ids[..2], "{path}");
+        let next = app
+            .get(&format!(
+                "{path}?limit=2&before={timestamp}&before_id={}",
+                first[1]
+            ))
+            .await;
+        assert_eq!(page_ids(next), ids[2..], "{path}");
+        // `before` alone skips the posts of that timestamp, as it always did.
+        let next = app.get(&format!("{path}?limit=2&before={timestamp}")).await;
+        assert!(page_ids(next).is_empty(), "{path}");
+        let reply = app
+            .get(&format!("{path}?before={timestamp}&before_id=x"))
+            .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{path}");
+    }
+
+    // The pages link to the next page after their last post.
+    let last = &ids[2];
+    let feed = app.get("/").await;
+    let link = format!("href=\"/?before={timestamp}&amp;before_id={last}\"");
+    assert!(feed.body.contains(&link), "{}", feed.body);
+    let profile = app.get(&format!("/user/{pk}")).await;
+    let link = format!("href=\"/user/{pk}?before={timestamp}&amp;before_id={last}\"");
+    assert!(profile.body.contains(&link), "{}", profile.body);
+    let next = app
+        .get(&format!("/?before={timestamp}&before_id={}", ids[1]))
+        .await;
+    assert_eq!(next.status, StatusCode::OK);
+    assert!(next.body.contains(&format!("before_id={last}")));
+    assert!(!next.body.contains(&ids[0]));
+
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn response_headers() {
     let app = TestApp::new("").await;
 
@@ -684,6 +749,21 @@ async fn the_reports_api_stores_reports_up_to_the_hourly_limit_except_duplicates
     let app = TestApp::new("[limits]\nmax_reports_per_hour = 2\n").await;
     let target = TestUser::new(1).master_pubkey;
     const REPORTS: &str = "/api/v1/reports";
+
+    // A report of a user the server does not know is answered as received and not stored,
+    // through the API and the form.
+    let report = serde_json::json!({ "target": target, "reason": "spam" });
+    let reply = app.send_json(Method::POST, REPORTS, &report).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    let pk = target.to_string();
+    let reply = app
+        .send_form("/report", &[("user", pk.as_str()), ("reason", "spam")])
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert!(app.storage.list_reports(true).await.unwrap().is_empty());
+    let request = TestUser::new(1).registration(URL, now_millis(), Visibility::Public, None);
+    let reply = app.send_json(Method::POST, REGISTER, &request).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
 
     let report = serde_json::json!({ "target": target, "reason": "spam" });
     let reply = app.send_json(Method::POST, REPORTS, &report).await;
@@ -918,7 +998,7 @@ async fn pages_show_fetched_media_and_threads() {
     );
 
     // A removed post takes its media off the server at once.
-    assert!(app.storage.remove_post(a, &post.id).await.unwrap());
+    assert!(app.storage.remove_post(a, &post.id).await.unwrap().deleted);
     assert_eq!(app.get(&media_path).await.status, StatusCode::NOT_FOUND);
     assert_eq!(app.get(&post_path).await.status, StatusCode::NOT_FOUND);
     // The avatar is still named by the profile.
@@ -1069,7 +1149,7 @@ async fn registration_and_reports_are_limited_per_client_address() {
     );
 
     // One report an hour from one address, through the API or the form.
-    let target = users[5].master_pubkey.to_string();
+    let target = users[0].master_pubkey.to_string();
     let report = serde_json::json!({ "target": target, "reason": "spam" });
     const REPORTS: &str = "/api/v1/reports";
     let reply = app
