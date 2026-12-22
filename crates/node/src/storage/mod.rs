@@ -121,6 +121,10 @@ impl Storage {
             "005_drafts",
             include_str!("../../migrations/005_drafts.sql"),
         ),
+        (
+            "006_dm_deletions",
+            include_str!("../../migrations/006_dm_deletions.sql"),
+        ),
     ];
 
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {

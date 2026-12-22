@@ -218,6 +218,15 @@ pub struct FollowRequestEntry {
     pub decided_at: u64,
 }
 
+/// The deletion of a conversation on one of the user's devices: the messages of the
+/// conversation with `peer` up to `through` (Unix ms, inclusive) are deleted, and are not
+/// stored again from another device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmDeletion {
+    pub peer: Pubkey,
+    pub through: u64,
+}
+
 /// Summary of one device's state, exchanged at the start of a device sync.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceSyncVector {

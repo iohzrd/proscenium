@@ -16,7 +16,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, ExternalPaths, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Rems, Render, ScrollHandle, SharedString,
+    IntoElement, ParentElement, PromptLevel, Rems, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window, div,
     prelude::*, rems,
 };
@@ -204,6 +204,50 @@ impl MessagesView {
         self.peer_typing = None;
         self.error = None;
         cx.notify();
+    }
+
+    /// Ask whether to delete the open conversation, then delete it
+    /// (`api::delete_conversation`) and go back to the list.
+    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(peer) = self.active.clone() else {
+            return;
+        };
+        let name = self.cache.read(cx).display_name(&peer);
+        let (delete, cancel) = (tr!("Delete"), tr!("Cancel"));
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &tr!("Delete this conversation?"),
+            Some(&tr!(
+                "Its messages are deleted from this device and from your other devices. \
+                 {name} keeps their copy. This cannot be undone.",
+                name = name
+            )),
+            &[delete.as_ref(), cancel.as_ref()],
+            cx,
+        );
+        let node = Node::global(cx);
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let target = peer.clone();
+            let result = node
+                .call(move |state| async move { api::delete_conversation(&state, target).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(_) => {
+                        if this.active.as_ref() == Some(&peer) {
+                            this.close(cx);
+                        }
+                    }
+                    Err(e) => this.error = Some(tr!("Deleting failed: {error}", error = e)),
+                }
+                this.reload_conversations(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Open the conversation with `peer` at its newest messages.
@@ -795,11 +839,20 @@ impl MessagesView {
                     .child(author("dm-peer", peer, cache))
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(short_id(peer).to_string()),
+                    )
+                    .child(
+                        Button::new("dm-delete")
+                            .label(tr!("Delete"))
+                            .ghost()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)),
+                            ),
                     ),
             )
             .child(thread)
@@ -1161,6 +1214,43 @@ mod tests {
         act(cx, window, |window, _| window.activate_window());
         wait_until(cx, |_| read_by_recipient(&peer, &tess, "Still there?"));
         assert_eq!(thread(&view, cx)[2], ("Still there?".into(), true));
+    }
+
+    #[gpui_kit::test]
+    fn a_deleted_conversation_leaves_the_list_and_the_device(cx: &mut TestAppContext) {
+        let (node, peer, window, view) = conversation(cx);
+        let to = node.pubkey();
+        peer.run(move |state| async move {
+            api::send_dm(&state, to, "Hi Tess".into(), None, None).await
+        });
+        wait_until(cx, |cx| thread(&view, cx).len() == 1);
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| view.conversations.len() == 1)
+        });
+
+        // Cancel keeps it.
+        click(window, "dm-delete", cx);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(thread(&view, cx).len(), 1);
+
+        click(window, "dm-delete", cx);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Delete");
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| {
+                view.active.is_none() && view.conversations.is_empty()
+            })
+        });
+        let conversations = node.run(|state| async move { api::get_conversations(&state).await });
+        assert!(conversations.is_empty());
+        // Bea keeps her copy.
+        let tess = node.pubkey();
+        let kept = peer.run(move |state| async move {
+            api::get_dm_messages(&state, tess, None, None, None).await
+        });
+        assert_eq!(kept.len(), 1);
     }
 
     #[gpui_kit::test]

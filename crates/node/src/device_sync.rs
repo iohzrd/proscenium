@@ -47,7 +47,7 @@ use protocol::{
     StoredMessage, Visibility, now_millis, short_id, verify_linked_devices_announcement,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
 /// Time limit for connecting and for opening or accepting a stream.
@@ -135,6 +135,9 @@ pub struct DeviceSyncStats {
     pub dms_imported: BTreeMap<Pubkey, Vec<StoredMessage>>,
     /// Own interactions deleted by tombstones from the other device.
     pub interactions_removed: u32,
+    /// The other users of the conversations that the other device's deletions deleted
+    /// from.
+    pub dms_deleted: BTreeSet<Pubkey>,
 }
 
 /// The other user of `message` if it is a valid message between `master_pubkey` and
@@ -173,6 +176,7 @@ fn frame_item_count(frame: &DeviceSyncFrame) -> usize {
         DeviceSyncFrame::FollowRequests(items) => items.len(),
         DeviceSyncFrame::DirectMessages(items) => items.len(),
         DeviceSyncFrame::InteractionTombstones(items) => items.len(),
+        DeviceSyncFrame::DmDeletions(items) => items.len(),
     }
 }
 
@@ -368,6 +372,12 @@ impl DeviceSync<'_> {
             .await?;
         }
 
+        // Few users delete many conversations, so all are sent each time.
+        let deletions = self.storage.get_dm_deletions(MAX_SYNC_TOMBSTONES).await?;
+        for chunk in deletions.chunks(TOMBSTONE_BATCH_SIZE) {
+            write_sync_frame(send, &DeviceSyncFrame::DmDeletions(chunk.to_vec())).await?;
+        }
+
         write_end_frame(send).await
     }
 
@@ -464,6 +474,17 @@ impl DeviceSync<'_> {
                         {
                             let peer = peer.clone();
                             stats.dms_imported.entry(peer).or_default().push(message);
+                        }
+                    }
+                }
+                DeviceSyncFrame::DmDeletions(deletions) => {
+                    for deletion in deletions {
+                        if self
+                            .storage
+                            .apply_dm_deletion(master_pubkey, &deletion)
+                            .await?
+                        {
+                            stats.dms_deleted.insert(deletion.peer);
                         }
                     }
                 }
@@ -589,8 +610,8 @@ impl DeviceSync<'_> {
 /// the user's posts are deleted, as `api::unfollow_user` does. If follows or follow
 /// requests were merged, a Private user's pending requests of followed users are approved
 /// (`approve_followed_requests`). Emits `AppEvent::FeedUpdated` if interactions or posts
-/// were removed, `AppEvent::DmSynced` for each conversation with imported direct
-/// messages, and `AppEvent::LinkedDevicesChanged` and broadcasts the device announcement
+/// were removed, `AppEvent::DmSynced` for each conversation with imported or deleted
+/// direct messages (without messages for a deletion), and `AppEvent::LinkedDevicesChanged` and broadcasts the device announcement
 /// if devices were added or removed.
 async fn after_sync(
     storage: &Storage,
@@ -625,6 +646,12 @@ async fn after_sync(
         host.emit(AppEvent::DmSynced {
             peer: peer.clone(),
             messages: messages.clone(),
+        });
+    }
+    for peer in &stats.dms_deleted {
+        host.emit(AppEvent::DmSynced {
+            peer: peer.clone(),
+            messages: Vec::new(),
         });
     }
     if stats.devices_added == 0 && stats.devices_removed == 0 {
@@ -1164,6 +1191,59 @@ mod tests {
                 .unwrap();
         }
         storage
+    }
+
+    #[tokio::test]
+    async fn a_deleted_conversation_is_deleted_on_the_other_device_and_not_sent_back() {
+        let master = [1u8; 32];
+        let (seed_a, seed_b) = (31u8, 32u8);
+        let id_a = shared_identity(master, seed_a);
+        let id_b = shared_identity(master, seed_b);
+        let me = id_a.read().await.master_pubkey.clone();
+        let peer = Pubkey::from(SecretKey::from_bytes(&[2u8; 32]).public());
+        let a = device_storage(seed_a, &[seed_b]).await;
+        let b = device_storage(seed_b, &[seed_a]).await;
+
+        // Both devices hold a message; A deletes the conversation. B then holds a newer
+        // message that A never saw.
+        let mut old = dm(&me, &peer, &peer, &me, "old");
+        old.timestamp = 1_000;
+        let mut newer = dm(&me, &peer, &me, &peer, "newer");
+        newer.timestamp = 2_000;
+        for storage in [&a, &b] {
+            assert!(storage.import_synced_dm(&peer, &old, true).await.unwrap());
+        }
+        assert_eq!(a.delete_conversation(&me, &peer).await.unwrap(), 1);
+        assert!(b.import_synced_dm(&peer, &newer, false).await.unwrap());
+
+        let (stats_b, stats_a) = run_sync(
+            (seed_a, a.clone(), id_a.clone()),
+            (seed_b, b.clone(), id_b.clone()),
+        )
+        .await;
+        let (stats_b, stats_a) = (stats_b.expect("requester"), stats_a.expect("responder"));
+
+        // B deleted the old message; A took only the newer one back.
+        let conversation = Storage::conversation_id(&me, &peer);
+        for storage in [&a, &b] {
+            let ids: Vec<Id> = storage
+                .get_dm_messages(&conversation, 10, None, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|m| m.id)
+                .collect();
+            assert_eq!(ids, vec![newer.id.clone()]);
+        }
+        assert!(stats_b.dms_deleted.contains(&peer));
+        assert!(stats_a.dms_deleted.is_empty());
+
+        // Once both hold the deletion, a second sync changes nothing.
+        let (stats_b, stats_a) =
+            run_sync((seed_a, a.clone(), id_a), (seed_b, b.clone(), id_b)).await;
+        let (stats_b, stats_a) = (stats_b.expect("requester"), stats_a.expect("responder"));
+        assert!(stats_b.dms_deleted.is_empty() && stats_a.dms_deleted.is_empty());
+        assert!(stats_b.dms_imported.is_empty() && stats_a.dms_imported.is_empty());
     }
 
     #[tokio::test]

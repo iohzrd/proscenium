@@ -5,8 +5,8 @@ use crate::signing::{
 };
 use crate::stage::StageTicket;
 use crate::types::{
-    BookmarkEntry, DeviceEntry, DeviceSyncVector, FollowEntry, FollowRequestEntry, Interaction,
-    ModerationEntry, Post, Profile, SocialGraphEntry,
+    BookmarkEntry, DeviceEntry, DeviceSyncVector, DmDeletion, FollowEntry, FollowRequestEntry,
+    Interaction, ModerationEntry, Post, Profile, SocialGraphEntry,
 };
 use crate::validation::is_recent_timestamp;
 use iroh::SecretKey;
@@ -457,6 +457,9 @@ pub enum DeviceSyncFrame {
     DirectMessages(Vec<StoredMessage>),
     /// Ids of deleted own interactions the receiver's vector does not list.
     InteractionTombstones(Vec<Id>),
+    /// The sender's deleted conversations, every one. Sent only if there is one, so a
+    /// device without this variant fails only once a conversation was deleted.
+    DmDeletions(Vec<DmDeletion>),
 }
 
 const FOLLOW_REQUEST_TAG: &str = "proscenium/follow-request/3";

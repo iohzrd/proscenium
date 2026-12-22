@@ -194,7 +194,9 @@ plays through a fakesink.
   sends the peer a typing signal at most every 3 seconds; the peer's signal shows "is
   typing..." for 4 seconds, or until their message arrives. An own message with no
   delivery acknowledgement 30 seconds after it was sent shows "failed, retry", which asks
-  the node to flush its outbox (one GPUI timer per waiting message).
+  the node to flush its outbox (one GPUI timer per waiting message). Delete in the
+  thread header asks first, then deletes the conversation from all of the user's devices
+  (`api::delete_conversation`) and goes back to the list.
 - `activity.rs`: the Activity page: mentions, likes, replies, quotes, new followers and
   follow requests, newest first, under filter buttons by kind. A row names its actor
   ("You" for the user), what they did and when, then the post it is about (the liked post
@@ -271,7 +273,7 @@ plays through a fakesink.
 - `report.rs`: the dialog that reports a post or a user to a discovery server
   (`api::send_report`): a reason out of `ReportReason::ALL` and nothing else, sent to the
   server chosen for links, else the first added, else the server the setup offers
-  (`api::report_server`). Once sent, the dialog offers Block and Block and delete posts.
+  (`api::report_server`). Once sent, the dialog offers Block and Block and delete.
   Report is offered only in the builds for Android and iOS, whose stores ask for it
   (`report::ON_THIS_PLATFORM`; the tests run it on desktop), and not while the own
   profile is Private and no server is added (`Cache::can_report`, worked out again when

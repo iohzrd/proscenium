@@ -1,6 +1,6 @@
 use crate::error::AppError;
 use crate::types::ConversationMeta;
-use protocol::{Id, MediaAttachment, Pubkey, StoredMessage};
+use protocol::{DmDeletion, Id, MediaAttachment, Pubkey, StoredMessage};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 
@@ -449,14 +449,23 @@ impl Storage {
     /// local user sent during device sync. `incoming` is true if `peer_pubkey` wrote it;
     /// `unread_count` grows by one only for an incoming message that is not read. An
     /// incoming message is subject to the stranger limits of `receive_dm_message`.
-    /// Returns false, and writes nothing, if a message with the same id is stored or the
-    /// limits refuse it.
+    /// Returns false, and writes nothing, if a message with the same id is stored, the
+    /// limits refuse it, or the user deleted the conversation after it
+    /// (`delete_conversation`).
     pub async fn import_synced_dm(
         &self,
         peer_pubkey: &Pubkey,
         message: &StoredMessage,
         incoming: bool,
     ) -> Result<bool, AppError> {
+        let deleted_through: Option<i64> =
+            sqlx::query_scalar("SELECT through FROM dm_deletions WHERE peer_pubkey = ?1")
+                .bind(peer_pubkey)
+                .fetch_optional(&self.pool)
+                .await?;
+        if deleted_through.is_some_and(|through| to_db_millis(message.timestamp) <= through) {
+            return Ok(false);
+        }
         let preview = crate::util::message_preview(&message.content);
         let unread = i64::from(incoming && !message.read);
         Ok(self
@@ -615,6 +624,179 @@ impl Storage {
         }
         super::peer_identities::delete_unreferenced_identities_tx(tx, &peers).await?;
         Ok(true)
+    }
+
+    /// Delete the conversation with `peer_pubkey`: every message stored in it, with the
+    /// queued sending of own ones, and the conversation itself. The deletion is recorded
+    /// up to the newest of those messages, so device sync neither stores them again nor
+    /// leaves them on the user's other devices (`apply_dm_deletion`); a later message
+    /// starts the conversation again. The media of the messages is released, and the
+    /// cached identity of the peer if nothing else refers to it. Returns the number of
+    /// messages deleted.
+    pub async fn delete_conversation(
+        &self,
+        me: &Pubkey,
+        peer_pubkey: &Pubkey,
+    ) -> Result<u64, AppError> {
+        let conv_id = Self::conversation_id(me, peer_pubkey);
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let newest: Option<i64> =
+            sqlx::query_scalar("SELECT MAX(timestamp) FROM dm_messages WHERE conversation_id = ?1")
+                .bind(&conv_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let deleted = match newest {
+            Some(through) => {
+                Self::delete_conversation_through_tx(&mut tx, &conv_id, peer_pubkey, through)
+                    .await?
+            }
+            None => {
+                sqlx::query("DELETE FROM dm_conversations WHERE conversation_id = ?1")
+                    .bind(&conv_id)
+                    .execute(&mut *tx)
+                    .await?;
+                super::peer_identities::delete_unreferenced_identities_tx(
+                    &mut tx,
+                    std::slice::from_ref(peer_pubkey),
+                )
+                .await?;
+                0
+            }
+        };
+        tx.commit().await?;
+        Ok(deleted)
+    }
+
+    /// Apply the deletion of a conversation that another device of the user made, unless a
+    /// deletion of the same conversation up to the same time or later is recorded. Returns
+    /// whether it was applied; it deleted the messages up to `deletion.through`.
+    pub async fn apply_dm_deletion(
+        &self,
+        me: &Pubkey,
+        deletion: &DmDeletion,
+    ) -> Result<bool, AppError> {
+        if deletion.peer == me {
+            return Ok(false);
+        }
+        let through = to_db_millis(deletion.through);
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let recorded: Option<i64> =
+            sqlx::query_scalar("SELECT through FROM dm_deletions WHERE peer_pubkey = ?1")
+                .bind(&deletion.peer)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if recorded.is_some_and(|recorded| recorded >= through) {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        let conv_id = Self::conversation_id(me, &deletion.peer);
+        Self::delete_conversation_through_tx(&mut tx, &conv_id, &deletion.peer, through).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Every recorded deletion of a conversation, newest first, at most `limit`.
+    pub async fn get_dm_deletions(&self, limit: usize) -> Result<Vec<DmDeletion>, AppError> {
+        let rows: Vec<(Pubkey, i64)> = sqlx::query_as(
+            "SELECT peer_pubkey, through FROM dm_deletions ORDER BY through DESC LIMIT ?1",
+        )
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(peer, through)| DmDeletion {
+                peer,
+                through: u64::try_from(through).unwrap_or(0),
+            })
+            .collect())
+    }
+
+    /// Delete the messages of conversation `conv_id` with `peer_pubkey` up to `through`
+    /// and their outbox entries, and record the deletion. The conversation row goes if no
+    /// message is left, or else follows the newest message left. Releases the media of
+    /// the deleted messages and, once the conversation row is gone, the cached identity
+    /// of the peer if nothing else refers to it. Returns the number of messages deleted.
+    async fn delete_conversation_through_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        conv_id: &str,
+        peer_pubkey: &Pubkey,
+        through: i64,
+    ) -> Result<u64, AppError> {
+        let media: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT json_extract(media.value, '$.hash')
+             FROM dm_messages, json_each(dm_messages.media_json) AS media
+             WHERE conversation_id = ?1 AND timestamp <= ?2
+             UNION
+             SELECT json_extract(media.value, '$.poster.hash')
+             FROM dm_messages, json_each(dm_messages.media_json) AS media
+             WHERE conversation_id = ?1 AND timestamp <= ?2",
+        )
+        .bind(conv_id)
+        .bind(through)
+        .fetch_all(&mut **tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM dm_outbox WHERE message_id IN
+                 (SELECT id FROM dm_messages WHERE conversation_id = ?1 AND timestamp <= ?2)",
+        )
+        .bind(conv_id)
+        .bind(through)
+        .execute(&mut **tx)
+        .await?;
+        let deleted =
+            sqlx::query("DELETE FROM dm_messages WHERE conversation_id = ?1 AND timestamp <= ?2")
+                .bind(conv_id)
+                .bind(through)
+                .execute(&mut **tx)
+                .await?
+                .rows_affected();
+        sqlx::query(
+            "INSERT INTO dm_deletions (peer_pubkey, through) VALUES (?1, ?2)
+             ON CONFLICT(peer_pubkey) DO UPDATE SET through = MAX(through, excluded.through)",
+        )
+        .bind(peer_pubkey)
+        .bind(through)
+        .execute(&mut **tx)
+        .await?;
+
+        let newest: Option<(String, i64)> = sqlx::query_as(
+            "SELECT content, timestamp FROM dm_messages WHERE conversation_id = ?1
+             ORDER BY timestamp DESC, id DESC LIMIT 1",
+        )
+        .bind(conv_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        match newest {
+            Some((content, timestamp)) => {
+                sqlx::query(
+                    "UPDATE dm_conversations SET last_message_at = ?2, last_message_preview = ?3,
+                         unread_count = (SELECT COUNT(*) FROM dm_messages
+                             WHERE conversation_id = ?1 AND from_pubkey = ?4 AND read = 0)
+                     WHERE conversation_id = ?1",
+                )
+                .bind(conv_id)
+                .bind(timestamp)
+                .bind(crate::util::message_preview(&content))
+                .bind(peer_pubkey)
+                .execute(&mut **tx)
+                .await?;
+            }
+            None => {
+                sqlx::query("DELETE FROM dm_conversations WHERE conversation_id = ?1")
+                    .bind(conv_id)
+                    .execute(&mut **tx)
+                    .await?;
+                super::peer_identities::delete_unreferenced_identities_tx(
+                    tx,
+                    std::slice::from_ref(peer_pubkey),
+                )
+                .await?;
+            }
+        }
+        let media: Vec<String> = media.into_iter().flatten().collect();
+        Self::mark_unreferenced_media_for_removal(tx, &media).await?;
+        Ok(deleted)
     }
 
     /// Ids of the newest `limit` messages by `(timestamp, id)`, newest first.

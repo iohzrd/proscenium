@@ -187,7 +187,7 @@ impl ReportView {
                     .map_err(|e| {
                         AppError::Other(
                             tr!(
-                                "the user is blocked, but their posts were not deleted: {error}",
+                                "the user is blocked, but their posts and messages were not deleted: {error}",
                                 error = e
                             )
                             .to_string(),
@@ -328,7 +328,7 @@ impl ReportView {
                     "You can also block {name}: their posts are hidden, and your devices stop \
                      exchanging content with them. With their posts, the media of those \
                      posts, their likes and their profile picture are deleted from this \
-                     device.",
+                     device, and your conversation with them from all your devices.",
                     name = self.name
                 )))
             })
@@ -357,7 +357,7 @@ impl ReportView {
                         )
                         .child(
                             Button::new("report-block-delete")
-                                .label(tr!("Block and delete posts"))
+                                .label(tr!("Block and delete"))
                                 .primary()
                                 .disabled(blocking)
                                 .on_click(

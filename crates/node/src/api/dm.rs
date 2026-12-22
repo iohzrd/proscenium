@@ -89,6 +89,24 @@ pub async fn get_dm_messages(
     Ok(msgs)
 }
 
+/// Delete the conversation with `peer_pubkey`: its messages, the sending of own messages
+/// not yet delivered, and its place in the list. The user's other devices delete the
+/// same messages at their next device sync, and do not send them back; the peer keeps
+/// their copy. A later message starts the conversation again. Returns the number of
+/// messages deleted.
+pub async fn delete_conversation(state: &Arc<AppState>, peer_pubkey: Pubkey) -> CmdResult<u64> {
+    let my_id = state.identity.read().await.master_pubkey.clone();
+    let deleted = state
+        .storage
+        .delete_conversation(&my_id, &peer_pubkey)
+        .await?;
+    log::info!(
+        "[dm-cmd] deleted the conversation with {}: {deleted} messages",
+        short_id(&peer_pubkey)
+    );
+    Ok(deleted)
+}
+
 pub async fn mark_dm_read(state: &Arc<AppState>, peer_pubkey: Pubkey) -> CmdResult<()> {
     let my_id = state.identity.read().await.master_pubkey.clone();
     state

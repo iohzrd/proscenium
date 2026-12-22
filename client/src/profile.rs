@@ -601,7 +601,7 @@ impl ProfileView {
             return;
         }
         let (block, block_and_delete, cancel) =
-            (tr!("Block"), tr!("Block and delete posts"), tr!("Cancel"));
+            (tr!("Block"), tr!("Block and delete"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Warning,
             &tr!("Block this user?"),
@@ -609,7 +609,8 @@ impl ProfileView {
                 tr!(
                     "Their posts are hidden, and your devices stop exchanging content with \
                      them. You can also delete from this device their posts, the media of \
-                     those posts, their likes and their profile picture."
+                     those posts, their likes and their profile picture, and from all your \
+                     devices your conversation with them."
                 )
                 .as_ref(),
             ),
@@ -645,7 +646,7 @@ impl ProfileView {
                     .map_err(|e| {
                         AppError::Other(
                             tr!(
-                                "the user is blocked, but their posts were not deleted: {error}",
+                                "the user is blocked, but their posts and messages were not deleted: {error}",
                                 error = e
                             )
                             .to_string(),
@@ -1753,7 +1754,7 @@ mod tests {
         wait_until(cx, |cx| has_avatar(cx));
         assert_eq!(blobs(&node), 1);
         // Asked to, it deletes the posts, and the media cleanup removes the avatar.
-        toggle_block(cx, Some("Block and delete posts"));
+        toggle_block(cx, Some("Block and delete"));
         assert!(!stored(&node));
         wait_until(cx, |cx| !has_avatar(cx));
         wait_until(cx, |_| blobs(&node) == 0);

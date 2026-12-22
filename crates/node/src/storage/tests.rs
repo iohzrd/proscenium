@@ -2017,6 +2017,76 @@ async fn synced_messages_count_as_unread_only_if_incoming_and_unread() {
 }
 
 #[tokio::test]
+async fn a_deleted_conversation_is_gone_and_its_messages_are_not_imported_again() {
+    let s = test_storage().await;
+    let me = pk("me");
+    let bob_conv = Storage::conversation_id(&me, &pk("bob"));
+    assert!(receive_message(&s, &id("m1"), &pk("bob"), "hi", 1000).await);
+    send_message(&s, &id("m2"), &pk("bob"), "queued", 2000, 0).await;
+    assert!(receive_message(&s, &id("c1"), &pk("carol"), "other", 1500).await);
+
+    assert_eq!(s.delete_conversation(&me, &pk("bob")).await.unwrap(), 2);
+    let convos = s.get_conversations().await.unwrap();
+    assert_eq!(convos.len(), 1);
+    assert_eq!(convos[0].peer_pubkey, pk("carol"));
+    assert!(s.get_outbox_payload(&id("m2")).await.unwrap().is_none());
+    assert_eq!(
+        s.get_dm_deletions(10).await.unwrap(),
+        vec![DmDeletion {
+            peer: pk("bob"),
+            through: 2000
+        }]
+    );
+
+    // A deleted message is not stored again from another device; a later one is.
+    let old = make_stored_message(&id("m1"), &bob_conv, &pk("bob"), &me, "hi", 1000);
+    assert!(!s.import_synced_dm(&pk("bob"), &old, true).await.unwrap());
+    let later = make_stored_message(&id("m3"), &bob_conv, &pk("bob"), &me, "later", 3000);
+    assert!(s.import_synced_dm(&pk("bob"), &later, true).await.unwrap());
+    // A message sent live after the deletion starts the conversation again too.
+    assert!(receive_message(&s, &id("m4"), &pk("bob"), "live", 4000).await);
+
+    // An older deletion from another device changes nothing; a newer one deletes up to
+    // its time, and the conversation follows the message left.
+    let deletion = |through| DmDeletion {
+        peer: pk("bob"),
+        through,
+    };
+    assert!(!s.apply_dm_deletion(&me, &deletion(1500)).await.unwrap());
+    assert!(s.apply_dm_deletion(&me, &deletion(3000)).await.unwrap());
+    let left = s.get_dm_messages(&bob_conv, 10, None, None).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, id("m4"));
+    let bob = s
+        .get_conversations()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.peer_pubkey == pk("bob"))
+        .unwrap();
+    assert_eq!(
+        (
+            bob.last_message_at,
+            bob.last_message_preview.as_str(),
+            bob.unread_count
+        ),
+        (4000, "live", 1)
+    );
+    // A deletion of the user's own conversation with themselves is ignored.
+    assert!(
+        !s.apply_dm_deletion(
+            &me,
+            &DmDeletion {
+                peer: me.clone(),
+                through: 9000
+            }
+        )
+        .await
+        .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn newest_dm_ids_and_lookup_by_id() {
     let s = test_storage().await;
     for (name, ts) in [("m1", 1000), ("m2", 3000), ("m3", 2000)] {

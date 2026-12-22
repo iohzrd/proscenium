@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-19
+Last updated: 2026-12-21
 
 This policy describes the data the Proscenium app processes, where that data is sent, and the choices you have. Proscenium is developed by an individual developer ("we", "us"). Contact: [CONTACT EMAIL].
 
@@ -44,7 +44,7 @@ When you delete a post or undo a like or repost, the app sends a signed deletion
 
 ## Direct messages
 
-Messages are sent over encrypted connections (QUIC with TLS 1.3) between your device and the recipient's devices, either directly or through a relay server that forwards the encrypted traffic and cannot read it. Messages are stored on the sender's and the recipient's devices. While the recipient's devices are offline, a message is kept in the outbox on your device. We do not receive or store messages.
+Messages are sent over encrypted connections (QUIC with TLS 1.3) between your device and the recipient's devices, either directly or through a relay server that forwards the encrypted traffic and cannot read it. Messages are stored on the sender's and the recipient's devices. Deleting a conversation deletes it from all your devices, and they keep a record of which other user it was with and up to when it was deleted; the other user keeps their copy. While the recipient's devices are offline, a message is kept in the outbox on your device. We do not receive or store messages.
 
 ## Calls and stages
 

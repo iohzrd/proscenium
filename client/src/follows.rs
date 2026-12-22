@@ -553,11 +553,12 @@ impl FollowsView {
         let (delete, cancel) = (tr!("Delete"), tr!("Cancel"));
         let answer = window.prompt(
             PromptLevel::Warning,
-            &tr!("Delete this user's posts?"),
+            &tr!("Delete this user's posts and messages?"),
             Some(
                 tr!(
                     "Their posts, the media of those posts, their likes and their profile \
-                     picture are deleted from this device."
+                     picture are deleted from this device, and your conversation with them \
+                     from all your devices."
                 )
                 .as_ref(),
             ),

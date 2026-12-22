@@ -69,17 +69,20 @@ pub async fn block_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> 
 
 /// Delete from this device what it stores of the blocked user `pubkey`: their posts with
 /// the notifications about them, their interactions, the media of those posts and their
-/// avatar. Media that something else stored uses is kept; the media cleanup removes the
-/// rest within seconds. Returns the number of posts deleted.
+/// avatar, and the conversation with them as `delete_conversation` does. Media that
+/// something else stored uses is kept; the media cleanup removes the rest within
+/// seconds. Returns the number of posts deleted.
 ///
 /// The user must be blocked: the posts of a followed user come back with the next sync.
-/// Only this device deletes: the block reaches the user's other devices, the deletion
-/// does not. After an unblock, the posts are fetched again once the user is followed.
+/// The block and the deletion of the conversation reach the user's other devices, the
+/// deletion of the posts does not. After an unblock, the posts are fetched again once
+/// the user is followed.
 pub async fn delete_blocked_user_content(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<u64> {
     if !state.storage.is_blocked(&pubkey).await? {
         return Err("only the content of a blocked user can be deleted".into());
     }
     let deleted = state.storage.delete_blocked_user_content(&pubkey).await?;
+    super::delete_conversation(state, pubkey).await?;
     log::info!("[moderation] deleted {deleted} posts of a blocked user");
     // The counts of posts the user interacted with change too.
     state.host.emit(AppEvent::FeedUpdated);
