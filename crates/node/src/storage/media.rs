@@ -99,11 +99,28 @@ impl Storage {
         Ok(marked)
     }
 
-    /// Forget the removal marks, once a cleanup removed their blobs.
-    pub async fn forget_media_removals(&self) -> Result<u64, AppError> {
-        let result = sqlx::query("DELETE FROM media_downloads WHERE downloaded_at < 0")
-            .execute(&self.pool)
+    /// The blobs marked for removal.
+    pub async fn media_removal_marks(&self) -> Result<Vec<BlobHash>, AppError> {
+        let hashes = sqlx::query_scalar("SELECT hash FROM media_downloads WHERE downloaded_at < 0")
+            .fetch_all(&self.pool)
             .await?;
+        Ok(hashes)
+    }
+
+    /// Forget the removal marks of `hashes`, which a cleanup read before it planned and
+    /// then removed. A mark made since stays for the next cleanup: its blob may have been
+    /// kept as a download.
+    pub async fn forget_media_removals(&self, hashes: &[BlobHash]) -> Result<u64, AppError> {
+        if hashes.is_empty() {
+            return Ok(0);
+        }
+        let result = sqlx::query(
+            "DELETE FROM media_downloads
+             WHERE downloaded_at < 0 AND hash IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(serde_json::to_string(hashes)?)
+        .execute(&self.pool)
+        .await?;
         Ok(result.rows_affected())
     }
 

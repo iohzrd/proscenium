@@ -1,4 +1,4 @@
-use super::AppState;
+use super::{AppState, ClientAddress};
 use crate::config::normalize_url;
 use crate::storage::{ChangeError, RegistrationChange, Rejection};
 use axum::extract::{DefaultBodyLimit, State};
@@ -10,6 +10,7 @@ use protocol::{
     is_recent_timestamp, verify_profile_update, verify_registration_signature,
 };
 use serde::Serialize;
+use tokio::time::Instant;
 
 /// Largest accepted request body. A profile update with every field at its maximum
 /// length and every character JSON-escaped is below this.
@@ -125,16 +126,54 @@ fn change_error(e: ChangeError) -> ApiError {
     }
 }
 
+/// Take one request of `limits.register_requests_per_address_per_hour` for `address`.
+fn check_request_rate(state: &AppState, address: ClientAddress) -> Result<(), ApiError> {
+    if state
+        .rate_limits
+        .register_requests
+        .try_acquire(address.0, Instant::now())
+    {
+        Ok(())
+    } else {
+        Err(reject(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many requests from this address; try again later",
+        ))
+    }
+}
+
+/// Register, or update an active registration. A request that would create or reactivate
+/// a registration is refused once `limits.registrations_per_address_per_day` were
+/// created from `address`; an active registration is updated regardless.
 async fn register(
     State(state): State<AppState>,
+    address: ClientAddress,
     Json(req): Json<RegistrationRequest>,
 ) -> Result<(StatusCode, Json<RegisterResponse>), ApiError> {
+    check_request_rate(&state, address)?;
     check_register_request(&req, &state.config.server.public_url)?;
+    let new_registrations = &state.rate_limits.new_registrations;
+    if !new_registrations.has_token(address.0, Instant::now()) {
+        let active = state
+            .storage
+            .is_registered(&req.master_pubkey)
+            .await
+            .map_err(|e| change_error(ChangeError::Storage(e)))?;
+        if !active {
+            return Err(reject(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many registrations from this address; try again tomorrow",
+            ));
+        }
+    }
     let outcome = state
         .ingestion
         .apply_registration_change(RegistrationChange::Register(&req))
         .await
         .map_err(change_error)?;
+    if !outcome.was_active {
+        new_registrations.try_acquire(address.0, Instant::now());
+    }
 
     let (status, message) = if outcome.was_active {
         (StatusCode::OK, "registration updated")
@@ -153,8 +192,10 @@ async fn register(
 
 async fn unregister(
     State(state): State<AppState>,
+    address: ClientAddress,
     Json(req): Json<RegistrationRequest>,
 ) -> Result<Json<MessageResponse>, ApiError> {
+    check_request_rate(&state, address)?;
     check_unregister_request(&req, &state.config.server.public_url)?;
     let message = match state
         .ingestion
@@ -173,8 +214,10 @@ async fn unregister(
 
 async fn update_profile(
     State(state): State<AppState>,
+    address: ClientAddress,
     Json(req): Json<ProfileUpdateRequest>,
 ) -> Result<Json<MessageResponse>, ApiError> {
+    check_request_rate(&state, address)?;
     check_profile_update_request(&req, &state.config.server.public_url)?;
     let outcome = state
         .ingestion

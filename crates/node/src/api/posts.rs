@@ -2,6 +2,7 @@ use super::page_cursor;
 use crate::constants::{DEFAULT_FEED_LIMIT, DEFAULT_REPLY_LIMIT};
 use crate::error::CmdResult;
 use crate::state::AppState;
+use crate::types::PostScope;
 use protocol::{
     Id, MediaAttachment, Post, Pubkey, Signature, now_millis, sign_delete_post, sign_post,
     validate_post,
@@ -201,15 +202,15 @@ pub async fn get_user_posts(
 /// Most words of a search; the words after them are left out.
 pub const MAX_SEARCH_WORDS: usize = 8;
 
-/// Search the posts stored on this device: the posts whose text contains every word of
-/// `query`, without regard to case, newest first. With `author`, only that user's
-/// posts. The posts of muted and blocked users are left out. A query without a word
-/// finds nothing.
+/// Search the posts stored on this device: the posts of `scope` whose text contains
+/// every word of `query`, without regard to case, newest first. The posts of muted and
+/// blocked users are left out. A query without a word finds nothing, except among the
+/// bookmarked posts, which it lists.
 /// `before` and `before_id` are the timestamp and id of the last post of the previous page.
 pub async fn search_posts(
     state: &Arc<AppState>,
     query: String,
-    author: Option<Pubkey>,
+    scope: PostScope,
     limit: Option<usize>,
     before: Option<u64>,
     before_id: Option<Id>,
@@ -224,7 +225,7 @@ pub async fn search_posts(
         .storage
         .search_posts(
             &words,
-            author.as_ref(),
+            &scope,
             limit.unwrap_or(DEFAULT_FEED_LIMIT),
             page_cursor(before, &before_id),
         )

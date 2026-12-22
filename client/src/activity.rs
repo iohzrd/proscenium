@@ -180,6 +180,7 @@ impl ActivityView {
         if !self.shown || !self.window_active || !self.loaded {
             return;
         }
+        crate::notifications::mentions_read(cx);
         let mark = Node::global(cx)
             .call(|state| async move { api::mark_notifications_read(&state).await });
         cx.spawn(async move |this, cx| {
@@ -419,6 +420,25 @@ impl ActivityView {
 
     fn has_more(&self) -> bool {
         !self.exhausted && !self.notifications.is_empty()
+    }
+
+    /// The ids of the posts shown on screen and around it, whose engagement is loaded
+    /// again after events (as `PostList::shown_ids`).
+    pub fn shown_post_ids(&self) -> Vec<Id> {
+        use crate::post_list::{SHOWN_AROUND, SHOWN_POSTS};
+        let top = self.list.logical_scroll_top().item_ix;
+        let start = top.saturating_sub(SHOWN_AROUND);
+        let end = (top + SHOWN_POSTS + SHOWN_AROUND).min(self.entries.len());
+        self.entries
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .flatten()
+            .filter_map(|id| self.notifications.iter().find(|n| n.id == *id))
+            .filter_map(shown_post)
+            .filter_map(|id| self.posts.get(id).cloned().flatten())
+            .flat_map(|post| std::iter::once(post.id).chain(post.quote_of))
+            .collect()
     }
 
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {

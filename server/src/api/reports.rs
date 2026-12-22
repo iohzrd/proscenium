@@ -1,13 +1,14 @@
 //! `POST /api/v1/reports`: a report of a user or a post to the operator. The report form
 //! of the web pages (`web::report`) stores reports through `store` too.
 
-use super::{AppState, internal_error};
+use super::{AppState, ClientAddress, internal_error};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use protocol::ReportRequest;
 use serde::Serialize;
+use tokio::time::Instant;
 
 /// The largest body of a report request, in bytes.
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
@@ -15,7 +16,8 @@ const MAX_REQUEST_BYTES: usize = 16 * 1024;
 /// Why a report was not stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportError {
-    /// `limits.max_reports_per_hour` reports were stored within the last hour.
+    /// `limits.max_reports_per_hour` reports were stored within the last hour, or
+    /// `limits.reports_per_address_per_hour` came from the client's address.
     TooMany,
     Internal,
 }
@@ -36,13 +38,21 @@ impl ReportError {
     }
 }
 
-/// Store `report`, which came in through `source` (`web` or `api`). Returns the report's
-/// id.
+/// Store `report`, which came in through `source` (`web` or `api`) from `address`.
+/// Returns the report's id.
 pub async fn store(
     state: &AppState,
+    address: ClientAddress,
     report: ReportRequest,
     source: &str,
 ) -> Result<i64, ReportError> {
+    if !state
+        .rate_limits
+        .reports
+        .try_acquire(address.0, Instant::now())
+    {
+        return Err(ReportError::TooMany);
+    }
     let stored = state
         .storage
         .insert_report(&report, source, state.config.limits.max_reports_per_hour)
@@ -67,9 +77,10 @@ struct Message {
 
 async fn report(
     State(state): State<AppState>,
+    address: ClientAddress,
     Json(request): Json<ReportRequest>,
 ) -> (StatusCode, Json<Message>) {
-    match store(&state, request, "api").await {
+    match store(&state, address, request, "api").await {
         Ok(_) => (
             StatusCode::CREATED,
             Json(Message {

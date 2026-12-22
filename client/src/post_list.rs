@@ -16,9 +16,9 @@ use std::collections::HashSet;
 /// A new page is wanted when the last visible post is this close to the end.
 const LOAD_MORE_THRESHOLD: usize = 5;
 /// Most posts a list shows at once: no card is shorter than a screen divided by this.
-const SHOWN_POSTS: usize = 30;
+pub const SHOWN_POSTS: usize = 30;
 /// Posts before and after the shown ones counted as shown (`PostList::shown_ids`).
-const SHOWN_AROUND: usize = 5;
+pub const SHOWN_AROUND: usize = 5;
 
 /// A view that shows a `PostList`.
 pub trait PostListOwner: Sized + 'static {
@@ -207,11 +207,13 @@ impl PostList {
         let top = self.list.logical_scroll_top().item_ix;
         let start = top.saturating_sub(SHOWN_AROUND);
         let end = (top + SHOWN_POSTS + SHOWN_AROUND).min(self.posts.len());
+        // A repost card shows the counts of the post it reposts, and a quote the quoted
+        // post's.
         self.posts
             .get(start..end)
             .unwrap_or_default()
             .iter()
-            .map(|post| post.id.clone())
+            .flat_map(|post| std::iter::once(post.id.clone()).chain(post.quote_of.clone()))
             .collect()
     }
 

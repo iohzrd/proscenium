@@ -142,6 +142,8 @@ plays through a fakesink.
   scroll position down past items inserted above it, which hides new posts even when the
   list is at the top, so the list scrolls back to the top after a change when it was
   there. Once the first post scrolls out of view a Top button appears over the list. The
+  feed says "Loading..." until its first page arrives, and if that cannot be read shows
+  the error with Retry, rather than an empty feed. The
   feed's Refresh button asks the node to sync every followed user (`api::sync_all_peers`),
   as do a timer every 10 minutes while the window is active and activating the window a
   minute or more after the last request; within 10 seconds of a request, Refresh only
@@ -198,7 +200,13 @@ plays through a fakesink.
   delivery acknowledgement 30 seconds after it was sent shows "failed, retry", which asks
   the node to flush its outbox (one GPUI timer per waiting message). Delete in the
   thread header asks first, then deletes the conversation from all of the user's devices
-  (`api::delete_conversation`) and goes back to the list.
+  (`api::delete_conversation`) and goes back to the list. A sent message is added to its
+  conversation only if that is still open once `api::send_dm` returns (it waits up to 10
+  seconds for a first delivery attempt); if sending fails, the text and attachments come
+  back to the input. Messages that device sync brings take their places in an open
+  conversation, which keeps its older pages and scroll position. Without an open
+  conversation, errors (a pubkey that is not one) show under the pubkey field, in the
+  narrow layout too, until the field changes.
 - `activity.rs`: the Activity page: mentions, likes, replies, quotes, new followers and
   follow requests, newest first, under filter buttons by kind. A row names its actor
   ("You" for the user), what they did and when, then the post it is about (the liked post
@@ -236,12 +244,15 @@ plays through a fakesink.
   the view keeps its window's handle so that this reload, started by navigation, can clear
   the search input.
 - `search.rs`: the Search page, opened with Search in the feed's header and left with
-  Back: a field, All posts and My posts tabs, and a `PostList` of the posts stored on the
-  device whose text contains every word typed (`api::search_posts`), newest first, with
+  Back: a field, All posts, My posts and Bookmarks tabs, and a `PostList` of the posts
+  stored on the device whose text contains every word typed (`api::search_posts` with a
+  `PostScope`), newest first, with
   older pages loaded as it scrolls. It searches on every change of the field; a counter
   drops the answers to earlier searches. The view lives as long as the app view, so the
   results and the scroll position are there after a post was opened from them. A post the
-  user deleted leaves the results, and a block or mute runs the search again.
+  user deleted leaves the results, and a block or mute runs the search again. Bookmarks
+  lists the bookmarked posts before anything is typed, the words typed narrowing them,
+  and lists them again each time the page opens.
 - `servers.rs`: the Servers page, opened from Discover while no server is added
   (`app::open_servers`, keeping the page to go back to): adding a server by URL (with a
   warning for `http://`), removing one (confirmed), and a server's details: its statistics
@@ -321,7 +332,8 @@ plays through a fakesink.
   you", unless the Activity page is shown in the active window. A newer message from the
   same peer replaces the older one's notification where the platform can (Android). The
   tag names what the notification is about, so a tap (`on_system_notification_response`)
-  opens the conversation or the post. On
+  opens the conversation or the post. A conversation read in the app, or the Activity page
+  read, dismisses the notifications shown for it. On
   Android it asks for `POST_NOTIFICATIONS` at startup, and once that is answered has the
   background service show its notification again, which Android dropped if it was posted
   before the user allowed notifications.
@@ -471,7 +483,9 @@ plays through a fakesink.
   four-module quiet zone. A test draws the runs into a bitmap and reads the link back with
   the scanner's decoder.
 - `profile_editor.rs`: the user's own profile, opened with Edit profile: an avatar picked
-  with `App::prompt_for_paths` (pictures only) or removed, display name and bio
+  with `App::prompt_for_paths` (pictures only; one larger than 512 px or 512 KB is fitted
+  to 512 px and encoded again, as PNG with transparency and else JPEG, an animated GIF
+  excepted) or removed, display name and bio
   (gpui-component `Input` and `Textarea`), and the Public, Listed or Private visibility,
   saved with `api::save_my_profile` once something changed. The same form, in its setup
   mode, creates the profile on the welcome page, with a switch that adds the default
@@ -567,7 +581,12 @@ plays through a fakesink.
 - `cache.rs`: profiles, the sizes of images whose blobs are stored, quoted posts, post
   counts and bookmark state, the users offered for mentions, and the media players by
   blob ticket, shared by all views; the post actions run here so every card of a post
-  updates.
+  updates. Avatars load as automatic downloads of at most 5 MB, not in the slots of the
+  downloads the user asks for. On each feed update, profiles that were not stored or
+  failed to load are asked for again, and avatars that failed to load are loaded again
+  at most every 2 minutes. The users offered for mentions are read again after a follow,
+  unfollow, block or mute. Reposts and quotes count the posts they show among the shown
+  posts whose engagement is reloaded, as do the Activity page's cards.
 
 ## Findings
 
@@ -703,6 +722,10 @@ Problems and gaps:
     scanner and the camera; and the camera closed while the app is in the background and
     opened again on its return. The picture in landscape is unchecked: the virtual scene
     turns with the emulated device and lost the poster.
+  - Configuration changes. The activity handles every configuration change itself
+    (`configChanges` in the manifest), including the language, font size and bold text,
+    and the SIM card: a recreated activity would end the process, as the platform quits
+    on Destroy.
   - Back. The fork hands Back to GPUI as the Escape key and leaves the app only when
     nothing consumed it. Targeting API 36, Android 16 sends predictive back to the
     activity instead of `KEYCODE_BACK` unless it opts out, which the client's manifest

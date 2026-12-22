@@ -130,6 +130,26 @@ impl Storage {
         Ok(exists)
     }
 
+    /// Which of `ids` of `author`'s posts have a stored tombstone.
+    pub async fn stored_post_tombstones(
+        &self,
+        author: &Pubkey,
+        ids: &[Id],
+    ) -> Result<std::collections::HashSet<Id>, AppError> {
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let stored: Vec<Id> = sqlx::query_scalar(
+            "SELECT t.id FROM post_tombstones t
+             WHERE t.author = ?1 AND t.id IN (SELECT value FROM json_each(?2))",
+        )
+        .bind(author)
+        .bind(serde_json::to_string(ids)?)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(stored.into_iter().collect())
+    }
+
     pub async fn count_post_tombstones(&self, author: &Pubkey) -> Result<u64, AppError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM post_tombstones WHERE author=?1")
             .bind(author)
@@ -601,6 +621,24 @@ mod tests {
         assert!(s.has_post(&pk("b"), &id("p1")).await.unwrap());
         assert_eq!(s.count_post_tombstones(&pk("a")).await.unwrap(), 0);
         assert_eq!(s.count_post_tombstones(&pk("b")).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_stored_tombstones_among_ids_are_found() {
+        let s = storage().await;
+        s.apply_post_tombstones(&pk("a"), &[tombstone(&id("p1"), &pk("a"))], 100, false)
+            .await
+            .unwrap();
+        let ids = [id("p1"), id("p2")];
+        let stored = s.stored_post_tombstones(&pk("a"), &ids).await.unwrap();
+        assert_eq!(stored, [id("p1")].into_iter().collect());
+        // Another author's id is not theirs.
+        assert!(
+            s.stored_post_tombstones(&pk("b"), &ids)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

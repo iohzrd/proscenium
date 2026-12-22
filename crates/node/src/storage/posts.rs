@@ -1,4 +1,5 @@
 use crate::error::AppError;
+use crate::types::PostScope;
 use protocol::{Id, MediaAttachment, Post, Pubkey, Signature};
 use sqlx::Row;
 
@@ -123,7 +124,8 @@ impl Storage {
     }
 
     /// Stored posts whose text contains every one of `words`, which are in lower case,
-    /// without regard to case; with `author`, only that user's posts. Without muted and
+    /// without regard to case, of `scope`: every post, one user's, or the bookmarked
+    /// ones, which are all listed when there is no word. Without muted and
     /// blocked authors, ordered by `(timestamp, id)` descending; `before` selects the
     /// rows after that position in this order. Fewer than `limit` posts are returned
     /// only when no more match.
@@ -134,36 +136,57 @@ impl Storage {
     pub async fn search_posts(
         &self,
         words: &[String],
-        author: Option<&Pubkey>,
+        scope: &PostScope,
         limit: usize,
         before: Option<Cursor<'_>>,
     ) -> Result<Vec<Post>, AppError> {
         let limit = limit.min(super::MAX_PAGE_SIZE);
-        if words.is_empty() || limit == 0 {
+        let bookmarked = *scope == PostScope::Bookmarked;
+        if (words.is_empty() && !bookmarked) || limit == 0 {
             return Ok(Vec::new());
         }
+        let author = match scope {
+            PostScope::Author(author) => Some(author),
+            PostScope::All | PostScope::Bookmarked => None,
+        };
         let patterns: Vec<String> = words
             .iter()
             .filter(|word| word.is_ascii())
             .map(|word| like_pattern(word))
             .collect();
         // ?1 and ?2: the position to read after; ?3: the batch size; ?4: the author.
-        let mut sql = format!(
-            "SELECT {POST_COLUMNS} FROM posts
-             WHERE content != '' AND {AUTHOR_NOT_HIDDEN}
-               AND (?1 IS NULL OR (timestamp, id) < (?1, ?2))"
-        );
+        // The query of the first batch, and of the later ones, which read on from the
+        // position (left out of the first rather than written `?1 IS NULL OR ...`, which
+        // SQLite cannot use the (timestamp, id) index for).
+        let mut filters = String::new();
+        if !words.is_empty() {
+            filters.push_str(" AND content != ''");
+        }
         if author.is_some() {
-            sql.push_str(" AND author = ?4");
+            filters.push_str(" AND author = ?4");
+        }
+        if bookmarked {
+            filters.push_str(" AND id IN (SELECT post_id FROM bookmarks WHERE state = 'active')");
         }
         for ix in 0..patterns.len() {
-            sql.push_str(&format!(" AND content LIKE ?{} ESCAPE '\\'", ix + 5));
+            filters.push_str(&format!(" AND content LIKE ?{} ESCAPE '\\'", ix + 5));
         }
-        sql.push_str(" ORDER BY timestamp DESC, id DESC LIMIT ?3");
+        let query_from = |position: &str| {
+            format!(
+                "SELECT {POST_COLUMNS} FROM posts
+                 WHERE {AUTHOR_NOT_HIDDEN}{position}{filters}
+                 ORDER BY timestamp DESC, id DESC LIMIT ?3"
+            )
+        };
+        let (first, next) = (
+            query_from(""),
+            query_from(" AND (timestamp, id) < (?1, ?2)"),
+        );
 
         let mut position = before.map(|(timestamp, id)| (timestamp, id.cloned()));
         let mut found = Vec::new();
         loop {
+            let sql = if position.is_some() { &next } else { &first };
             let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(
                     position

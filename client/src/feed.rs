@@ -7,7 +7,7 @@ use crate::post_list::{PostList, PostListOwner, load_related};
 use crate::translate::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Size, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Pixels, Render,
     ScrollEvent, ScrollSource, SharedString, Styled, Subscription, Task, TestSupportExt,
@@ -39,6 +39,10 @@ pub struct FeedView {
     cache: Entity<Cache>,
     loading: bool,
     exhausted: bool,
+    /// The newest page arrived since the list was last cleared.
+    loaded: bool,
+    /// Why the newest page could not be read, while none arrived.
+    load_error: Option<SharedString>,
     /// Counts reloads and cuts of the list, so that pages requested before one are dropped.
     generation: u64,
     syncing: bool,
@@ -75,6 +79,8 @@ impl FeedView {
             cache,
             loading: false,
             exhausted: false,
+            loaded: false,
+            load_error: None,
             generation: 0,
             syncing: false,
             last_sync_request: None,
@@ -106,6 +112,8 @@ impl FeedView {
         self.posts.clear();
         self.loading = false;
         self.exhausted = false;
+        self.loaded = false;
+        self.load_error = None;
         self.refresh(cx);
         cx.notify();
     }
@@ -123,6 +131,8 @@ impl FeedView {
                     if this.generation != generation {
                         return;
                     }
+                    this.loaded = true;
+                    this.load_error = None;
                     let merge = this.posts.merge_head(posts, limit);
                     if merge.every {
                         this.exhausted = true;
@@ -137,7 +147,16 @@ impl FeedView {
                     cx.notify();
                 });
             }
-            Err(e) => log::warn!("loading the feed: {e}"),
+            Err(e) => {
+                log::warn!("loading the feed: {e}");
+                let _ = this.update(cx, |this, cx| {
+                    if this.generation == generation && !this.loaded {
+                        this.load_error =
+                            Some(tr!("The feed could not be read: {error}", error = e));
+                        cx.notify();
+                    }
+                });
+            }
         })
         .detach();
     }
@@ -277,14 +296,33 @@ impl PostListOwner for FeedView {
 impl Render for FeedView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let body = if self.posts.is_empty() {
-            div()
+        let body = if !self.posts.is_empty() {
+            self.posts.element(cx)
+        } else if let Some(error) = self.load_error.clone() {
+            v_flex()
                 .p_4()
-                .text_color(theme.muted_foreground)
-                .child(tr!("No posts yet. Write the first one, or follow someone."))
+                .gap_2()
+                .items_start()
+                .child(div().text_color(theme.danger).child(error))
+                .child(
+                    Button::new("retry-feed")
+                        .label(tr!("Retry"))
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                )
                 .into_any_element()
         } else {
-            self.posts.element(cx)
+            div()
+                .id("feed-empty")
+                .test_support()
+                .p_4()
+                .text_color(theme.muted_foreground)
+                .child(if self.loaded {
+                    tr!("No posts yet. Write the first one, or follow someone.")
+                } else {
+                    tr!("Loading...")
+                })
+                .into_any_element()
         };
         let header = h_flex()
             .gap_3()

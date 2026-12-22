@@ -8,6 +8,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 
 /**
  * System notifications for the native side ({@code notifications.rs}), one per tag: a
@@ -51,8 +52,13 @@ public final class GpuiNotifications {
                 .setAction(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER)
                 .putExtra(EXTRA_TAG, tag);
-        // Pending intents that differ only in their extras are one: the request code
-        // keeps each tag's apart.
+        // Pending intents that differ only in their extras are one, and one posted later
+        // would replace the earlier one's tag: the identifier keeps each tag's apart
+        // (from Android 10), and before it the request code does, unless two tags hash
+        // alike. Not the data URI, which the app reads as a link that was opened.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            open.setIdentifier(tag);
+        }
         PendingIntent onTap = PendingIntent.getActivity(activity, tag.hashCode(), open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification notification = new Notification.Builder(activity, CHANNEL_ID)

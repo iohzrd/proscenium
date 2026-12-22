@@ -293,13 +293,17 @@ impl Storage {
         cursor: Option<&(u64, Id)>,
     ) -> Result<Vec<Interaction>, AppError> {
         // Read from the (author, timestamp, id) index from the cursor on: no rows of the
-        // previous pages are read again.
-        let sql = format!(
-            "SELECT {INTERACTION_COLUMNS} FROM interactions
-             WHERE author=?1 AND (?2 IS NULL OR timestamp > ?2)
-               AND (?3 IS NULL OR (timestamp, id) > (?3, ?4))
-             ORDER BY timestamp ASC, id ASC LIMIT ?5"
-        );
+        // previous pages are read again. The conditions are left out rather than written
+        // as `?n IS NULL OR ...`, which SQLite cannot use the index for. A parameter the
+        // text leaves out is bound all the same, below the highest one.
+        let mut sql = format!("SELECT {INTERACTION_COLUMNS} FROM interactions WHERE author=?1");
+        if after_ts.is_some() {
+            sql.push_str(" AND timestamp > ?2");
+        }
+        if cursor.is_some() {
+            sql.push_str(" AND (timestamp, id) > (?3, ?4)");
+        }
+        sql.push_str(" ORDER BY timestamp ASC, id ASC LIMIT ?5");
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(author)
             .bind(after_ts.map(sql_timestamp))

@@ -25,8 +25,15 @@ const SUMMARY_TIMEOUT: Duration = Duration::from_secs(15);
 const ID_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Time allowed to receive one frame.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
-/// Time allowed for one sync from connect to the last frame.
-const SYNC_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
+/// Time allowed for one sync from connect to the last frame. A sync that exceeds it
+/// counts as failed.
+const SYNC_TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
+/// Time the frames of one sync may take before `MIN_SYNC_BYTES_PER_SEC` applies.
+const SYNC_PROGRESS_GRACE: Duration = Duration::from_secs(30);
+/// Lowest average rate of frame bytes after `SYNC_PROGRESS_GRACE`. A responder that
+/// sends slower fails the sync, so it does not hold a sync permit for
+/// `SYNC_TOTAL_TIMEOUT` by sending small frames slowly.
+const MIN_SYNC_BYTES_PER_SEC: u64 = 16 * 1024;
 const MAX_SUMMARY_BYTES: usize = 64 * 1024;
 /// Data frames accepted in one sync.
 const MAX_SYNC_FRAMES: usize = 2_000;
@@ -117,7 +124,23 @@ pub struct SyncStats {
     /// Items not stored: wrong author, failed validation or signature, or over a limit.
     pub rejected: usize,
     received_posts: usize,
+    received_interactions: usize,
     received_tombstones: usize,
+}
+
+/// The time by which the frames of a sync whose frame phase started at `started` must
+/// have delivered more than `received_bytes`: `SYNC_PROGRESS_GRACE`, plus one second per
+/// `MIN_SYNC_BYTES_PER_SEC` bytes received.
+pub(crate) fn progress_deadline(started: Instant, received_bytes: u64) -> Instant {
+    let earned = Duration::from_secs_f64(received_bytes as f64 / MIN_SYNC_BYTES_PER_SEC as f64);
+    started + SYNC_PROGRESS_GRACE + earned.min(SYNC_TOTAL_TIMEOUT)
+}
+
+/// Interactions accepted in one sync for a limit of `max_per_user` stored per user: a
+/// complete interaction set holds the stored ones and those made since, which can at
+/// most double it.
+fn max_sync_interactions(max_per_user: u32) -> usize {
+    (max_per_user as usize).saturating_mul(2)
 }
 
 /// Entry in `IngestionManager::syncing`; removed when dropped.
@@ -391,13 +414,27 @@ impl IngestionManager {
         let mut received_interaction_ids: Vec<Id> = Vec::new();
 
         let (mut frames, mut empty_frames) = (0usize, 0usize);
+        let started = Instant::now();
+        let mut received_bytes = 0u64;
         loop {
-            let frame = timeout(FRAME_TIMEOUT, read_frame(&mut recv, MAX_FRAME_SIZE))
+            let progress_until = progress_deadline(started, received_bytes);
+            let frame_until = (Instant::now() + FRAME_TIMEOUT).min(progress_until);
+            let frame = tokio::time::timeout_at(frame_until, read_frame(&mut recv, MAX_FRAME_SIZE))
                 .await
-                .map_err(|_| anyhow::anyhow!("no frame within {}s", FRAME_TIMEOUT.as_secs()))??;
+                .map_err(|_| {
+                    if frame_until == progress_until {
+                        anyhow::anyhow!(
+                            "peer sent less than {} KiB/s",
+                            MIN_SYNC_BYTES_PER_SEC / 1024
+                        )
+                    } else {
+                        anyhow::anyhow!("no frame within {}s", FRAME_TIMEOUT.as_secs())
+                    }
+                })??;
             let Some(frame) = frame else {
                 break;
             };
+            received_bytes = received_bytes.saturating_add(frame.len() as u64);
             let frame = protocol::from_wire::<SyncFrame>(&frame)?;
             frames += 1;
             let items = match &frame {
@@ -496,13 +533,21 @@ impl IngestionManager {
         Ok(())
     }
 
-    /// Verify the interactions of one frame and insert them.
+    /// Verify the interactions of one frame and insert them. Fails once more than
+    /// `max_sync_interactions` interactions were received in the sync.
     async fn store_synced_interactions(
         &self,
         pubkey: &Pubkey,
         interactions: Vec<Interaction>,
         stats: &mut SyncStats,
     ) -> anyhow::Result<()> {
+        let max = max_sync_interactions(self.limits.max_interactions_per_user);
+        stats.received_interactions = stats
+            .received_interactions
+            .saturating_add(interactions.len());
+        if stats.received_interactions > max {
+            anyhow::bail!("peer sent more than {max} interactions");
+        }
         let received = interactions.len();
         let verified = retain_valid(interactions, |interaction| {
             self.check_interaction_fields(interaction, pubkey).is_ok()
@@ -510,7 +555,9 @@ impl IngestionManager {
         })
         .await;
         stats.rejected += received - verified.len();
-        stats.interactions += self.storage.insert_interactions(pubkey, &verified).await?;
+        let count = self.storage.insert_interactions(pubkey, &verified).await?;
+        stats.interactions += count.stored;
+        stats.rejected += count.over_limit;
         Ok(())
     }
 }
@@ -543,5 +590,45 @@ mod tests {
 
         health.record(SyncOutcome::Completed, t0, BASE);
         assert!(health.is_due(t0));
+    }
+
+    #[test]
+    fn a_sync_must_keep_a_minimum_rate_after_the_grace_period() {
+        let t0 = Instant::now();
+        assert_eq!(progress_deadline(t0, 0), t0 + SYNC_PROGRESS_GRACE);
+        // Each `MIN_SYNC_BYTES_PER_SEC` bytes earn one second.
+        assert_eq!(
+            progress_deadline(t0, 10 * MIN_SYNC_BYTES_PER_SEC),
+            t0 + SYNC_PROGRESS_GRACE + Duration::from_secs(10)
+        );
+        // One small frame per `FRAME_TIMEOUT` falls behind within the grace period plus
+        // a few frames.
+        let mut received = 0;
+        let mut now = t0;
+        let mut frames = 0;
+        while now < progress_deadline(t0, received) {
+            now += FRAME_TIMEOUT - Duration::from_secs(1);
+            received += 1024;
+            frames += 1;
+        }
+        assert!(frames <= 2, "a slow responder sent {frames} frames");
+        assert!(progress_deadline(t0, u64::MAX) <= t0 + SYNC_PROGRESS_GRACE + SYNC_TOTAL_TIMEOUT);
+    }
+
+    #[test]
+    fn a_sync_may_send_up_to_twice_the_interaction_limit() {
+        assert_eq!(max_sync_interactions(50_000), 100_000);
+        assert_eq!(max_sync_interactions(u32::MAX), 2 * u32::MAX as usize);
+    }
+
+    #[test]
+    fn a_second_sync_of_a_user_is_skipped_while_one_is_queued_or_running() {
+        let syncing = Mutex::new(HashSet::new());
+        let pubkey = crate::test_util::TestUser::new(1).master_pubkey;
+        let slot = SyncSlot::acquire(&syncing, &pubkey);
+        assert!(slot.is_some());
+        assert!(SyncSlot::acquire(&syncing, &pubkey).is_none());
+        drop(slot);
+        assert!(SyncSlot::acquire(&syncing, &pubkey).is_some());
     }
 }

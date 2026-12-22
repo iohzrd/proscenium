@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 
 #[derive(Debug, Deserialize)]
@@ -35,6 +36,11 @@ pub struct ServerConfig {
     /// place of `[CONTACT EMAIL]`.
     #[serde(default)]
     pub contact: Option<String>,
+    /// Addresses of reverse proxies whose `X-Forwarded-For` header names the client. A
+    /// request from another address is counted for its own address, whatever its headers
+    /// say. The default trusts a proxy on the same host (`127.0.0.1` and `::1`).
+    #[serde(default = "default_trusted_proxies")]
+    pub trusted_proxies: Vec<IpAddr>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,6 +52,15 @@ pub struct LimitsConfig {
     /// Maximum number of posts stored per user.
     #[serde(default = "default_max_posts")]
     pub max_posts_per_user: u32,
+    /// Maximum number of interactions stored per user. Above it the oldest are deleted.
+    #[serde(default = "default_max_interactions")]
+    pub max_interactions_per_user: u32,
+    /// Maximum number of post deletions, and of interaction deletions, stored per user.
+    /// Above it the oldest are deleted, and a post or interaction they named can be stored
+    /// again. A sync sends at most the newest 10,000 deletions; a lower value makes the
+    /// syncs of a user with more deletions send them every time.
+    #[serde(default = "default_max_tombstones")]
+    pub max_tombstones_per_user: u32,
     /// How long to keep posts and interactions (in days). 0 means keep forever.
     #[serde(default)]
     pub retention_days: u64,
@@ -61,6 +76,18 @@ pub struct LimitsConfig {
     /// reports API together. 0 closes both.
     #[serde(default = "default_max_reports")]
     pub max_reports_per_hour: u32,
+    /// Requests to `/api/v1/register` (all three methods) accepted from one client
+    /// address within an hour. 0 means no limit per address.
+    #[serde(default = "default_register_requests_per_address")]
+    pub register_requests_per_address_per_hour: u32,
+    /// Registrations created or reactivated from one client address within a day. 0
+    /// means no limit per address.
+    #[serde(default = "default_registrations_per_address")]
+    pub registrations_per_address_per_day: u32,
+    /// Reports accepted from one client address within an hour, from the report form and
+    /// the reports API together. 0 means no limit per address.
+    #[serde(default = "default_reports_per_address")]
+    pub reports_per_address_per_hour: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,6 +164,12 @@ fn default_data_dir() -> PathBuf {
 fn default_true() -> bool {
     true
 }
+fn default_trusted_proxies() -> Vec<IpAddr> {
+    vec![
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+    ]
+}
 fn default_max_users() -> u32 {
     10_000
 }
@@ -145,6 +178,21 @@ fn default_registration_expiry_days() -> u64 {
 }
 fn default_max_posts() -> u32 {
     10000
+}
+fn default_max_interactions() -> u32 {
+    50_000
+}
+fn default_max_tombstones() -> u32 {
+    protocol::MAX_SYNC_TOMBSTONES as u32
+}
+fn default_register_requests_per_address() -> u32 {
+    60
+}
+fn default_registrations_per_address() -> u32 {
+    20
+}
+fn default_reports_per_address() -> u32 {
+    10
 }
 fn default_max_requests() -> usize {
     256
@@ -170,10 +218,15 @@ impl Default for LimitsConfig {
         Self {
             max_registered_users: default_max_users(),
             max_posts_per_user: default_max_posts(),
+            max_interactions_per_user: default_max_interactions(),
+            max_tombstones_per_user: default_max_tombstones(),
             retention_days: 0,
             registration_expiry_days: default_registration_expiry_days(),
             max_concurrent_requests: default_max_requests(),
             max_reports_per_hour: default_max_reports(),
+            register_requests_per_address_per_hour: default_register_requests_per_address(),
+            registrations_per_address_per_day: default_registrations_per_address(),
+            reports_per_address_per_hour: default_reports_per_address(),
         }
     }
 }
@@ -284,6 +337,31 @@ mod tests {
         assert_eq!(config.server.public_url, "https://example.test");
         assert_eq!(config.limits.max_registered_users, 10_000);
         assert_eq!(config.limits.registration_expiry_days, 30);
+        assert_eq!(config.limits.max_interactions_per_user, 50_000);
+        assert_eq!(config.limits.max_tombstones_per_user, 10_000);
+        assert_eq!(config.server.trusted_proxies.len(), 2);
+    }
+
+    #[test]
+    fn trusted_proxies_are_addresses() {
+        let doc =
+            "[server]\npublic_url = \"https://example.test\"\ntrusted_proxies = [\"10.0.0.2\"]\n";
+        let config = Config::parse(doc).unwrap();
+        assert_eq!(
+            config.server.trusted_proxies,
+            vec!["10.0.0.2".parse::<IpAddr>().unwrap()]
+        );
+        let doc =
+            "[server]\npublic_url = \"https://example.test\"\ntrusted_proxies = [\"proxy\"]\n";
+        assert!(Config::parse(doc).is_err());
+        let doc = "[server]\npublic_url = \"https://example.test\"\ntrusted_proxies = []\n";
+        assert!(
+            Config::parse(doc)
+                .unwrap()
+                .server
+                .trusted_proxies
+                .is_empty()
+        );
     }
 
     #[test]

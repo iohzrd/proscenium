@@ -64,8 +64,10 @@ impl TestApp {
             .media
             .enabled
             .then(|| MediaFiles::open(&data_dir).unwrap());
+        let rate_limits = Arc::new(crate::api::RateLimits::new(&config.limits));
         let router = build_router(AppState {
             storage: storage.clone(),
+            rate_limits,
             config: Arc::new(config),
             ingestion: manager.clone(),
             media: media.clone(),
@@ -107,6 +109,33 @@ impl TestApp {
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(serde_json::to_vec(body).unwrap()))
             .unwrap();
+        self.send(request).await
+    }
+
+    /// Send `body` as JSON over a connection from `peer`, with an `X-Forwarded-For`
+    /// header if `forwarded` is given.
+    async fn send_json_from(
+        &self,
+        method: Method,
+        path: &str,
+        body: &impl Serialize,
+        peer: &str,
+        forwarded: Option<&str>,
+    ) -> Reply {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(forwarded) = forwarded {
+            request = request.header("x-forwarded-for", forwarded);
+        }
+        let mut request = request
+            .body(Body::from(serde_json::to_vec(body).unwrap()))
+            .unwrap();
+        let peer: std::net::SocketAddr = peer.parse().unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
         self.send(request).await
     }
 
@@ -910,5 +939,151 @@ async fn pages_show_fetched_media_and_threads() {
     let page = app.get(&post_path).await;
     assert!(page.body.contains("cat.png") && !page.body.contains("<img"));
     assert_eq!(app.get(&media_path).await.status, StatusCode::NOT_FOUND);
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn registration_and_reports_are_limited_per_client_address() {
+    let app = TestApp::new(
+        "[limits]\nregister_requests_per_address_per_hour = 4\n\
+         registrations_per_address_per_day = 2\nreports_per_address_per_hour = 1\n",
+    )
+    .await;
+    let now = now_millis();
+    let users: Vec<TestUser> = (1..=6).map(TestUser::new).collect();
+    let register =
+        |user: &TestUser, timestamp| user.registration(URL, timestamp, Visibility::Public, None);
+    const A: &str = "198.51.100.1:5000";
+    const B: &str = "198.51.100.2:5000";
+    const PROXY: &str = "127.0.0.1:40000";
+
+    // Two new registrations a day from one address; a third is refused, an update of an
+    // active one is not.
+    for user in &users[..2] {
+        let reply = app
+            .send_json_from(Method::POST, REGISTER, &register(user, now), A, None)
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    }
+    let reply = app
+        .send_json_from(Method::POST, REGISTER, &register(&users[2], now), A, None)
+        .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        reply.body
+    );
+    let reply = app
+        .send_json_from(
+            Method::POST,
+            REGISTER,
+            &register(&users[0], now + 1),
+            A,
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    // Four requests an hour from one address, of any kind.
+    let reply = app
+        .send_json_from(
+            Method::POST,
+            REGISTER,
+            &register(&users[0], now + 2),
+            A,
+            None,
+        )
+        .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.json()["message"]
+            .as_str()
+            .unwrap()
+            .contains("too many requests")
+    );
+
+    // Another address has its own limits.
+    let reply = app
+        .send_json_from(Method::POST, REGISTER, &register(&users[2], now), B, None)
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+
+    // Through the proxy on the same host the address it names is counted.
+    let reply = app
+        .send_json_from(
+            Method::POST,
+            REGISTER,
+            &register(&users[3], now),
+            PROXY,
+            Some("198.51.100.1"),
+        )
+        .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        reply.body
+    );
+    let reply = app
+        .send_json_from(
+            Method::POST,
+            REGISTER,
+            &register(&users[3], now),
+            PROXY,
+            Some("198.51.100.1, 198.51.100.3"),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    // A client that is not a trusted proxy cannot name another address.
+    let reply = app
+        .send_json_from(
+            Method::POST,
+            REGISTER,
+            &register(&users[4], now),
+            A,
+            Some("198.51.100.4"),
+        )
+        .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        reply.body
+    );
+    assert!(
+        !app.storage
+            .is_registered(&users[4].master_pubkey)
+            .await
+            .unwrap()
+    );
+
+    // One report an hour from one address, through the API or the form.
+    let target = users[5].master_pubkey.to_string();
+    let report = serde_json::json!({ "target": target, "reason": "spam" });
+    const REPORTS: &str = "/api/v1/reports";
+    let reply = app
+        .send_json_from(Method::POST, REPORTS, &report, A, None)
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    let reply = app
+        .send_json_from(Method::POST, REPORTS, &report, A, None)
+        .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        reply.body
+    );
+    let reply = app
+        .send_json_from(Method::POST, REPORTS, &report, B, None)
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    assert_eq!(app.storage.list_reports(false).await.unwrap().len(), 2);
+
     app.shutdown().await;
 }

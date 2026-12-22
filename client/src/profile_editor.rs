@@ -24,6 +24,73 @@ pub enum EditorEvent {
 }
 
 /// The choices of who sees the user's posts.
+/// The side, in pixels, an avatar is fitted to before it is added: twice the largest box
+/// the app shows one in, for high-density displays.
+const AVATAR_SIDE: u32 = 512;
+/// An avatar picture of at most this many bytes that fits `AVATAR_SIDE` is added as it is.
+const AVATAR_KEPT_BYTES: usize = 512 * 1024;
+
+/// The picture `bytes` fitted to `AVATAR_SIDE` and encoded again, PNG when it has
+/// transparency and else JPEG, with its file extension; `None` when it is added as it is
+/// (small enough already, or not a picture this can decode, such as an animated one it
+/// would stop).
+fn fit_avatar(bytes: &[u8]) -> Option<(Vec<u8>, &'static str)> {
+    let format = image::guess_format(bytes).ok()?;
+    if format == image::ImageFormat::Gif {
+        return None;
+    }
+    let picture = image::load_from_memory_with_format(bytes, format).ok()?;
+    let fits = picture.width() <= AVATAR_SIDE && picture.height() <= AVATAR_SIDE;
+    if fits && bytes.len() <= AVATAR_KEPT_BYTES {
+        return None;
+    }
+    let picture = if fits {
+        picture
+    } else {
+        picture.resize(
+            AVATAR_SIDE,
+            AVATAR_SIDE,
+            image::imageops::FilterType::Triangle,
+        )
+    };
+    let mut out = Vec::new();
+    if picture.color().has_alpha() {
+        picture
+            .to_rgba8()
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .ok()?;
+        Some((out, "png"))
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+            .encode_image(&picture.to_rgb8())
+            .ok()?;
+        Some((out, "jpg"))
+    }
+}
+
+/// Add the avatar picture at `path`, fitted first (`fit_avatar`).
+async fn add_avatar(
+    state: &std::sync::Arc<node::AppState>,
+    path: &std::path::Path,
+) -> node::error::CmdResult<protocol::MediaAttachment> {
+    let read = tokio::fs::read(path).await;
+    let fitted = match read {
+        Ok(bytes) => tokio::task::spawn_blocking(move || fit_avatar(&bytes))
+            .await
+            .ok()
+            .flatten(),
+        Err(_) => None,
+    };
+    let Some((bytes, extension)) = fitted else {
+        return api::add_blob_from_file(state, path).await;
+    };
+    let other = |e: std::io::Error| node::error::AppError::Other(e.to_string());
+    let dir = tempfile::tempdir().map_err(other)?;
+    let fitted = dir.path().join(format!("avatar.{extension}"));
+    tokio::fs::write(&fitted, &bytes).await.map_err(other)?;
+    api::add_blob_from_file(state, &fitted).await
+}
+
 const VISIBILITIES: [(Visibility, &str, &str); 3] = [
     (
         Visibility::Public,
@@ -225,7 +292,7 @@ impl ProfileEditor {
             let added = node
                 .call({
                     let path = path.clone();
-                    move |state| async move { api::add_blob_from_file(&state, &path).await }
+                    move |state| async move { add_avatar(&state, &path).await }
                 })
                 .await;
             remove_picked_copy(path, cx.background_executor());
@@ -647,5 +714,40 @@ mod tests {
             .expect("a stored profile");
         assert_eq!(saved.avatar_hash, None);
         assert_eq!(saved.display_name, "Tess Two");
+    }
+
+    #[test]
+    fn a_large_avatar_is_fitted_and_a_small_one_kept() {
+        let encode = |picture: image::DynamicImage, format| {
+            let mut bytes = Vec::new();
+            picture
+                .write_to(&mut std::io::Cursor::new(&mut bytes), format)
+                .unwrap();
+            bytes
+        };
+        let opaque = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            2000,
+            1000,
+            image::Rgb([200, 20, 20]),
+        ));
+        let (fitted, extension) =
+            fit_avatar(&encode(opaque, image::ImageFormat::Png)).expect("fitted");
+        assert_eq!(extension, "jpg");
+        let fitted = image::load_from_memory(&fitted).unwrap();
+        assert_eq!((fitted.width(), fitted.height()), (512, 256));
+
+        // Transparency stays.
+        let clear = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            1024,
+            1024,
+            image::Rgba([0, 0, 0, 0]),
+        ));
+        let (_, extension) = fit_avatar(&encode(clear, image::ImageFormat::Png)).unwrap();
+        assert_eq!(extension, "png");
+
+        // A small picture is added as it is, and so is what is not a picture.
+        let small = image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64));
+        assert!(fit_avatar(&encode(small, image::ImageFormat::Png)).is_none());
+        assert!(fit_avatar(b"not a picture").is_none());
     }
 }

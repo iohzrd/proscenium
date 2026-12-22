@@ -187,6 +187,9 @@ pub fn load_held_pictures(cx: &mut App) {
 /// of the search.
 pub fn reload_feed(cx: &mut App) {
     navigate(cx, |app, cx| {
+        // Called after a follow, unfollow, block or mute: the users offered for mentions
+        // are the follows and followers.
+        app.load_mention_users(cx);
         app.feed.update(cx, |feed, cx| feed.reload(cx));
         app.search.update(cx, |search, cx| search.search(cx));
     });
@@ -250,6 +253,8 @@ pub fn post_deleted(id: Id, cx: &mut App) {
         });
         app.activity
             .update(cx, |activity, cx| activity.post_deleted(&id, cx));
+        app.cache
+            .update(cx, |cache, cx| cache.post_deleted(&id, cx));
     });
 }
 
@@ -812,6 +817,7 @@ impl AppView {
             Page::Search => self.search.read(cx).posts().shown_ids(),
             Page::Profile(profile) => profile.read(cx).posts().shown_ids(),
             Page::Thread(thread) => thread.read(cx).posts().shown_ids(),
+            Page::Activity => self.activity.read(cx).shown_post_ids(),
             _ => Vec::new(),
         }
     }
@@ -897,9 +903,9 @@ impl AppView {
                     profile.update(cx, |profile, cx| profile.access_changed(&pubkey, cx));
                 }
             }
-            AppEvent::DmSynced { peer, .. } => {
+            AppEvent::DmSynced { peer, messages } => {
                 self.messages
-                    .update(cx, |messages, cx| messages.on_synced(peer, cx));
+                    .update(cx, |m, cx| m.on_synced(peer, messages, cx));
             }
             AppEvent::CallState(event) => self.on_call(event, cx),
             AppEvent::Stage(event) => self.stage.update(cx, |stage, cx| stage.apply(event, cx)),

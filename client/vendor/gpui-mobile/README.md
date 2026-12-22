@@ -76,8 +76,8 @@ permission request that does not block the event loop), so the copy stays.
   Default) with the app's drawable `ic_notification`, or the system's info icon if the
   app has none, and a tap reopens the app and is reported to
   `on_system_notification_response` with the tag: the tap's intent carries it as the
-  extra `dev.gpui.mobile.NOTIFICATION_TAG` (each tag its own request code, so pending
-  intents of different tags stay apart), which `GpuiActivity.onNewIntent` passes to
+  extra `dev.gpui.mobile.NOTIFICATION_TAG` (each tag its own intent identifier, from
+  Android 10, and request code, so pending intents of different tags stay apart), which `GpuiActivity.onNewIntent` passes to
   `nativeOnNotificationTapped` and the native side reads from the intent that started the
   activity; the event loop hands the tags over once GPUI listens. Action buttons are not
   shown.
@@ -121,7 +121,8 @@ permission request that does not block the event loop), so the copy stays.
   range come from the video track's `MediaFormat` (`MediaExtractor`), the rotation from
   `MediaMetadataRetriever`: frames drawn to a surface carry neither. `MediaPlayer`'s own
   size is already turned by the rotation. Playing asks for audio focus (`USAGE_MEDIA`)
-  and pauses on losing it, and `GpuiActivity` pauses every player in `onPause`.
+  and pauses on losing it, and `GpuiActivity` pauses every player in `onPause`. A pause
+  gives the focus up, so that an app it interrupted (a music player) may play again.
   `media_player::poster_frame` takes one frame for a video's poster with
   `MediaMetadataRetriever.getFrameAtTime` (the nearest sync frame, which Android turns
   upright), scaled down in Java to the box asked for and returned as ARGB pixels.
@@ -131,7 +132,10 @@ permission request that does not block the event loop), so the copy stays.
   `android::document_picker::remove_copy` once it is done with it (a path that is not
   such a copy is left alone), and the first prompt of a process removes those earlier
   processes left, as Android stops the app without letting it remove them. Copies made
-  for a request that was already answered are removed at once.
+  for a request that was already answered are removed at once. The app sets the most
+  bytes a document may have (`document_picker::set_max_file_size`): a larger one fails
+  the prompt without being copied, by the size its provider reports, or once the copy
+  passes the limit, rather than be copied whole for the app to refuse.
 - **Saving documents.** `android::document_picker::create_document` asks where to save
   a new document with `ACTION_CREATE_DOCUMENT`, through `GpuiPathPicker` as for opening
   files, and resolves to it open for writing: the helper opens the returned URI with
@@ -139,6 +143,14 @@ permission request that does not block the event loop), so the copy stays.
   `std::fs::File`. A document the helper cannot open is deleted. GPUI's
   `prompt_for_new_path` answers with an error, as such a document has no path; upstream
   answered `None`, as if the user had cancelled.
+- **Background and lifecycle.** While the window cannot draw, the event loop blocks for
+  up to 15 seconds with nothing due, not 1: queued and delayed tasks wake it themselves,
+  and a foreground service may keep the process running all day. The loop's heartbeat is
+  logged at trace level, not every 5 seconds at info. Of a pause and a resume that
+  arrive before the loop handles either, the later one wins, where upstream handled them
+  in a fixed order and could leave the window active in the background; and losing the
+  surface (`term_window`) makes the window inactive through `set_active`, so GPUI's
+  activation callback hears of it.
 - **Back.** When nothing in the app consumed Back (see `key_falls_through_to_activity`),
   `GpuiActivity.onBackPressed` moves the task to the back rather than finishing the
   activity: the event loop runs GPUI once per process, and an activity created again

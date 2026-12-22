@@ -17,6 +17,7 @@ use jni::objects::{JObject, JObjectArray, JValue};
 use std::fs::File;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) fn prompt(
     options: PathPromptOptions,
@@ -37,7 +38,17 @@ pub(super) fn prompt(
     receiver
 }
 
+/// The most bytes a picked document may have (`set_max_file_size`).
+static MAX_FILE_SIZE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Have file prompts refuse a document of more than `bytes`, before or while copying it,
+/// rather than copy what the app will refuse.
+pub fn set_max_file_size(bytes: u64) {
+    MAX_FILE_SIZE.store(bytes, Ordering::Relaxed);
+}
+
 fn pick_files(multiple: bool) -> std::result::Result<Option<Vec<PathBuf>>, String> {
+    let max_size = i64::try_from(MAX_FILE_SIZE.load(Ordering::Relaxed)).unwrap_or(i64::MAX);
     jni_helpers::with_env(|env| {
         let activity = jni_helpers::activity(env)?;
         let class = jni_helpers::find_app_class(env, "dev.gpui.mobile.GpuiPathPicker")?;
@@ -45,8 +56,12 @@ fn pick_files(multiple: bool) -> std::result::Result<Option<Vec<PathBuf>>, Strin
             .call_static_method(
                 &class,
                 jni::jni_str!("openFiles"),
-                jni::jni_sig!("(Landroid/app/Activity;Z)[Ljava/lang/String;"),
-                &[JValue::Object(&activity), JValue::Bool(multiple)],
+                jni::jni_sig!("(Landroid/app/Activity;ZJ)[Ljava/lang/String;"),
+                &[
+                    JValue::Object(&activity),
+                    JValue::Bool(multiple),
+                    JValue::Long(max_size),
+                ],
             )
             .and_then(|value| value.l())
             .map_err(|error| {

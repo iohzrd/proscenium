@@ -52,6 +52,10 @@ pub const PEER_CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// tells the requester's node to ask to follow again (`access`). A blocked requester is
 /// not told: its connection ends without this code.
 pub const PEER_CLOSE_NOT_AUTHORIZED: u32 = 2;
+/// Application close code of a peer connection whose push is refused because the
+/// recipient does not follow the author (any more). The author's node then pushes to
+/// that user no more for `PUSH_REFUSED_PAUSE`.
+pub const PEER_CLOSE_NOT_FOLLOWING: u32 = 3;
 /// Least time between two follow requests that a node sends to one user by itself, after
 /// that user's device did not serve a sync (`access`).
 pub const FOLLOW_AGAIN_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -88,6 +92,10 @@ pub const PUSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const PUSH_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Push connections open at the same time, over all pending pushes.
 pub const PUSH_CONCURRENCY: usize = 8;
+/// How long a user whose device refused a push because they do not follow the local user
+/// (`PEER_CLOSE_NOT_FOLLOWING`) receives no pushes. Should they follow again, they get the
+/// content by sync meanwhile.
+pub const PUSH_REFUSED_PAUSE: Duration = Duration::from_secs(6 * 60 * 60);
 /// Signed deletions accepted in one `PushMessage`.
 pub const MAX_PUSH_TOMBSTONES: usize = 200;
 

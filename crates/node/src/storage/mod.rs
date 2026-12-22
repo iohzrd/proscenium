@@ -24,7 +24,9 @@ pub use follow_requests::{DirectApproval, FollowRequestOutcome};
 pub use messaging::ReceivedDm;
 pub use peer_identities::AnnouncementOutcome;
 pub use social::RemoteListKind;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 use std::path::Path;
 use std::time::Duration;
 pub use sync::TombstoneOutcome;
@@ -124,14 +126,22 @@ impl Storage {
             "007_media_refs",
             include_str!("../../migrations/007_media_refs.sql"),
         ),
+        (
+            "008_identity_reference_indexes",
+            include_str!("../../migrations/008_identity_reference_indexes.sql"),
+        ),
     ];
 
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
-        // `secure_delete` overwrites the content of deleted rows with zeros.
+        // `secure_delete` overwrites the content of deleted rows with zeros. With the WAL,
+        // `synchronous=NORMAL` flushes at checkpoints rather than at every commit: a power
+        // loss can undo the last commits but never corrupts the database, and each stored
+        // post no longer waits for the disk.
         let opts = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5))
             .pragma("secure_delete", "ON");

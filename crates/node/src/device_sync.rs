@@ -29,6 +29,7 @@
 //! of the other side with the sync protocol (`crate::sync::sync_from_own_device`).
 
 use crate::announcement::{build_own_announcement, verify_lists_device};
+use crate::constants::DEVICE_SYNC_INTERVAL;
 use crate::error::AppError;
 use crate::framing::{read_frame, write_frame};
 use crate::gossip::GossipService;
@@ -789,6 +790,7 @@ pub async fn handle_device_sync(
         }
         Ok(stats) => {
             log_stats("served", &remote, &stats);
+            record_synced(storage, &remote).await;
             after_sync(storage, identity, gossip, host, &stats).await;
             // The requester closes the connection after its last frame was acknowledged.
             let _ = tokio::time::timeout(STEP_TIMEOUT, conn.closed()).await;
@@ -803,6 +805,16 @@ pub async fn handle_device_sync(
             conn.close(VarInt::from_u32(CLOSE_FAILED), b"device sync failed");
             Err(AcceptError::from_err(std::io::Error::other(e.to_string())))
         }
+    }
+}
+
+/// Record that a device sync with `node_id` completed now (`sync_devices_due`).
+async fn record_synced(storage: &Storage, node_id: &Pubkey) {
+    if let Err(e) = storage.record_device_synced(node_id, now_millis()).await {
+        log::warn!(
+            "[device-sync] recording the sync with {}: {e}",
+            short_id(node_id)
+        );
     }
 }
 
@@ -829,13 +841,29 @@ async fn sync_with_device(
 /// Run a device sync with every other device in the `linked_devices` table, then fetch
 /// the own posts of each device that completed it.
 pub async fn sync_all_devices(state: &AppState) {
-    let device_ids = match state.storage.get_other_device_node_ids().await {
-        Ok(ids) => ids,
-        Err(e) => {
-            log::error!("[device-sync] failed to get device list: {e}");
-            return;
-        }
-    };
+    match state.storage.get_other_device_node_ids().await {
+        Ok(ids) => sync_devices(state, &ids).await,
+        Err(e) => log::error!("[device-sync] failed to get device list: {e}"),
+    }
+}
+
+/// `sync_all_devices` for the periodic task, which leaves out a device that completed a
+/// device sync with this one, as either side, within most of `DEVICE_SYNC_INTERVAL`: the
+/// exchange goes both ways, so two devices that both run the task sync once per interval,
+/// whichever comes first, rather than twice.
+pub async fn sync_devices_due(state: &AppState) {
+    let since = now_millis().saturating_sub(DEVICE_SYNC_INTERVAL.as_millis() as u64 * 9 / 10);
+    match state
+        .storage
+        .get_other_device_node_ids_unsynced_since(since)
+        .await
+    {
+        Ok(ids) => sync_devices(state, &ids).await,
+        Err(e) => log::error!("[device-sync] failed to get device list: {e}"),
+    }
+}
+
+async fn sync_devices(state: &AppState, device_ids: &[Pubkey]) {
     if device_ids.is_empty() {
         return;
     }
@@ -847,7 +875,7 @@ pub async fn sync_all_devices(state: &AppState) {
         identity: &state.identity,
     };
 
-    for node_id in &device_ids {
+    for node_id in device_ids {
         let target = EndpointId::from(node_id);
 
         log::info!("[device-sync] syncing with device {}...", short_id(node_id));
@@ -866,6 +894,7 @@ pub async fn sync_all_devices(state: &AppState) {
             }
             Ok(Ok(stats)) => {
                 log_stats("requested", node_id, &stats);
+                record_synced(&state.storage, node_id).await;
                 after_sync(
                     &state.storage,
                     &state.identity,

@@ -172,3 +172,14 @@ pub enum StageEvent {
     /// connection stays open and plays the other speakers; nothing is sent.
     MicrophoneUnavailable { reason: String },
 }
+
+/// Which stored posts a search reads (`api::search_posts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostScope {
+    /// Every stored post.
+    All,
+    /// The posts of one user.
+    Author(Pubkey),
+    /// The posts the user bookmarked.
+    Bookmarked,
+}

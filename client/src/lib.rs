@@ -244,6 +244,9 @@ fn install_node(
     cx.set_global(node);
     notifications::init(cx);
     background::init(cx);
+    // A picked file larger than a blob may be is refused before it is copied.
+    #[cfg(target_os = "android")]
+    gpui_mobile::android::document_picker::set_max_file_size(protocol::MAX_BLOB_SIZE as u64);
 
     // GPUI gives quit handlers a fraction of a second, and the node may need several
     // seconds to close its connections, so the handler blocks until it is done.

@@ -22,7 +22,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, Semaphore};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 /// Delay before the first `join_peers` call on a topic without neighbors. Doubles after
@@ -42,6 +42,7 @@ const REJECT_REASON_LOG_CHARS: usize = 200;
 #[derive(Debug, Clone, Copy)]
 pub struct IngestLimits {
     pub max_posts_per_user: u32,
+    pub max_interactions_per_user: u32,
     /// Posts and interactions older than this many milliseconds are not stored.
     /// `None` disables the check.
     pub retention_ms: Option<u64>,
@@ -88,6 +89,7 @@ impl IngestionManager {
             storage,
             limits: IngestLimits {
                 max_posts_per_user: config.limits.max_posts_per_user,
+                max_interactions_per_user: config.limits.max_interactions_per_user,
                 retention_ms,
             },
             policy: RegistrationPolicy {
@@ -459,12 +461,16 @@ impl IngestionManager {
             GossipMessage::NewInteraction(interaction) => {
                 self.check_interaction_fields(&interaction, topic_owner)?;
                 verify_interaction_signature(&interaction)?;
-                if let Err(e) = self
+                match self
                     .storage
                     .insert_interactions(topic_owner, std::slice::from_ref(&interaction))
                     .await
                 {
-                    storage_error(e);
+                    Ok(count) if count.over_limit > 0 => {
+                        return Err("interaction limit of the user is reached".to_string());
+                    }
+                    Ok(_) => {}
+                    Err(e) => storage_error(e),
                 }
             }
             GossipMessage::DeleteInteraction {
@@ -522,9 +528,11 @@ impl IngestionManager {
     }
 
     /// Every `interval_minutes`: make the gossip task of every active public user and
-    /// of every user with a registered task match storage, then sync every active
-    /// public user whose retry delay has passed (`sync_user`). At most
-    /// `sync.max_concurrent_syncs` syncs run at the same time.
+    /// of every user with a registered task match storage, then request a sync of every
+    /// active public user (`request_sync`). The round does not wait for the syncs: a user
+    /// whose sync of an earlier round is still queued or running, or whose retry delay has
+    /// not passed, is skipped by `sync_user`. At most `sync.max_concurrent_syncs` syncs
+    /// run at the same time.
     pub fn start_periodic_sync(self: &Arc<Self>, interval_minutes: u64) {
         let manager = self.clone();
         tokio::spawn(async move {
@@ -559,15 +567,9 @@ impl IngestionManager {
                     manager.reconcile_subscription(pubkey, false).await;
                 }
 
-                let mut syncs = JoinSet::new();
-                for pubkey in pubkeys {
-                    manager.reconcile_subscription(&pubkey, false).await;
-                    syncs.spawn(manager.clone().sync_task(pubkey));
-                }
-                while let Some(result) = syncs.join_next().await {
-                    if let Err(e) = result {
-                        tracing::error!("[periodic-sync] sync task failed: {e}");
-                    }
+                for pubkey in &pubkeys {
+                    manager.reconcile_subscription(pubkey, false).await;
+                    manager.request_sync(pubkey);
                 }
             }
         });

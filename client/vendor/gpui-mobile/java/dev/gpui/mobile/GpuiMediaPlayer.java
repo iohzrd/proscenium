@@ -300,6 +300,10 @@ public final class GpuiMediaPlayer {
         });
     }
 
+    /**
+     * Pauses, and gives up the audio focus, so that an app this one interrupted (a music
+     * player) is told it may play again. {@link #play} asks for the focus again.
+     */
     public void pause() {
         playing = false;
         handler.post(() -> {
@@ -310,6 +314,7 @@ public final class GpuiMediaPlayer {
                 player.pause();
             }
             position = player.getCurrentPosition();
+            abandonFocus();
         });
     }
 

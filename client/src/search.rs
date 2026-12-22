@@ -1,6 +1,8 @@
 //! The Search page: the posts stored on this device whose text contains the words
-//! typed, newest first. The node searches its own storage (`api::search_posts`), so
-//! this works offline and asks no server; Discover searches a discovery server.
+//! typed, newest first: all of them, the user's own, or the bookmarked ones, which are
+//! listed before anything is typed. The node searches its own storage
+//! (`api::search_posts`), so this works offline and asks no server; Discover searches a
+//! discovery server.
 
 use crate::align::AlignLabel;
 use crate::app::go_back;
@@ -17,6 +19,7 @@ use gpui_kit::{
     Styled, Subscription, TestSupportExt, Window, div, prelude::*,
 };
 use node::api;
+use node::types::PostScope;
 
 const PAGE_SIZE: usize = 30;
 
@@ -27,9 +30,11 @@ pub enum SearchScope {
     All,
     /// The user's own posts.
     Mine,
+    /// The posts the user bookmarked.
+    Bookmarked,
 }
 
-const SCOPES: [SearchScope; 2] = [SearchScope::All, SearchScope::Mine];
+const SCOPES: [SearchScope; 3] = [SearchScope::All, SearchScope::Mine, SearchScope::Bookmarked];
 
 /// A search field above the posts found. The search runs as the user types.
 pub struct SearchView {
@@ -37,7 +42,7 @@ pub struct SearchView {
     cache: Entity<Cache>,
     input: Entity<InputState>,
     scope: SearchScope,
-    /// The text searched for, trimmed; empty while nothing is searched.
+    /// The text searched for, trimmed.
     query: String,
     /// The first page of `query` has not arrived.
     searching: bool,
@@ -78,6 +83,10 @@ impl SearchView {
 
     /// The page is being shown from elsewhere: its field takes the keyboard.
     pub fn open(&mut self, cx: &mut Context<Self>) {
+        // The bookmarks may have changed since they were listed.
+        if self.scope == SearchScope::Bookmarked {
+            self.search(cx);
+        }
         self.focus = true;
         cx.notify();
     }
@@ -102,10 +111,14 @@ impl SearchView {
     ) -> impl Future<Output = node::error::CmdResult<Vec<protocol::Post>>> + use<> {
         let node = Node::global(cx);
         let query = self.query.clone();
-        let author = (self.scope == SearchScope::Mine).then(|| node.pubkey().clone());
+        let scope = match self.scope {
+            SearchScope::All => PostScope::All,
+            SearchScope::Mine => PostScope::Author(node.pubkey().clone()),
+            SearchScope::Bookmarked => PostScope::Bookmarked,
+        };
         let (before, before_id) = before.unzip();
         node.call(move |state| async move {
-            api::search_posts(&state, query, author, Some(PAGE_SIZE), before, before_id).await
+            api::search_posts(&state, query, scope, Some(PAGE_SIZE), before, before_id).await
         })
     }
 
@@ -116,7 +129,7 @@ impl SearchView {
         self.query = self.input.read(cx).value().trim().to_string();
         self.loading = false;
         self.exhausted = false;
-        self.searching = !self.query.is_empty();
+        self.searching = !self.lists_nothing();
         if !self.searching {
             self.posts.clear();
             cx.notify();
@@ -145,6 +158,11 @@ impl SearchView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Nothing is searched: no word is typed, and the bookmarks are not listed.
+    fn lists_nothing(&self) -> bool {
+        self.query.is_empty() && self.scope != SearchScope::Bookmarked
     }
 
     fn load_more(&mut self, cx: &mut Context<Self>) {
@@ -222,6 +240,7 @@ impl Render for SearchView {
             .selected_index(selected)
             .child(Tab::new().label(tr!("All posts")))
             .child(Tab::new().label(tr!("My posts")))
+            .child(Tab::new().label(tr!("Bookmarks")))
             .on_click(cx.listener(|this, ix: &usize, _, cx| this.set_scope(SCOPES[*ix], cx)));
         let note = |id: &'static str, text: SharedString| {
             div()
@@ -232,7 +251,7 @@ impl Render for SearchView {
                 .child(text)
                 .into_any_element()
         };
-        let body = if self.query.is_empty() {
+        let body = if self.lists_nothing() {
             note(
                 "search-hint",
                 tr!("Finds the posts on this device that contain every word you type."),
@@ -241,6 +260,11 @@ impl Render for SearchView {
             self.posts.element(cx)
         } else if self.searching {
             div().into_any_element()
+        } else if self.query.is_empty() {
+            note(
+                "search-empty",
+                tr!("No bookmarks yet. Bookmark a post to find it here."),
+            )
         } else {
             note("search-empty", tr!("No posts contain these words."))
         };
@@ -340,5 +364,66 @@ mod tests {
         wait_until(cx, |cx| shows(window, "search-empty", cx));
         click(window, "search-back", cx);
         wait_until(cx, |cx| shows(window, "open-search", cx));
+    }
+
+    /// The Bookmarks tab lists the bookmarked posts before anything is typed, and the
+    /// words typed narrow them.
+    #[gpui_kit::test]
+    fn the_bookmarks_tab_lists_the_bookmarked_posts(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let post = |text: &'static str| {
+            node.run(move |state| async move {
+                api::create_post(&state, api::NewPost::text(text)).await
+            })
+        };
+        let first = post("Curtain at eight");
+        post("Not bookmarked");
+        let second = post("Tickets are sold out");
+        for id in [first.id.clone(), second.id.clone()] {
+            node.run(move |state| async move { api::toggle_bookmark(&state, id).await });
+        }
+        let (window, app) = open(cx, node.take_events());
+        wait_until(cx, |cx| shows(window, "open-search", cx));
+        click(window, "open-search", cx);
+        wait_until(cx, |cx| shows(window, "search-hint", cx));
+        let view = app.read_with(cx, |app, _| app.search().clone());
+        let found = |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, _| {
+                let ids: Vec<_> = view.posts().posts().iter().map(|p| p.id.clone()).collect();
+                (!view.searching).then_some(ids)
+            })
+        };
+
+        cx.update_window(window, |_, window, cx| {
+            window.within("search-tabs").click(2usize, cx)
+        })
+        .unwrap();
+        assert_eq!(
+            view.read_with(cx, |view, _| view.scope()),
+            SearchScope::Bookmarked
+        );
+        wait_until(cx, |cx| {
+            found(cx) == Some(vec![second.id.clone(), first.id.clone()])
+        });
+        let input = view.read_with(cx, |view, _| view.input.clone());
+        cx.update_window(window, |_, window, cx| {
+            input.update(cx, |input, cx| input.set_value("curtain", window, cx));
+        })
+        .unwrap();
+        view.update(cx, |view, cx| view.search(cx));
+        wait_until(cx, |cx| found(cx) == Some(vec![first.id.clone()]));
+
+        // Without bookmarks the tab says how to make one.
+        cx.update_window(window, |_, window, cx| {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        })
+        .unwrap();
+        for id in [first.id.clone(), second.id.clone()] {
+            node.run(move |state| async move { api::toggle_bookmark(&state, id).await });
+        }
+        view.update(cx, |view, cx| view.search(cx));
+        wait_until(cx, |cx| shows(window, "search-empty", cx));
     }
 }

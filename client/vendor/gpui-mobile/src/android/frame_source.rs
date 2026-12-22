@@ -59,6 +59,13 @@ use crate::frame_pacer::FramePacer;
 /// this much latency instead of a frozen app.
 const IDLE_POLL_CAP: Duration = Duration::from_secs(1);
 
+/// [`IDLE_POLL_CAP`] while the window cannot draw, as in the background, where
+/// a foreground service may keep the process running all day: queued and
+/// delayed tasks wake the loop themselves, so this only bounds a missed
+/// wakeup, and waking every second would cost tens of thousands of wakeups a
+/// day for nothing.
+const BACKGROUND_POLL_CAP: Duration = Duration::from_secs(15);
+
 /// Default refresh interval before the display mode reports the real refresh
 /// period (60 Hz).
 const DEFAULT_REFRESH_INTERVAL_NS: u64 = 16_666_667;
@@ -270,12 +277,17 @@ pub(crate) fn take_frame() -> bool {
 
 /// How long the loop may block on its looper: zero with a frame due, up to
 /// the next delayed dispatcher task or the fallback frame otherwise, and
-/// never more than [`IDLE_POLL_CAP`]. `can_draw` is whether the loop would
+/// never more than [`IDLE_POLL_CAP`] ([`BACKGROUND_POLL_CAP`] while it cannot
+/// draw). `can_draw` is whether the loop would
 /// take a frame right now; while the window is inactive a due frame stays
 /// owed but must not keep the loop awake.
 pub(crate) fn poll_timeout(next_delayed_task: Option<Instant>, can_draw: bool) -> Duration {
     let now = Instant::now();
-    let mut timeout = IDLE_POLL_CAP;
+    let mut timeout = if can_draw {
+        IDLE_POLL_CAP
+    } else {
+        BACKGROUND_POLL_CAP
+    };
     if let Some(due) = next_delayed_task {
         timeout = timeout.min(due.saturating_duration_since(now));
     }

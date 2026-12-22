@@ -3046,7 +3046,11 @@ async fn follow_request_denied_stays_denied_until_expiry() {
 /// The ids of the posts a search for `words` finds, newest first.
 async fn found(s: &Storage, words: &[&str], author: Option<&Pubkey>) -> Vec<Id> {
     let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
-    let posts = s.search_posts(&words, author, 50, None).await.unwrap();
+    let scope = match author {
+        Some(author) => crate::types::PostScope::Author(author.clone()),
+        None => crate::types::PostScope::All,
+    };
+    let posts = s.search_posts(&words, &scope, 50, None).await.unwrap();
     posts.into_iter().map(|p| p.id).collect()
 }
 
@@ -3090,6 +3094,26 @@ async fn search_finds_the_stored_posts_that_contain_every_word() {
     // No word finds nothing.
     assert!(found(&s, &[], None).await.is_empty());
 
+    // The bookmarked posts: all of them without a word, a repost too.
+    s.toggle_bookmark(&id("p2")).await.unwrap();
+    s.toggle_bookmark(&id("p6")).await.unwrap();
+    s.toggle_bookmark(&id("p1")).await.unwrap();
+    s.toggle_bookmark(&id("p1")).await.unwrap();
+    let bookmarked = |words: &[&str]| {
+        let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+        let s = &s;
+        async move {
+            let posts = s
+                .search_posts(&words, &crate::types::PostScope::Bookmarked, 50, None)
+                .await
+                .unwrap();
+            posts.into_iter().map(|p| p.id).collect::<Vec<Id>>()
+        }
+    };
+    assert_eq!(bookmarked(&[]).await, [id("p6"), id("p2")]);
+    assert_eq!(bookmarked(&["closed"]).await, [id("p2")]);
+    assert!(bookmarked(&["old"]).await.is_empty());
+
     // A blocked or muted author's posts are left out.
     s.mute_user(&bea).await.unwrap();
     assert_eq!(found(&s, &["theatre"], None).await, [id("p1")]);
@@ -3111,19 +3135,32 @@ async fn search_reads_past_a_batch_and_continues_after_a_page() {
         s.insert_post(&post).await.unwrap();
     }
     let words = ["curtain".to_string()];
-    let first = s.search_posts(&words, None, 5, None).await.unwrap();
+    let first = s
+        .search_posts(&words, &crate::types::PostScope::All, 5, None)
+        .await
+        .unwrap();
     let numbers =
         |posts: &[Post]| -> Vec<u64> { posts.iter().map(|p| p.timestamp - 10_000).collect() };
     assert_eq!(numbers(&first), [1100, 1000, 900, 800, 700]);
     let last = first.last().unwrap();
     let second = s
-        .search_posts(&words, None, 5, Some((last.timestamp, Some(&last.id))))
+        .search_posts(
+            &words,
+            &crate::types::PostScope::All,
+            5,
+            Some((last.timestamp, Some(&last.id))),
+        )
         .await
         .unwrap();
     assert_eq!(numbers(&second), [600, 500, 400, 300, 200]);
     let last = second.last().unwrap();
     let third = s
-        .search_posts(&words, None, 5, Some((last.timestamp, Some(&last.id))))
+        .search_posts(
+            &words,
+            &crate::types::PostScope::All,
+            5,
+            Some((last.timestamp, Some(&last.id))),
+        )
         .await
         .unwrap();
     assert_eq!(numbers(&third), [100, 0]);
@@ -4817,4 +4854,56 @@ async fn pending_link_is_taken_once() {
     assert!(!s.take_pending_link(&pk("other"), 2_000).await.unwrap());
     assert!(s.take_pending_link(&pk("new"), 2_000).await.unwrap());
     assert!(!s.take_pending_link(&pk("new"), 2_000).await.unwrap());
+}
+
+/// A cleanup forgets the removal marks it read before it planned, not one made since.
+#[tokio::test]
+async fn only_the_removal_marks_a_cleanup_read_are_forgotten() {
+    let s = test_storage().await;
+    let blob = |byte: u8| BlobHash::from([byte; 32]);
+    s.mark_media_for_removal(&[blob(1)]).await.unwrap();
+    let read = s.media_removal_marks().await.unwrap();
+    assert_eq!(read, [blob(1)]);
+    // Marked while the cleanup ran.
+    s.mark_media_for_removal(&[blob(2)]).await.unwrap();
+    assert_eq!(s.forget_media_removals(&read).await.unwrap(), 1);
+    assert_eq!(s.media_removal_marks().await.unwrap(), [blob(2)]);
+}
+
+/// The periodic device sync leaves out a device synced, or linked, since a time.
+#[tokio::test]
+async fn devices_synced_recently_are_not_due() {
+    let s = test_storage().await;
+    s.upsert_linked_device(&pk("self"), "Linux", true, 1)
+        .await
+        .unwrap();
+    let entry = |name: &str| DeviceEntry {
+        node_id: pk(name),
+        device_name: name.to_string(),
+        added_at: 2,
+    };
+    s.insert_missing_linked_devices(&[entry("phone"), entry("tablet")], 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        s.get_other_device_node_ids_unsynced_since(1_000)
+            .await
+            .unwrap(),
+        [pk("phone"), pk("tablet")]
+    );
+    s.record_device_synced(&pk("phone"), 1_500).await.unwrap();
+    // The own device is never listed or changed.
+    s.record_device_synced(&pk("self"), 1_500).await.unwrap();
+    assert_eq!(
+        s.get_other_device_node_ids_unsynced_since(1_000)
+            .await
+            .unwrap(),
+        [pk("tablet")]
+    );
+    assert_eq!(
+        s.get_other_device_node_ids_unsynced_since(2_000)
+            .await
+            .unwrap(),
+        [pk("phone"), pk("tablet")]
+    );
 }

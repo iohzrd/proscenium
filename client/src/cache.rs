@@ -53,6 +53,14 @@ pub enum LinkCopy {
 
 /// Time "copied" is shown after a link was copied.
 const LINK_COPIED_SHOWN: Duration = Duration::from_secs(2);
+/// The most bytes an avatar may have. It loads without a click, so it is fetched as an
+/// automatic download, within this size and the shorter time limit of those, and does not
+/// take the slots of the downloads the user asks for. The app fits the avatars it adds
+/// to 512 pixels.
+const AVATAR_MAX_BYTES: u64 = 5 * 1024 * 1024;
+/// Least time between two retries of the avatars that failed to load
+/// (`reload_missing`).
+const AVATAR_RETRY_INTERVAL: Duration = Duration::from_secs(120);
 
 /// An action of the user on a post.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +75,8 @@ pub enum PostAction {
 pub struct Cache {
     profiles: HashMap<Pubkey, Profile>,
     requested_profiles: HashSet<Pubkey>,
+    /// When the avatars that failed to load were last loaded again.
+    avatars_retried: Option<std::time::Instant>,
     /// Profiles asked for by rows being drawn (`want_profiles`), loaded together once the
     /// frame is drawn.
     wanted_profiles: Vec<Pubkey>,
@@ -119,6 +129,7 @@ impl Cache {
         Self {
             profiles: HashMap::new(),
             requested_profiles: HashSet::new(),
+            avatars_retried: None,
             wanted_profiles: Vec::new(),
             blocked: HashSet::new(),
             media: HashMap::new(),
@@ -292,13 +303,51 @@ impl Cache {
         }
     }
 
+    /// The post `id` left storage: quotes and replies show it as missing from now on.
+    pub fn post_deleted(&mut self, id: &Id, cx: &mut Context<Self>) {
+        if let Some(stored) = self.posts.get_mut(id)
+            && !matches!(stored, Stored::Missing)
+        {
+            *stored = Stored::Missing;
+            cx.notify();
+        }
+    }
+
     /// Whether the post `id` was looked up and is not stored.
     pub fn is_missing(&self, id: &Id) -> bool {
         matches!(self.posts.get(id), Some(Stored::Missing))
     }
 
-    /// Look up again the posts that were not stored, as they may have arrived since.
+    /// Look up again the posts and profiles that were not stored, as they may have
+    /// arrived since, and load again the avatars that failed to load, at most once in
+    /// `AVATAR_RETRY_INTERVAL`: their users may be online now.
     pub fn reload_missing(&mut self, cx: &mut Context<Self>) {
+        let missing: Vec<Pubkey> = self
+            .requested_profiles
+            .iter()
+            .filter(|pubkey| !self.profiles.contains_key(*pubkey))
+            .cloned()
+            .collect();
+        for pubkey in &missing {
+            self.requested_profiles.remove(pubkey);
+        }
+        self.load_profiles(missing, cx);
+        if self
+            .avatars_retried
+            .is_none_or(|at| at.elapsed() >= AVATAR_RETRY_INTERVAL)
+        {
+            self.avatars_retried = Some(std::time::Instant::now());
+            let failed: Vec<String> = self
+                .profiles
+                .iter()
+                .filter(|(pubkey, _)| !self.blocked.contains(*pubkey))
+                .filter_map(|(_, profile)| profile.avatar_ticket.clone())
+                .filter(|ticket| matches!(self.media.get(ticket), Some(Media::Failed(_))))
+                .collect();
+            for ticket in failed {
+                self.load_image(ticket, Some(AVATAR_MAX_BYTES), cx);
+            }
+        }
         let missing: Vec<Id> = self
             .posts
             .iter()
@@ -599,8 +648,6 @@ impl Cache {
         self.media.insert(ticket, media);
     }
 
-    /// Load the stored profiles of `pubkeys` that were not requested before, and their
-    /// avatars, except those of blocked users.
     /// Load the profiles of `pubkeys` not asked for yet, together with those the other
     /// rows drawn in the same frame ask for: for long lists whose rows are drawn only
     /// when shown.
@@ -626,6 +673,9 @@ impl Cache {
         }
     }
 
+    /// Load the stored profiles of `pubkeys` that were not requested before, and their
+    /// avatars, except those of blocked users. Those that fail to load are asked for again
+    /// when next wanted.
     pub fn load_profiles(
         &mut self,
         pubkeys: impl IntoIterator<Item = Pubkey>,
@@ -638,6 +688,7 @@ impl Cache {
         if missing.is_empty() {
             return;
         }
+        let asked = missing.clone();
         let lookup = Node::global(cx).call(move |state| async move {
             let mut found = Vec::with_capacity(missing.len());
             for chunk in missing.chunks(api::MAX_PROFILE_IDS) {
@@ -650,6 +701,12 @@ impl Cache {
                 Ok(found) => found,
                 Err(e) => {
                     log::warn!("loading profiles: {e}");
+                    // They are asked for again when next wanted.
+                    let _ = this.update(cx, |this, _| {
+                        for pubkey in &asked {
+                            this.requested_profiles.remove(pubkey);
+                        }
+                    });
                     return;
                 }
             };
@@ -682,7 +739,7 @@ impl Cache {
         if let Some(ticket) = &profile.avatar_ticket
             && !self.blocked.contains(&pubkey)
         {
-            self.load_image(ticket.clone(), None, cx);
+            self.load_image(ticket.clone(), Some(AVATAR_MAX_BYTES), cx);
         }
         // The list of accounts shows the own profile's name while another account runs.
         crate::accounts::describe_active(&pubkey, &profile.display_name, cx);

@@ -248,7 +248,7 @@ async fn run(
             continue;
         }
         match plan(&store, &storage, &identity, marked, now).await {
-            Ok((keep, report, cutoff)) => {
+            Ok((keep, report, cutoff, removal_marks)) => {
                 let _ = answer.send((keep, ProtectOutcome::Continue));
                 log::info!(
                     "[media] cleanup removes {} blobs ({} bytes)",
@@ -267,7 +267,7 @@ async fn run(
                 {
                     log::warn!("[media] forgetting expired downloads: {e}");
                 }
-                if let Err(e) = storage.forget_media_removals().await {
+                if let Err(e) = storage.forget_media_removals(&removal_marks).await {
                     log::warn!("[media] forgetting the removal marks: {e}");
                 }
                 for reply in waiting.drain(..) {
@@ -335,16 +335,24 @@ async fn removals_marked(storage: &Storage) -> bool {
     }
 }
 
-/// The blobs to keep besides `marked`, what the sweep then removes, and the time before
-/// which downloads expired (`None`: none expire).
+/// The blobs to keep besides `marked`, what the sweep then removes, the time before
+/// which downloads expired (`None`: none expire), and the removal marks it acted on.
 async fn plan(
     store: &FsStore,
     storage: &Storage,
     identity: &SharedIdentity,
     marked: HashSet<Hash>,
     now: u64,
-) -> CmdResult<(HashSet<Hash>, MediaCleanupReport, Option<u64>)> {
+) -> CmdResult<(
+    HashSet<Hash>,
+    MediaCleanupReport,
+    Option<u64>,
+    Vec<BlobHash>,
+)> {
     let to_hash = |hash: BlobHash| Hash::from_bytes(*hash.as_bytes());
+    // The marks this cleanup acts on, read before anything is kept: the marks forgotten
+    // after it (`forget_media_removals`) are only these.
+    let removal_marks = storage.media_removal_marks().await?;
     let me = identity.read().await.master_pubkey.clone();
     let cutoff = retention_days(storage)
         .await?
@@ -382,7 +390,7 @@ async fn plan(
             report.bytes += stored_bytes(store, hash).await?;
         }
     }
-    Ok((keep, report, cutoff))
+    Ok((keep, report, cutoff, removal_marks))
 }
 
 #[cfg(test)]

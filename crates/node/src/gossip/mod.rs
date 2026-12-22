@@ -7,7 +7,7 @@ mod subscriptions;
 
 #[cfg(target_os = "android")]
 use crate::constants::ANDROID_NET_INTERVAL;
-use crate::constants::{MAX_NODE_IDS_TRIED, PUSH_CONCURRENCY};
+use crate::constants::{MAX_NODE_IDS_TRIED, PUSH_CONCURRENCY, PUSH_REFUSED_PAUSE};
 use crate::error::AppError;
 use crate::host::Host;
 use crate::state::SharedIdentity;
@@ -47,6 +47,34 @@ pub struct GossipService {
     pub(crate) feed_neighbors: FeedNeighbors,
     /// Limits the push connections open at the same time, over all pending pushes.
     push_limit: Arc<Semaphore>,
+    /// Users whose device refused a push because they do not follow the local user, and
+    /// when: they receive no pushes for `PUSH_REFUSED_PAUSE`.
+    push_refused: PushRefused,
+}
+
+/// When each user refused a push (`GossipService::push_refused`). Bounded by the push
+/// recipients, the approved followers; expired entries are dropped at each push.
+#[derive(Clone, Default)]
+struct PushRefused(Arc<std::sync::Mutex<HashMap<Pubkey, std::time::Instant>>>);
+
+impl PushRefused {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Pubkey, std::time::Instant>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn record(&self, pubkey: &Pubkey) {
+        self.lock()
+            .insert(pubkey.clone(), std::time::Instant::now());
+    }
+
+    /// `recipients` without those who refused a push within `PUSH_REFUSED_PAUSE`.
+    fn retain_unpaused(&self, recipients: &mut Vec<Pubkey>) {
+        let mut refused = self.lock();
+        refused.retain(|_, at| at.elapsed() < PUSH_REFUSED_PAUSE);
+        recipients.retain(|recipient| !refused.contains_key(recipient));
+    }
 }
 
 impl GossipService {
@@ -73,6 +101,7 @@ impl GossipService {
                 reconnect_rx: Some(reconnect_rx),
             })),
             push_limit: Arc::new(Semaphore::new(PUSH_CONCURRENCY)),
+            push_refused: PushRefused::default(),
         }
     }
 
@@ -198,13 +227,14 @@ impl GossipService {
             Ok(visibility) => self.storage.get_push_recipients(&my_id, visibility).await,
             Err(e) => Err(e),
         };
-        let recipients = match recipients {
+        let mut recipients = match recipients {
             Ok(recipients) => recipients,
             Err(e) => {
                 log::error!("[push] failed to determine recipients: {e}");
                 return None;
             }
         };
+        self.push_refused.retain_unpaused(&mut recipients);
         if recipients.is_empty() {
             return None;
         }
@@ -225,6 +255,7 @@ impl GossipService {
         let endpoint = self.endpoint.clone();
         let storage = self.storage.clone();
         let limit = self.push_limit.clone();
+        let refused = self.push_refused.clone();
         let msg = Arc::new(msg);
         // Dropping `deliveries` when the task is aborted aborts its delivery tasks.
         Some(tokio::spawn(async move {
@@ -237,9 +268,14 @@ impl GossipService {
                 let endpoint = endpoint.clone();
                 let storage = storage.clone();
                 let msg = msg.clone();
+                let refused = refused.clone();
                 deliveries.spawn(async move {
                     let _permit = permit;
-                    push_to_recipient(&endpoint, &storage, &recipient, &msg).await;
+                    if push_to_recipient(&endpoint, &storage, &recipient, &msg).await
+                        == Delivery::Refused
+                    {
+                        refused.record(&recipient);
+                    }
                 });
                 while deliveries.try_join_next().is_some() {}
             }
@@ -291,16 +327,27 @@ impl FeedNeighbors {
     }
 }
 
+/// How a push to one recipient ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Delivery {
+    Acknowledged,
+    /// A device of the recipient refused it: its user does not follow the local user.
+    Refused,
+    /// No device answered.
+    Unanswered,
+}
+
 /// Deliver `msg` to the first `MAX_NODE_IDS_TRIED` of the recipient's cached NodeIds, in
 /// list order, one after another. A message with a stage announcement or a stage end goes
 /// to each of them: it is live, and device sync does not copy it to the recipient's other
-/// devices. Any other message stops at the first NodeId that acknowledges it.
+/// devices. Any other message stops at the first NodeId that acknowledges it. A refusal
+/// because the recipient does not follow the local user stops it too.
 async fn push_to_recipient(
     endpoint: &Endpoint,
     storage: &Storage,
     recipient: &Pubkey,
     msg: &PushMessage,
-) {
+) -> Delivery {
     let to_every_device = msg.stage.is_some() || msg.stage_ended.is_some();
     let node_ids = storage
         .get_peer_transport_node_ids(recipient)
@@ -309,20 +356,56 @@ async fn push_to_recipient(
     let mut acknowledged = false;
     for node_id in node_ids.iter().take(MAX_NODE_IDS_TRIED) {
         let target = EndpointId::from(node_id);
-        if crate::push::push_to_peer(endpoint, target, msg)
-            .await
-            .is_ok()
-        {
-            acknowledged = true;
-            if !to_every_device {
-                return;
+        match crate::push::push_to_peer(endpoint, target, msg).await {
+            Ok(_) => {
+                acknowledged = true;
+                if !to_every_device {
+                    return Delivery::Acknowledged;
+                }
             }
+            Err(AppError::NotAuthorized) => {
+                log::info!(
+                    "[push] {} does not follow this user; no pushes to them for a while",
+                    short_id(recipient)
+                );
+                return Delivery::Refused;
+            }
+            Err(_) => {}
         }
     }
-    if !acknowledged {
-        log::debug!(
-            "[push] {} did not acknowledge, it receives the content at its next sync",
-            short_id(recipient)
-        );
+    if acknowledged {
+        return Delivery::Acknowledged;
+    }
+    log::debug!(
+        "[push] {} did not acknowledge, it receives the content at its next sync",
+        short_id(recipient)
+    );
+    Delivery::Unanswered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::test_util::pk;
+
+    #[test]
+    fn a_user_who_refused_a_push_gets_none_until_the_pause_ends() {
+        let refused = PushRefused::default();
+        refused.record(&pk("left"));
+        let mut recipients = vec![pk("left"), pk("stays")];
+        refused.retain_unpaused(&mut recipients);
+        assert_eq!(recipients, [pk("stays")]);
+
+        // Once the pause is over the refusal is forgotten.
+        let long_ago = std::time::Instant::now()
+            .checked_sub(PUSH_REFUSED_PAUSE + std::time::Duration::from_secs(1));
+        let Some(long_ago) = long_ago else {
+            return;
+        };
+        refused.lock().insert(pk("left"), long_ago);
+        let mut recipients = vec![pk("left"), pk("stays")];
+        refused.retain_unpaused(&mut recipients);
+        assert_eq!(recipients, [pk("left"), pk("stays")]);
+        assert!(refused.lock().is_empty());
     }
 }

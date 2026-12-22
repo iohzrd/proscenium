@@ -43,11 +43,14 @@
         <!-- A NativeActivity: the platform runs in the library named by android.app.lib_name.
              Back reaches GPUI as the Escape key, which closes the open overlay, and leaves
              the app only when nothing consumed it. Targeting API 36, Android 16 sends no
-             KEYCODE_BACK to an activity that does not opt out of predictive back. -->
+             KEYCODE_BACK to an activity that does not opt out of predictive back.
+             It handles every configuration change itself: a recreated activity would end
+             the process (the platform quits on Destroy), so a change of the system's
+             language, font size or bold text, or of the SIM card, would restart the app. -->
         <activity
             android:name="dev.gpui.mobile.GpuiActivity"
             android:enableOnBackInvokedCallback="false"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density|locale|layoutDirection|fontScale|fontWeightAdjustment|colorMode|touchscreen|mcc|mnc|grammaticalGender"
             android:exported="true"
             android:launchMode="singleTask"
             android:theme="@style/GpuiSplashTheme"
@@ -70,7 +73,7 @@
         <!-- GPUI's file prompts: copies the picked documents into the cache. -->
         <activity
             android:name="dev.gpui.mobile.GpuiPathPicker"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|uiMode|density|locale|layoutDirection|fontScale|fontWeightAdjustment|colorMode|touchscreen|mcc|mnc|grammaticalGender"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 

@@ -118,7 +118,8 @@ async fn shutdown_signal() {
 }
 
 /// Delete posts and interactions older than `retention_days` (if not 0), deactivate
-/// registrations inactive for `registration_expiry_days` (if not 0), and delete inactive
+/// registrations inactive for `registration_expiry_days` (if not 0), delete the content of
+/// users who stopped being public whose deletion did not complete, and delete inactive
 /// registration rows older than `INACTIVE_REGISTRATION_TTL`.
 async fn run_maintenance(
     storage: &storage::Storage,
@@ -157,11 +158,24 @@ async fn run_maintenance(
         }
     }
 
+    purge_pending_content(storage).await;
+
     let ttl_ms = u64::try_from(INACTIVE_REGISTRATION_TTL.as_millis()).unwrap_or(u64::MAX);
     match storage.prune_inactive_registrations(cutoff(ttl_ms)).await {
         Ok(0) => {}
         Ok(rows) => tracing::info!("deleted {rows} inactive registration rows"),
         Err(e) => tracing::error!("pruning of inactive registrations failed: {e}"),
+    }
+}
+
+/// Run `Storage::purge_pending_content` and log the result.
+async fn purge_pending_content(storage: &storage::Storage) {
+    match storage.purge_pending_content().await {
+        Ok(0) => {}
+        Ok(rows) => tracing::info!("deleted {rows} rows of users who stopped being public"),
+        Err(e) => {
+            tracing::error!("deleting the content of users who stopped being public failed: {e}")
+        }
     }
 }
 
@@ -211,7 +225,11 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("data directory: {}", data_dir.display());
 
     let db_path = data_dir.join("server.db");
-    let storage = Arc::new(storage::Storage::open(&db_path).await?);
+    let storage = Arc::new(
+        storage::Storage::open(&db_path)
+            .await?
+            .with_content_limits((&config.limits).into()),
+    );
     tracing::info!("database opened at {}", db_path.display());
 
     if let Some(command) = cli.command {
@@ -268,6 +286,8 @@ async fn main() -> anyhow::Result<()> {
     }
     let maintenance_storage = storage.clone();
     tokio::spawn(async move {
+        // The content of users whose deletion a stopped server did not complete.
+        purge_pending_content(&maintenance_storage).await;
         loop {
             tokio::time::sleep(MAINTENANCE_INTERVAL).await;
             run_maintenance(
@@ -283,6 +303,7 @@ async fn main() -> anyhow::Result<()> {
 
     let app_state = api::AppState {
         storage,
+        rate_limits: Arc::new(api::RateLimits::new(&config.limits)),
         config: Arc::new(config),
         ingestion: ingestion_mgr.clone(),
         media: media_files,
@@ -294,7 +315,9 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen_addr).await?;
     tracing::info!("HTTP server listening on {listen_addr}");
 
-    axum::serve(listener, router)
+    // The peer address of each connection, for the limits per client address.
+    let service = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    axum::serve(listener, service)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 

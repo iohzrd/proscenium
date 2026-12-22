@@ -18,7 +18,7 @@ async fn run(state: Arc<AppState>) {
     tokio::time::sleep(DEVICE_SYNC_INITIAL_DELAY).await;
 
     loop {
-        crate::device_sync::sync_all_devices(&state).await;
+        crate::device_sync::sync_devices_due(&state).await;
         tokio::time::sleep(DEVICE_SYNC_INTERVAL).await;
     }
 }

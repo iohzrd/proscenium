@@ -2,7 +2,7 @@ use crate::error::AppError;
 use crate::host::{AppEvent, Host};
 use crate::storage::{Storage, TombstoneOutcome};
 use protocol::{
-    Interaction, Post, PostTombstone, Profile, Pubkey, StageAnnouncement, StageEnd, now_millis,
+    Id, Interaction, Post, PostTombstone, Profile, Pubkey, StageAnnouncement, StageEnd, now_millis,
     parse_mentions, short_id, validate_interaction, validate_post, validate_profile,
     verify_delete_post_signature, verify_interaction_signature, verify_post_signature,
     verify_profile_signature, verify_stage_announcement, verify_stage_ended,
@@ -215,7 +215,9 @@ pub async fn verify_and_store_profile(
 /// (`preferences::KEEP_DELETED_POSTS`) and `author` is not the local user `my_id`, the
 /// posts stay stored under their tombstones instead.
 ///
-/// Entries with another author, an invalid id or an invalid signature are skipped.
+/// Entries with another author, an invalid id or an invalid signature are skipped, and
+/// so are those already stored, before their signatures are checked: a sync sends the
+/// newest `MAX_SYNC_TOMBSTONES` whenever the counts differ.
 /// Returns the number of post rows deleted or kept and of tombstone rows inserted; all
 /// are 0 if storing failed.
 pub async fn verify_and_apply_post_tombstones(
@@ -225,10 +227,22 @@ pub async fn verify_and_apply_post_tombstones(
     label: &str,
     my_id: &Pubkey,
 ) -> TombstoneOutcome {
+    let ids: Vec<Id> = tombstones
+        .iter()
+        .filter(|t| t.author == *author)
+        .map(|t| t.id.clone())
+        .collect();
+    let stored = match storage.stored_post_tombstones(author, &ids).await {
+        Ok(stored) => stored,
+        Err(e) => {
+            log::error!("[{label}] failed to read the stored post deletions: {e}");
+            return TombstoneOutcome::default();
+        }
+    };
     let valid: Vec<PostTombstone> = tombstones
         .iter()
         .filter(|t| {
-            if t.author != *author {
+            if t.author != *author || stored.contains(&t.id) {
                 return false;
             }
             match verify_delete_post_signature(&t.id, &t.author, &t.signature) {

@@ -120,6 +120,12 @@ impl MessagesView {
                 &peer_input,
                 window,
                 |this, input, event: &InputEvent, window, cx| {
+                    if let InputEvent::Change = event
+                        && this.active.is_none()
+                        && this.error.take().is_some()
+                    {
+                        cx.notify();
+                    }
                     if let InputEvent::PressEnter { .. } = event {
                         let pubkey = input
                             .read(cx)
@@ -357,24 +363,48 @@ impl MessagesView {
         if !self.can_send(cx) || (content.is_empty() && media.is_none()) {
             return;
         }
+        self.error = None;
         self.input.update(cx, |input, cx| input.clean(window, cx));
         self.attachments
             .update(cx, |attachments, cx| attachments.clear(cx));
+        let sent = (peer.clone(), content.clone(), media.clone());
         let send = Node::global(cx).call(move |state| async move {
             api::send_dm(&state, peer, content, media, None).await
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = send.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
+                let (peer, content, media) = sent;
+                // The user may have opened another conversation meanwhile.
+                let open = this.active.as_ref() == Some(&peer);
                 match result {
                     Ok(mut message) => {
                         message.delivered |= this.delivered_early.remove(&message.id);
-                        if !message.delivered {
-                            this.await_acknowledgement(&message.id, message.timestamp, cx);
+                        if open {
+                            if !message.delivered {
+                                this.await_acknowledgement(&message.id, message.timestamp, cx);
+                            }
+                            this.push(message, cx);
                         }
-                        this.push(message, cx);
                     }
-                    Err(e) => this.error = Some(e.to_string().into()),
+                    Err(e) if open => {
+                        this.error = Some(e.to_string().into());
+                        // The text and attachments come back, to send again.
+                        if this.input.read(cx).value().is_empty() {
+                            this.input
+                                .update(cx, |input, cx| input.set_value(content, window, cx));
+                        }
+                        if let Some(media) = media {
+                            this.attachments
+                                .update(cx, |attachments, cx| attachments.restore(media, cx));
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("sending a message to {}: {e}", short_id(&peer));
+                        if let Some(media) = media {
+                            crate::attachments::discard_media(media, cx);
+                        }
+                    }
                 }
                 this.reload_conversations(cx);
                 cx.notify();
@@ -481,6 +511,7 @@ impl MessagesView {
             return;
         }
         self.marked_read = true;
+        crate::notifications::conversation_read(&peer, cx);
         for message in &mut self.messages {
             if message.from_pubkey != own {
                 message.read = true;
@@ -580,13 +611,27 @@ impl MessagesView {
         }
     }
 
-    /// Messages of a conversation arrived from another of the user's devices.
-    pub fn on_synced(&mut self, peer: Pubkey, cx: &mut Context<Self>) {
+    /// Messages of a conversation arrived from another of the user's devices, or (none)
+    /// the conversation was deleted there. Arrived messages take their places in an open
+    /// conversation, which keeps the older pages loaded and where it is scrolled to.
+    pub fn on_synced(
+        &mut self,
+        peer: Pubkey,
+        messages: Vec<StoredMessage>,
+        cx: &mut Context<Self>,
+    ) {
         if self.active.as_ref() == Some(&peer) {
-            self.open(peer, cx);
-        } else {
-            self.reload_conversations(cx);
+            if messages.is_empty() {
+                self.open(peer, cx);
+            } else {
+                for message in messages {
+                    self.push(message, cx);
+                }
+                self.report_read(cx);
+            }
         }
+        self.reload_conversations(cx);
+        cx.notify();
     }
 
     fn load_images(&self, messages: &[StoredMessage], cx: &mut Context<Self>) {
@@ -772,7 +817,21 @@ impl MessagesView {
                 .border_r_1()
                 .border_color(theme.border)
         };
+        // Without an open conversation its errors show here, which every layout shows.
+        let error = self.error.clone().filter(|_| self.active.is_none());
         list.child(div().p_3().child(Input::new(&self.peer_input)))
+            .when_some(error, |list, error| {
+                list.child(
+                    div()
+                        .id("messages-error")
+                        .test_support()
+                        .px_3()
+                        .pb_2()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(error),
+                )
+            })
             .child(
                 div()
                     .relative()
@@ -993,9 +1052,6 @@ impl Render for MessagesView {
                 .flex_1()
                 .p_4()
                 .text_color(theme.muted_foreground)
-                .when_some(self.error.clone(), |this, error| {
-                    this.child(div().text_color(theme.danger).child(error))
-                })
                 .child(tr!("Choose a conversation, or open one by pubkey."))
                 .into_any_element(),
         };

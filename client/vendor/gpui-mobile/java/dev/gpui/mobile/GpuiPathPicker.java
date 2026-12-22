@@ -37,6 +37,8 @@ public final class GpuiPathPicker extends Activity {
     private static final class Request {
         final CountDownLatch done = new CountDownLatch(1);
         final boolean multiple;
+        /** The most bytes a picked document may have; a larger one is not copied. */
+        final long maxSize;
         /** The suggested name and the MIME type of a document to create, or null. */
         final String createName;
         final String createType;
@@ -44,14 +46,16 @@ public final class GpuiPathPicker extends Activity {
         int fd = -1;
         Exception error;
 
-        Request(boolean multiple) {
+        Request(boolean multiple, long maxSize) {
             this.multiple = multiple;
+            this.maxSize = maxSize;
             this.createName = null;
             this.createType = null;
         }
 
         Request(String createName, String createType) {
             this.multiple = false;
+            this.maxSize = Long.MAX_VALUE;
             this.createName = createName;
             this.createType = createType;
         }
@@ -70,10 +74,15 @@ public final class GpuiPathPicker extends Activity {
         boolean complete(String[] paths, Exception error) { return complete(paths, -1, error); }
     }
 
-    /** Called by a Rust worker, never the UI or GPUI event thread. */
-    public static String[] openFiles(Activity activity, boolean multiple) throws Exception {
+    /**
+     * Called by a Rust worker, never the UI or GPUI event thread. A document of more than
+     * {@code maxSize} bytes fails the prompt without being copied, as far as its provider
+     * tells its size, else once the copy passes it.
+     */
+    public static String[] openFiles(Activity activity, boolean multiple, long maxSize)
+            throws Exception {
         removeEarlierCopies(activity);
-        return run(activity, new Request(multiple)).paths;
+        return run(activity, new Request(multiple, maxSize)).paths;
     }
 
     /**
@@ -261,10 +270,17 @@ public final class GpuiPathPicker extends Activity {
 
     private File importFile(Uri uri) throws IOException {
         String name = null;
+        long size = -1;
         try (Cursor cursor = getContentResolver().query(uri,
-                new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
+                new String[] { OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE },
+                null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                name = cursor.getString(0);
+                if (!cursor.isNull(1)) size = cursor.getLong(1);
+            }
         }
+        long maxSize = request.maxSize;
+        if (size > maxSize) throw tooLarge(name, maxSize);
         // Keep the original extension and Unicode filename for attachment checks,
         // but never allow a provider's display name to escape the import directory.
         if (name == null || name.isEmpty()) name = uri.getLastPathSegment();
@@ -279,13 +295,24 @@ public final class GpuiPathPicker extends Activity {
             if (input == null) throw new IOException("Could not read selected document");
             byte[] buffer = new byte[64 * 1024];
             int count;
-            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+            long copied = 0;
+            while ((count = input.read(buffer)) != -1) {
+                copied += count;
+                if (copied > maxSize) throw tooLarge(name, maxSize);
+                output.write(buffer, 0, count);
+            }
         } catch (Exception error) {
             file.delete();
             directory.delete();
             throw error;
         }
         return file;
+    }
+
+    private static IOException tooLarge(String name, long maxSize) {
+        long megabytes = maxSize / (1024 * 1024);
+        return new IOException((name == null ? "The file" : name)
+                + " is larger than " + megabytes + " MB");
     }
 
     @Override protected void onDestroy() {

@@ -93,7 +93,8 @@ pub enum AppError {
     // -- sync --
     /// A device of the user did not serve the sync: the local user is not an approved
     /// follower of theirs, or not a mutual of a Private user
-    /// (`PEER_CLOSE_NOT_AUTHORIZED`).
+    /// (`PEER_CLOSE_NOT_AUTHORIZED`). From a push: the recipient does not follow the
+    /// local user (`PEER_CLOSE_NOT_FOLLOWING`).
     #[error("the user's device does not share their content with this account")]
     NotAuthorized,
 

@@ -333,6 +333,35 @@ impl Storage {
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
+    /// Record that a device sync with the other device `node_id` completed at `now`, as
+    /// either side (`last_seen_at`, which linking the device sets too).
+    pub async fn record_device_synced(&self, node_id: &Pubkey, now: u64) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE linked_devices SET last_seen_at = ?2 WHERE node_id = ?1 AND is_self = 0",
+        )
+        .bind(node_id)
+        .bind(i64::try_from(now).unwrap_or(i64::MAX))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The other devices that no device sync completed with, and that were not linked, at
+    /// `since` or later.
+    pub async fn get_other_device_node_ids_unsynced_since(
+        &self,
+        since: u64,
+    ) -> Result<Vec<Pubkey>, AppError> {
+        let rows = sqlx::query(
+            "SELECT node_id FROM linked_devices
+             WHERE is_self = 0 AND last_seen_at < ?1 ORDER BY added_at ASC",
+        )
+        .bind(i64::try_from(since).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
     /// True if the database holds rows written for an existing identity:
     /// the row of the local device, or any profile.
     pub async fn has_identity_data(&self) -> Result<bool, AppError> {

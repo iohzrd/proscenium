@@ -1,11 +1,13 @@
 mod auth;
 mod feed;
 mod posts;
+mod rate_limit;
 mod reports;
 mod server_info;
 mod trending;
 mod users;
 
+pub use rate_limit::{ClientAddress, RateLimits};
 pub use reports::{ReportError, store as store_report};
 #[cfg(test)]
 pub(crate) use server_info::VERSION;
@@ -34,6 +36,8 @@ pub struct AppState {
     pub storage: Arc<Storage>,
     pub config: Arc<Config>,
     pub ingestion: Arc<IngestionManager>,
+    /// The limits per client address of registration and reports.
+    pub rate_limits: Arc<RateLimits>,
     /// The files of the fetched media; `None` if `media.enabled` is off.
     pub media: Option<MediaFiles>,
     pub start_time: std::time::Instant,

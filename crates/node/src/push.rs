@@ -1,6 +1,6 @@
 use crate::constants::{
-    MAX_PUSH_TOMBSTONES, PEER_CLOSE_WAIT, PEER_RESPONSE_WRITE_TIMEOUT, PUSH_ACK_TIMEOUT,
-    PUSH_CONNECT_TIMEOUT,
+    MAX_PUSH_TOMBSTONES, PEER_CLOSE_NOT_FOLLOWING, PEER_CLOSE_WAIT, PEER_RESPONSE_WRITE_TIMEOUT,
+    PUSH_ACK_TIMEOUT, PUSH_CONNECT_TIMEOUT,
 };
 use crate::error::AppError;
 use crate::framing::{read_to_end_timeout, wait_closed, write_all_timeout};
@@ -32,6 +32,8 @@ fn reject(reason: &'static str) -> AcceptError {
 ///
 /// Connect, request write and ack read each have a timeout. An error means the message
 /// was not acknowledged; the recipient obtains the content at its next sync.
+/// `AppError::NotAuthorized` means the recipient refused it because its user does not
+/// follow the author (`PEER_CLOSE_NOT_FOLLOWING`).
 pub async fn push_to_peer(
     endpoint: &Endpoint,
     target: EndpointId,
@@ -51,11 +53,25 @@ pub async fn push_to_peer(
     let req_bytes = protocol::to_wire(&PeerRequest::Push(Box::new(msg.clone())))?;
     write_all_timeout(&mut send, &req_bytes, PUSH_ACK_TIMEOUT).await?;
 
-    let ack_bytes = read_to_end_timeout(&mut recv, MAX_PUSH_ACK_BYTES, PUSH_ACK_TIMEOUT).await?;
+    let ack_bytes = match read_to_end_timeout(&mut recv, MAX_PUSH_ACK_BYTES, PUSH_ACK_TIMEOUT).await
+    {
+        Ok(bytes) => bytes,
+        Err(_) if not_following(&conn) => return Err(AppError::NotAuthorized),
+        Err(e) => return Err(e),
+    };
     let ack: PushAck = protocol::from_wire(&ack_bytes)?;
 
     conn.close(0u32.into(), b"done");
     Ok(ack)
+}
+
+/// Whether the recipient closed `conn` with `PEER_CLOSE_NOT_FOLLOWING`.
+fn not_following(conn: &Connection) -> bool {
+    matches!(
+        conn.close_reason(),
+        Some(iroh::endpoint::ConnectionError::ApplicationClosed(close))
+            if close.error_code == PEER_CLOSE_NOT_FOLLOWING.into()
+    )
 }
 
 /// Accept side of a push, dispatched from `PeerHandler::accept` after the
@@ -107,6 +123,7 @@ pub async fn handle_push(
             short_id(author),
             short_id(remote_node_id)
         );
+        conn.close(PEER_CLOSE_NOT_FOLLOWING.into(), b"not following");
         return Err(reject("unauthorized"));
     }
 

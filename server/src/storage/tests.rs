@@ -873,7 +873,7 @@ async fn deleted_interaction_is_not_stored_again() {
         .insert_interactions(pk, &[like.clone(), other])
         .await
         .unwrap();
-    assert_eq!(stored, 1);
+    assert_eq!(stored.stored, 1);
     assert!(!storage.delete_interaction(&like.id, pk).await.unwrap());
 }
 
@@ -922,7 +922,7 @@ async fn interactions_missing_from_a_device_set_are_deleted_without_tombstone() 
         .insert_interactions(pk, std::slice::from_ref(&likes[1]))
         .await
         .unwrap();
-    assert_eq!(stored, 1);
+    assert_eq!(stored.stored, 1);
     assert!(storage.delete_interaction(&likes[0].id, pk).await.unwrap());
     assert!(storage.delete_interaction(&old.id, pk).await.unwrap());
     // Interactions of other authors are kept.
@@ -1906,4 +1906,209 @@ async fn replies_and_quoted_posts_are_read_for_a_page() {
         1
     );
     assert_eq!(storage.get_posts_by_keys(&keys).await.unwrap().len(), 1);
+}
+
+async fn storage_with(limits: ContentLimits) -> Storage {
+    Storage::open_in_memory()
+        .await
+        .unwrap()
+        .with_content_limits(limits)
+}
+
+#[tokio::test]
+async fn interactions_above_the_limit_replace_the_oldest() {
+    let storage = storage_with(ContentLimits {
+        max_interactions_per_user: 3,
+        max_tombstones_per_user: 10,
+    })
+    .await;
+    let user = TestUser::new(1);
+    let pk = &user.master_pubkey;
+    register(&storage, &user, 1_000, Visibility::Public)
+        .await
+        .unwrap();
+    let target = user.post("target", 10);
+    let likes: Vec<Interaction> = (0..5)
+        .map(|n| user.like(&target, n, 100 + u64::from(n)))
+        .collect();
+
+    let count = storage.insert_interactions(pk, &likes).await.unwrap();
+    assert_eq!(
+        count,
+        InsertCount {
+            stored: 3,
+            over_limit: 2
+        }
+    );
+    let stored: Vec<i64> = sqlx::query_scalar(
+        "SELECT timestamp FROM interactions WHERE author = ?1 ORDER BY timestamp",
+    )
+    .bind(pk)
+    .fetch_all(&storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, vec![102, 103, 104]);
+
+    // An interaction older than every stored one is not kept.
+    let old = user.like(&target, 9, 50);
+    let count = storage
+        .insert_interactions(pk, std::slice::from_ref(&old))
+        .await
+        .unwrap();
+    assert_eq!(
+        count,
+        InsertCount {
+            stored: 0,
+            over_limit: 1
+        }
+    );
+
+    // At the limit the sync window starts at the oldest stored interaction, so older
+    // ones are not requested again.
+    let cursor = storage.get_sync_cursor(pk, 0, u32::MAX).await.unwrap();
+    assert_eq!(cursor.since, 102);
+    assert_eq!(cursor.interaction_count, 3);
+}
+
+#[tokio::test]
+async fn only_the_newest_deletions_are_kept() {
+    let storage = storage_with(ContentLimits {
+        max_interactions_per_user: 100,
+        max_tombstones_per_user: 2,
+    })
+    .await;
+    let user = TestUser::new(1);
+    let pk = &user.master_pubkey;
+    register(&storage, &user, 1_000, Visibility::Public)
+        .await
+        .unwrap();
+    let posts: Vec<Post> = (0..3)
+        .map(|n| user.post(&format!("post {n}"), 100 + n))
+        .collect();
+    let target = &posts[0];
+    let likes: Vec<Interaction> = (0..3).map(|n| user.like(target, n, 200)).collect();
+    for (post, like) in posts.iter().zip(&likes) {
+        storage
+            .apply_tombstones(pk, std::slice::from_ref(&post.id))
+            .await
+            .unwrap();
+        storage.delete_interaction(&like.id, pk).await.unwrap();
+        // Distinct deletion times.
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    }
+    let post_tombstones = "SELECT COUNT(*) FROM post_tombstones WHERE author = ?1";
+    let interaction_tombstones = "SELECT COUNT(*) FROM interaction_tombstones WHERE author = ?1";
+    assert_eq!(count(&storage, post_tombstones, pk).await, 2);
+    assert_eq!(count(&storage, interaction_tombstones, pk).await, 2);
+    assert_eq!(
+        storage
+            .get_sync_cursor(pk, 0, u32::MAX)
+            .await
+            .unwrap()
+            .tombstone_count,
+        2
+    );
+
+    // The oldest deletions are gone: their post and interaction can be stored again;
+    // the newer ones are still refused.
+    let stored = storage.insert_posts(pk, &posts, 100).await.unwrap();
+    assert_eq!(stored.stored, 1);
+    assert!(storage.get_post(pk, &posts[0].id).await.unwrap().is_some());
+    let stored = storage.insert_interactions(pk, &likes).await.unwrap();
+    assert_eq!(stored.stored, 1);
+}
+
+/// Run the first step of an unregistration of `user` at `now`: the transaction that
+/// deactivates the registration and requests the purge, without the batched deletion.
+async fn deactivate_without_purge(storage: &Storage, user: &TestUser, now: i64) {
+    let mut tx = storage.begin_write().await.unwrap();
+    Storage::deactivate(&mut tx, &user.master_pubkey, now)
+        .await
+        .unwrap();
+    Storage::request_purge(&mut tx, &user.master_pubkey, now)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_purge_interrupted_by_a_stop_is_completed_later() {
+    let storage = storage().await;
+    let user = TestUser::new(1);
+    let pk = &user.master_pubkey;
+    register(&storage, &user, 1_000, Visibility::Public)
+        .await
+        .unwrap();
+    let post = user.post("hello", 100);
+    let deleted = user.post("deleted", 101);
+    storage
+        .insert_posts(pk, std::slice::from_ref(&post), 100)
+        .await
+        .unwrap();
+    storage
+        .apply_tombstones(pk, std::slice::from_ref(&deleted.id))
+        .await
+        .unwrap();
+    let likes = [user.like(&post, 0, 100), user.like(&post, 1, 100)];
+    storage.insert_interactions(pk, &likes).await.unwrap();
+    storage.delete_interaction(&likes[1].id, pk).await.unwrap();
+
+    deactivate_without_purge(&storage, &user, to_i64(now_millis())).await;
+    // The server stopped here: the content is hidden but stored, and the registration
+    // row, which the content refers to, is kept.
+    assert!(storage.get_post(pk, &post.id).await.unwrap().is_none());
+    assert_eq!(post_count(&storage, pk).await, 1);
+    let future = to_i64(now_millis()) + 60_000;
+    assert_eq!(
+        storage.prune_inactive_registrations(future).await.unwrap(),
+        0
+    );
+
+    // Post, interaction and both deletions.
+    assert_eq!(storage.purge_pending_content().await.unwrap(), 4);
+    for sql in [
+        "SELECT COUNT(*) FROM posts WHERE author = ?1",
+        "SELECT COUNT(*) FROM interactions WHERE author = ?1",
+        "SELECT COUNT(*) FROM post_tombstones WHERE author = ?1",
+        "SELECT COUNT(*) FROM interaction_tombstones WHERE author = ?1",
+        "SELECT COUNT(*) FROM content_purges WHERE pubkey = ?1",
+    ] {
+        assert_eq!(count(&storage, sql, pk).await, 0, "{sql}");
+    }
+    assert_eq!(storage.purge_pending_content().await.unwrap(), 0);
+    assert_eq!(
+        storage.prune_inactive_registrations(future).await.unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_pending_purge_keeps_content_stored_after_a_new_registration() {
+    let storage = storage().await;
+    let user = TestUser::new(1);
+    let pk = &user.master_pubkey;
+    register(&storage, &user, 1_000, Visibility::Public)
+        .await
+        .unwrap();
+    let old = user.post("before", 100);
+    storage
+        .insert_posts(pk, std::slice::from_ref(&old), 100)
+        .await
+        .unwrap();
+    deactivate_without_purge(&storage, &user, to_i64(now_millis())).await;
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+
+    let outcome = register(&storage, &user, 2_000, Visibility::Public)
+        .await
+        .unwrap();
+    assert!(!outcome.was_active);
+    let new = user.post("after", 200);
+    storage
+        .insert_posts(pk, std::slice::from_ref(&new), 100)
+        .await
+        .unwrap();
+
+    assert_eq!(storage.purge_pending_content().await.unwrap(), 1);
+    assert!(storage.get_post(pk, &old.id).await.unwrap().is_none());
+    assert!(storage.get_post(pk, &new.id).await.unwrap().is_some());
 }

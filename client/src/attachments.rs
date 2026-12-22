@@ -54,6 +54,11 @@ impl Source {
     }
 }
 
+/// `discard`, for attachments taken out of their `Attachments`.
+pub fn discard_media(media: Vec<MediaAttachment>, cx: &mut App) {
+    discard(media, cx);
+}
+
 /// Have the node remove the blobs of `media`, attachments the user added and will not send,
 /// unless something stored names them (`api::discard_blobs`).
 fn discard(media: Vec<MediaAttachment>, cx: &mut App) {
@@ -118,6 +123,17 @@ impl Attachments {
         self.media.clear();
         self.error = None;
         cx.notify();
+    }
+
+    /// Show `media` again, the attachments of a message that could not be sent, unless
+    /// others were added meanwhile, in which case `media` is discarded.
+    pub fn restore(&mut self, media: Vec<MediaAttachment>, cx: &mut Context<Self>) {
+        if self.media.is_empty() {
+            self.media = media;
+            cx.notify();
+        } else {
+            discard(media, cx);
+        }
     }
 
     /// Leave out the attachments and remove them from the blob store: they will not be

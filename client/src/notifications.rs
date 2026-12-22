@@ -5,14 +5,17 @@
 //!
 //! The tag of a message's notification names its conversation, so a newer message from
 //! the same peer replaces it where the platform supports that (Android). A tap on a
-//! notification opens the conversation or the post it is about (`Subject`).
+//! notification opens the conversation or the post it is about (`Subject`). Once the
+//! conversation, or the Activity page, is read in the app, its notifications are dismissed
+//! (`conversation_read`, `mentions_read`).
 
 use crate::app::{open_conversation, open_thread};
 use crate::bridge::Node;
 use crate::translate::tr;
-use gpui_kit::{App, SystemNotification};
+use gpui_kit::{App, Global, SystemNotification};
 use node::api;
 use protocol::{Id, Post, Pubkey, StoredMessage, short_id, truncate_chars};
+use std::collections::HashSet;
 
 /// Most characters of a message or post that a notification shows.
 const BODY_CHARS: usize = 100;
@@ -51,6 +54,50 @@ impl Subject {
             Subject::Post(id) => open_thread(id, cx),
         }
     }
+}
+
+/// The tags of the notifications shown and not dismissed yet.
+#[derive(Default)]
+struct Shown(HashSet<String>);
+
+impl Global for Shown {}
+
+/// Dismiss the notifications of `tags` that are shown.
+fn dismiss(cx: &mut App, tags: impl FnOnce(&HashSet<String>) -> Vec<String>) {
+    let Some(shown) = cx.try_global::<Shown>() else {
+        return;
+    };
+    let tags = tags(&shown.0);
+    if tags.is_empty() {
+        return;
+    }
+    for tag in tags {
+        cx.global_mut::<Shown>().0.remove(&tag);
+        cx.dismiss_system_notification(&tag).detach();
+    }
+}
+
+/// The conversation with `peer` was read in the app: dismiss its notification.
+pub fn conversation_read(peer: &Pubkey, cx: &mut App) {
+    let tag = Subject::Conversation(peer.clone()).tag();
+    dismiss(cx, |shown| {
+        if shown.contains(&tag) {
+            vec![tag]
+        } else {
+            Vec::new()
+        }
+    });
+}
+
+/// The Activity page was read in the app: dismiss the notifications of mentions.
+pub fn mentions_read(cx: &mut App) {
+    dismiss(cx, |shown| {
+        shown
+            .iter()
+            .filter(|tag| tag.starts_with(MENTION_TAG))
+            .cloned()
+            .collect()
+    });
 }
 
 const MESSAGE_TAG: &str = "message-";
@@ -137,6 +184,7 @@ fn show(
     cx.spawn(async move |cx| {
         let name = name.await.unwrap_or(short);
         cx.update(|cx| {
+            cx.default_global::<Shown>().0.insert(tag.clone());
             cx.show_system_notification(SystemNotification {
                 tag: tag.into(),
                 title: title(name).into(),
@@ -250,6 +298,10 @@ mod tests {
         // The conversation is on screen in the active window: no notification.
         cx.update(|cx| open_conversation(bea.clone(), cx));
         wait_until(cx, |cx| shows(window, "dm-peer", cx));
+        // Read in the app, the conversation's notification is dismissed.
+        wait_until(cx, |cx| {
+            cx.dismissed_system_notifications() == [tag.as_str()]
+        });
         send("Still here");
         wait_until(cx, |_| read(&node, &bea, "Still here"));
         cx.run_until_parked();
@@ -262,6 +314,10 @@ mod tests {
         assert_eq!(shown(cx)[1], (tag.clone(), "Bea".into(), "Hello?".into()));
         // The newer message's notification replaced the older one.
         assert_eq!(cx.delivered_system_notifications().len(), 1);
+        // Back in the window, the message is read and its notification dismissed.
+        cx.update_window(window, |_, window, _| window.activate_window())
+            .unwrap();
+        wait_until(cx, |cx| cx.dismissed_system_notifications().len() == 2);
     }
 
     #[gpui_kit::test]
@@ -312,6 +368,11 @@ mod tests {
         // On the Activity page in the active window a mention shows none. The message
         // after it shows that the mention was handled.
         click(window, "nav-activity", cx);
+        // Read there, the mentions' notifications are dismissed.
+        wait_until(cx, |cx| {
+            let dismissed = cx.dismissed_system_notifications();
+            dismissed.len() == 2 && dismissed.iter().all(|tag| tag.starts_with(MENTION_TAG))
+        });
         node.emit(mentioned(&stranger, &id("p3"), "Seen"));
         node.emit(received(&stranger, "After", false, true));
         wait_until(cx, |cx| shown(cx).len() == 6);

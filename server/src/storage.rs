@@ -23,6 +23,30 @@ pub use moderation::StoredReport;
 
 pub struct Storage {
     pool: SqlitePool,
+    limits: ContentLimits,
+}
+
+/// Per-user limits of the stored interactions and deletions, from `[limits]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentLimits {
+    pub max_interactions_per_user: u32,
+    /// Applies to the post deletions and to the interaction deletions of a user, each.
+    pub max_tombstones_per_user: u32,
+}
+
+impl From<&crate::config::LimitsConfig> for ContentLimits {
+    fn from(limits: &crate::config::LimitsConfig) -> Self {
+        Self {
+            max_interactions_per_user: limits.max_interactions_per_user,
+            max_tombstones_per_user: limits.max_tombstones_per_user,
+        }
+    }
+}
+
+impl Default for ContentLimits {
+    fn default() -> Self {
+        Self::from(&crate::config::LimitsConfig::default())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -186,7 +210,7 @@ pub struct SyncCursor {
     pub tombstone_count: u64,
 }
 
-/// Result of `Storage::insert_posts`.
+/// Result of `Storage::insert_posts` and `Storage::insert_interactions`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InsertCount {
     /// Rows inserted.
@@ -347,8 +371,33 @@ fn escape_like(input: &str) -> String {
 
 /// Matches counted by `search_posts`.
 const MAX_SEARCH_COUNT: i64 = 10_000;
-/// Rows deleted per transaction by `prune_older_than`.
+/// Rows deleted per transaction by `prune_older_than` and `purge_pending_content`.
 const PRUNE_BATCH: i64 = 1_000;
+
+/// The statements of one purge (`Storage::purge`), each run in batches: the posts,
+/// interactions and deletions of the author `?3` stored up to the time `?1`, at most `?2`
+/// rows per statement.
+const PURGE_SQL: [&str; 4] = [
+    "DELETE FROM interactions WHERE rowid IN
+         (SELECT rowid FROM interactions WHERE author = ?3 AND indexed_at <= ?1 LIMIT ?2)",
+    "DELETE FROM posts WHERE seq IN
+         (SELECT seq FROM posts WHERE author = ?3 AND indexed_at <= ?1 LIMIT ?2)",
+    "DELETE FROM post_tombstones WHERE (author, id) IN
+         (SELECT author, id FROM post_tombstones
+          WHERE author = ?3 AND deleted_at <= ?1 LIMIT ?2)",
+    "DELETE FROM interaction_tombstones WHERE (author, id) IN
+         (SELECT author, id FROM interaction_tombstones
+          WHERE author = ?3 AND deleted_at <= ?1 LIMIT ?2)",
+];
+
+/// Deletes the deletions of the author `?1` past the newest `?2`.
+const TRIM_POST_TOMBSTONES_SQL: &str = "DELETE FROM post_tombstones WHERE (author, id) IN
+     (SELECT author, id FROM post_tombstones WHERE author = ?1
+      ORDER BY deleted_at DESC, id DESC LIMIT -1 OFFSET ?2)";
+const TRIM_INTERACTION_TOMBSTONES_SQL: &str =
+    "DELETE FROM interaction_tombstones WHERE (author, id) IN
+     (SELECT author, id FROM interaction_tombstones WHERE author = ?1
+      ORDER BY deleted_at DESC, id DESC LIMIT -1 OFFSET ?2)";
 
 impl Storage {
     const MIGRATIONS: &'static [(&'static str, &'static str)] = &[
@@ -358,6 +407,10 @@ impl Storage {
             include_str!("../migrations/002_moderation.sql"),
         ),
         ("003_media", include_str!("../migrations/003_media.sql")),
+        (
+            "004_content_limits",
+            include_str!("../migrations/004_content_limits.sql"),
+        ),
     ];
 
     pub async fn open(path: &Path) -> anyhow::Result<Self> {
@@ -372,7 +425,17 @@ impl Storage {
             .connect_with(options)
             .await?;
         Self::run_migrations(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            limits: ContentLimits::default(),
+        })
+    }
+
+    /// Replace the per-user limits of interactions and deletions, which are the defaults
+    /// of `[limits]` after `open`.
+    pub fn with_content_limits(mut self, limits: ContentLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     /// Create an in-memory storage instance for testing.
@@ -386,7 +449,10 @@ impl Storage {
             .connect_with(options)
             .await?;
         Self::run_migrations(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            limits: ContentLimits::default(),
+        })
     }
 
     async fn run_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
@@ -474,7 +540,8 @@ impl Storage {
             .ok_or(ChangeError::Rejected(Rejection::NotRegistered))
     }
 
-    /// Delete the posts, interactions and tombstones stored for `pubkey`.
+    /// Delete the posts, interactions and tombstones stored for `pubkey`, in the
+    /// transaction of `conn`. `request_purge` deletes them in batches instead.
     async fn delete_content(
         conn: &mut SqliteConnection,
         pubkey: &Pubkey,
@@ -514,21 +581,102 @@ impl Storage {
         Ok(())
     }
 
-    /// Delete inactive registration rows that were deactivated before `before_ms`.
-    /// Their replay and downgrade floors are deleted with them. Returns the number of
-    /// deleted rows.
-    pub async fn prune_inactive_registrations(&self, before_ms: i64) -> anyhow::Result<u64> {
-        let result =
-            sqlx::query("DELETE FROM registrations WHERE is_active = 0 AND last_seen < ?1")
-                .bind(before_ms)
-                .execute(&self.pool)
+    /// Record, in the transaction of `conn`, that the content `pubkey` stored up to `now`
+    /// is to be deleted by `purge_pending_content`. A pending purge of `pubkey` is moved
+    /// to the later time.
+    async fn request_purge(
+        conn: &mut SqliteConnection,
+        pubkey: &Pubkey,
+        now: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO content_purges (pubkey, requested_at) VALUES (?1, ?2)
+             ON CONFLICT(pubkey) DO UPDATE
+             SET requested_at = MAX(requested_at, excluded.requested_at)",
+        )
+        .bind(pubkey)
+        .bind(now)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
+    /// Delete the content of every pending purge (`request_purge`) in batches of
+    /// `PRUNE_BATCH` rows, one write transaction each, and then the purge. Content the
+    /// user stored after the purge was requested, as after a new registration, is kept.
+    /// Returns the number of deleted rows.
+    pub async fn purge_pending_content(&self) -> anyhow::Result<u64> {
+        let pending: Vec<(Pubkey, i64)> =
+            sqlx::query_as("SELECT pubkey, requested_at FROM content_purges")
+                .fetch_all(&self.pool)
                 .await?;
+        let mut deleted = 0;
+        for (pubkey, requested_at) in pending {
+            deleted += self.purge(&pubkey, requested_at).await?;
+        }
+        Ok(deleted)
+    }
+
+    /// `purge_pending_content` for `pubkey` only.
+    async fn purge_content_of(&self, pubkey: &Pubkey) -> anyhow::Result<u64> {
+        let requested_at: Option<i64> =
+            sqlx::query_scalar("SELECT requested_at FROM content_purges WHERE pubkey = ?1")
+                .bind(pubkey)
+                .fetch_optional(&self.pool)
+                .await?;
+        match requested_at {
+            Some(requested_at) => self.purge(pubkey, requested_at).await,
+            None => Ok(0),
+        }
+    }
+
+    /// Delete the content of `pubkey` stored up to `requested_at` in batches, then the
+    /// pending purge unless it was moved to a later time meanwhile.
+    async fn purge(&self, pubkey: &Pubkey, requested_at: i64) -> anyhow::Result<u64> {
+        let mut deleted = 0;
+        for sql in PURGE_SQL {
+            deleted += self
+                .delete_in_batches(sql, requested_at, Some(pubkey))
+                .await?;
+        }
+        sqlx::query("DELETE FROM content_purges WHERE pubkey = ?1 AND requested_at = ?2")
+            .bind(pubkey)
+            .bind(requested_at)
+            .execute(&self.pool)
+            .await?;
+        Ok(deleted)
+    }
+
+    /// Run `purge_content_of` after a change that committed, and log a failure: the purge
+    /// stays pending and the next `purge_pending_content` completes it.
+    async fn purge_after_commit(&self, pubkey: &Pubkey) {
+        if let Err(e) = self.purge_content_of(pubkey).await {
+            tracing::error!(
+                "[storage] deleting the content of {} failed, retried later: {e}",
+                pubkey.fmt_short()
+            );
+        }
+    }
+
+    /// Delete inactive registration rows that were deactivated before `before_ms`, except
+    /// those whose content is still to be deleted (`request_purge`). Their replay and
+    /// downgrade floors are deleted with them. Returns the number of deleted rows.
+    pub async fn prune_inactive_registrations(&self, before_ms: i64) -> anyhow::Result<u64> {
+        let result = sqlx::query(
+            "DELETE FROM registrations WHERE is_active = 0 AND last_seen < ?1
+             AND pubkey NOT IN (SELECT pubkey FROM content_purges)",
+        )
+        .bind(before_ms)
+        .execute(&self.pool)
+        .await?;
         Ok(result.rows_affected())
     }
 
     /// Deactivate every active registration whose `last_active_at` (last accepted signed
     /// request or completed sync) is before `before_ms`, as an unregistration does, and mark
-    /// it expired, in one transaction. Returns their master pubkeys.
+    /// it expired, in one transaction that requests the purge of the public ones' content.
+    /// Then run `purge_pending_content`. Returns the master pubkeys of the deactivated
+    /// registrations.
     pub async fn expire_inactive_registrations(
         &self,
         before_ms: i64,
@@ -544,7 +692,7 @@ impl Storage {
         .await?;
         for (pubkey, visibility) in &rows {
             if visibility == "public" {
-                Self::delete_content(&mut tx, pubkey).await?;
+                Self::request_purge(&mut tx, pubkey, now).await?;
             }
             Self::deactivate(&mut tx, pubkey, now).await?;
             sqlx::query("UPDATE registrations SET expired = 1 WHERE pubkey = ?1")
@@ -553,6 +701,9 @@ impl Storage {
                 .await?;
         }
         tx.commit().await?;
+        if let Err(e) = self.purge_pending_content().await {
+            tracing::error!("[storage] deleting the content of expired users failed: {e}");
+        }
         Ok(rows.into_iter().map(|(pubkey, _)| pubkey).collect())
     }
 
@@ -561,8 +712,9 @@ impl Storage {
     /// For a signed HTTP request the transaction first rejects a `timestamp` that is not
     /// greater than the last accepted one. A profile is stored only under the rule of
     /// `apply_profile`; a profile with private visibility deactivates
-    /// the registration. Posts, interactions and tombstones of the user are deleted when
-    /// the registration stops being active with public visibility.
+    /// the registration. When the registration stops being active with public visibility,
+    /// the transaction requests the purge of the user's posts, interactions and tombstones
+    /// (`request_purge`), which runs in batches after the commit.
     pub async fn apply_registration_change(
         &self,
         change: &RegistrationChange<'_>,
@@ -689,10 +841,14 @@ impl Storage {
         };
 
         let is_public = outcome.is_active && outcome.visibility == Visibility::Public;
-        if was_public && !is_public {
-            Self::delete_content(&mut tx, pubkey).await?;
+        let purge = was_public && !is_public;
+        if purge {
+            Self::request_purge(&mut tx, pubkey, now).await?;
         }
         tx.commit().await?;
+        if purge {
+            self.purge_after_commit(pubkey).await;
+        }
         Ok(outcome)
     }
 
@@ -895,6 +1051,17 @@ impl Storage {
         Ok(rows)
     }
 
+    /// Whether `pubkey` has an active registration.
+    pub async fn is_registered(&self, pubkey: &Pubkey) -> anyhow::Result<bool> {
+        let active: bool = sqlx::query_scalar(
+            "SELECT COUNT(*) > 0 FROM registrations WHERE pubkey = ?1 AND is_active = 1",
+        )
+        .bind(pubkey)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(active)
+    }
+
     pub async fn registration_count(&self) -> anyhow::Result<i64> {
         let count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM registrations WHERE is_active = 1")
@@ -1009,7 +1176,8 @@ impl Storage {
     }
 
     /// Record that `author` deleted the posts `ids`, and delete those posts, in one
-    /// transaction. Returns the number of posts deleted.
+    /// transaction. Of the deletions of `author`, the newest `max_tombstones_per_user`
+    /// are kept. Returns the number of posts deleted.
     ///
     /// Nothing is changed unless `author` has an active public registration.
     pub async fn apply_tombstones(&self, author: &Pubkey, ids: &[Id]) -> anyhow::Result<u64> {
@@ -1039,8 +1207,31 @@ impl Storage {
                 .await?
                 .rows_affected();
         }
+        Self::trim_tombstones(
+            &mut tx,
+            TRIM_POST_TOMBSTONES_SQL,
+            author,
+            self.limits.max_tombstones_per_user,
+        )
+        .await?;
         tx.commit().await?;
         Ok(deleted)
+    }
+
+    /// Run `sql` (`TRIM_POST_TOMBSTONES_SQL` or `TRIM_INTERACTION_TOMBSTONES_SQL`) for
+    /// `author`, keeping their newest `max` deletions.
+    async fn trim_tombstones(
+        conn: &mut SqliteConnection,
+        sql: &'static str,
+        author: &Pubkey,
+        max: u32,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(sql)
+            .bind(author)
+            .bind(i64::from(max))
+            .execute(conn)
+            .await?;
+        Ok(())
     }
 
     /// Delete posts and interactions with a timestamp below `before_ms`.
@@ -1051,6 +1242,7 @@ impl Storage {
                 "DELETE FROM posts WHERE seq IN
                      (SELECT seq FROM posts WHERE timestamp < ?1 LIMIT ?2)",
                 before_ms,
+                None,
             )
             .await?;
         let interactions = self
@@ -1058,24 +1250,29 @@ impl Storage {
                 "DELETE FROM interactions WHERE rowid IN
                      (SELECT rowid FROM interactions WHERE timestamp < ?1 LIMIT ?2)",
                 before_ms,
+                None,
             )
             .await?;
         Ok((posts, interactions))
     }
 
-    /// Run `sql` (bound to `before_ms` and `PRUNE_BATCH`) in one write transaction per
-    /// batch until it deletes fewer than `PRUNE_BATCH` rows, so other writers wait for one
-    /// batch at most. Returns the number of deleted rows.
-    async fn delete_in_batches(&self, sql: &'static str, before_ms: i64) -> anyhow::Result<u64> {
+    /// Run `sql` (bound to `before_ms`, `PRUNE_BATCH` and, if given, `author`) in one
+    /// write transaction per batch until it deletes fewer than `PRUNE_BATCH` rows, so other
+    /// writers wait for one batch at most. Returns the number of deleted rows.
+    async fn delete_in_batches(
+        &self,
+        sql: &'static str,
+        before_ms: i64,
+        author: Option<&Pubkey>,
+    ) -> anyhow::Result<u64> {
         let mut total = 0;
         loop {
             let mut tx = self.begin_write().await?;
-            let deleted = sqlx::query(sql)
-                .bind(before_ms)
-                .bind(PRUNE_BATCH)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
+            let mut query = sqlx::query(sql).bind(before_ms).bind(PRUNE_BATCH);
+            if let Some(author) = author {
+                query = query.bind(author);
+            }
+            let deleted = query.execute(&mut *tx).await?.rows_affected();
             tx.commit().await?;
             total += deleted;
             if deleted < PRUNE_BATCH as u64 {
@@ -1239,21 +1436,32 @@ impl Storage {
     ///
     /// Nothing is inserted unless `author` has an active public registration. An
     /// interaction is skipped if its author differs from `author`, it is already stored, or
-    /// a deletion of it is stored. Returns the number of rows inserted.
+    /// a deletion of it is stored. If `author` then has more than
+    /// `max_interactions_per_user` interactions, the oldest one is deleted, as
+    /// `insert_posts` does for posts. An interaction of `interactions` deleted that way
+    /// counts as `over_limit`, not as `stored`.
     pub async fn insert_interactions(
         &self,
         author: &Pubkey,
         interactions: &[Interaction],
-    ) -> anyhow::Result<usize> {
-        let mut stored = 0;
+    ) -> anyhow::Result<InsertCount> {
+        let mut count = InsertCount::default();
         if interactions.is_empty() {
-            return Ok(stored);
+            return Ok(count);
         }
+        let max = i64::from(self.limits.max_interactions_per_user);
         let now = to_i64(now_millis());
         let mut tx = self.begin_write().await?;
         if !Self::is_active_public(&mut tx, author).await? {
-            return Ok(stored);
+            return Ok(count);
         }
+        let mut stored_total: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM interactions WHERE author = ?1")
+                .bind(author)
+                .fetch_one(&mut *tx)
+                .await?;
+        // Interactions of this call that are still stored.
+        let mut inserted: HashSet<&Id> = HashSet::new();
         for interaction in interactions.iter().filter(|i| i.author == author) {
             let result = sqlx::query(
                 "INSERT OR IGNORE INTO interactions
@@ -1273,16 +1481,43 @@ impl Storage {
             .bind(now)
             .execute(&mut *tx)
             .await?;
-            if result.rows_affected() > 0 {
-                stored += 1;
+            if result.rows_affected() == 0 {
+                continue;
             }
+            stored_total += 1;
+            if stored_total > max {
+                let evicted: Option<Id> = sqlx::query_scalar(
+                    "DELETE FROM interactions WHERE rowid = (
+                         SELECT rowid FROM interactions WHERE author = ?1
+                         ORDER BY timestamp ASC, id ASC LIMIT 1
+                     ) RETURNING id",
+                )
+                .bind(author)
+                .fetch_optional(&mut *tx)
+                .await?;
+                stored_total -= 1;
+                if evicted.as_ref() == Some(&interaction.id) {
+                    count.over_limit += 1;
+                    continue;
+                }
+                if let Some(evicted) = evicted
+                    && inserted.remove(&evicted)
+                {
+                    count.stored -= 1;
+                    count.over_limit += 1;
+                }
+            }
+            inserted.insert(&interaction.id);
+            count.stored += 1;
         }
         tx.commit().await?;
-        Ok(stored)
+        Ok(count)
     }
 
     /// Record that `author` deleted the interaction `id`, and delete it, in one
-    /// transaction. Returns `true` if a stored interaction was deleted.
+    /// transaction. Of the interaction deletions of `author`, the newest
+    /// `max_tombstones_per_user` are kept. Returns `true` if a stored interaction was
+    /// deleted.
     ///
     /// Nothing is changed unless `author` has an active public registration.
     pub async fn delete_interaction(&self, id: &Id, author: &Pubkey) -> anyhow::Result<bool> {
@@ -1304,6 +1539,13 @@ impl Storage {
             .bind(author)
             .execute(&mut *tx)
             .await?;
+        Self::trim_tombstones(
+            &mut tx,
+            TRIM_INTERACTION_TOMBSTONES_SQL,
+            author,
+            self.limits.max_tombstones_per_user,
+        )
+        .await?;
         tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
@@ -1500,9 +1742,13 @@ impl Storage {
 
     /// The values a `SyncRequest` for `author` carries, read in one transaction.
     ///
-    /// `since` is `min_timestamp` (the retention floor), or the timestamp of the oldest of
-    /// the newest `max_posts` stored posts if that is later: at the limit, an older post
-    /// would be removed again by `insert_posts`, so it is not requested.
+    /// `since` is the latest of `min_timestamp` (the retention floor), the timestamp of the
+    /// oldest of the newest `max_posts` stored posts, and the timestamp of the oldest of the
+    /// newest `max_interactions_per_user` stored interactions: at a limit, an older post or
+    /// interaction would be removed again by `insert_posts` or `insert_interactions`, so it
+    /// is not requested, and the counts sent match those of the responding device. The
+    /// tombstone count is bounded by `max_tombstones_per_user`, so counting it reads at
+    /// most that many index entries.
     pub async fn get_sync_cursor(
         &self,
         author: &Pubkey,
@@ -1520,7 +1766,22 @@ impl Storage {
             .checked_sub(1)
             .and_then(|index| posts.get(index))
             .map_or(0, |(_, timestamp)| to_u64(*timestamp));
-        let since = min_timestamp.max(limit_floor);
+        let interaction_floor: Option<i64> = match self.limits.max_interactions_per_user {
+            0 => None,
+            max => {
+                sqlx::query_scalar(
+                    "SELECT timestamp FROM interactions WHERE author = ?1
+                     ORDER BY timestamp DESC LIMIT 1 OFFSET ?2",
+                )
+                .bind(author)
+                .bind(i64::from(max) - 1)
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+        };
+        let since = min_timestamp
+            .max(limit_floor)
+            .max(interaction_floor.map_or(0, to_u64));
         posts.retain(|(_, timestamp)| to_u64(*timestamp) >= since);
         let (interaction_count, newest_interaction): (i64, i64) = sqlx::query_as(
             "SELECT COUNT(*), COALESCE(MAX(timestamp), 0) FROM interactions

@@ -2,7 +2,7 @@
 //! operator (`proscenium-server reports` lists them).
 
 use super::layout;
-use crate::api::{AppState, ReportError, store_report};
+use crate::api::{AppState, ClientAddress, ReportError, store_report};
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Form, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -106,6 +106,7 @@ async fn show_form(State(state): State<AppState>, Query(form): Query<ReportForm>
 /// again with what is wrong. A form sent by another site's page is refused.
 async fn send_form(
     State(state): State<AppState>,
+    address: ClientAddress,
     headers: HeaderMap,
     Form(form): Form<ReportForm>,
 ) -> Response {
@@ -128,7 +129,7 @@ async fn send_form(
                 .into_response();
         }
     };
-    match store_report(&state, request, "web").await {
+    match store_report(&state, address, request, "web").await {
         Ok(_) => Redirect::to(SENT).into_response(),
         Err(error) => {
             let text = match error {

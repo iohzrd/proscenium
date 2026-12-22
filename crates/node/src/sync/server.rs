@@ -211,7 +211,7 @@ pub async fn handle_sync(
     drop(id_timestamps);
 
     // 1. Tombstones, only if the counts differ.
-    if req.tombstone_count != server_tombstone_count {
+    if tombstone_counts_differ(req.tombstone_count, server_tombstone_count) {
         let tombstones = storage
             .get_post_tombstones(author, MAX_SYNC_TOMBSTONES)
             .await
@@ -302,6 +302,15 @@ pub async fn handle_sync(
 /// the request's digest equals the digest over the responder's posts with a timestamp
 /// up to the requester's newest, so the posts after that timestamp complete the
 /// requester's set. Otherwise `NeedIdDiff`.
+/// Whether the requester's count of an author's post tombstones differs from the
+/// responder's. Counts are compared up to `MAX_SYNC_TOMBSTONES`, the most one sync
+/// carries, so that an author with more does not mismatch for good: the requester never
+/// gets more than that many from a sync, and gossip and push carry the newer ones.
+fn tombstone_counts_differ(requester: u64, responder: u64) -> bool {
+    let cap = MAX_SYNC_TOMBSTONES as u64;
+    requester.min(cap) != responder.min(cap)
+}
+
 fn select_mode(
     req: &SyncRequest,
     id_timestamps: &[(Id, u64)],
@@ -311,7 +320,7 @@ fn select_mode(
     let mut all_ids: Vec<Id> = id_timestamps.iter().map(|(id, _)| id.clone()).collect();
     if req.post_count == all_ids.len() as u64
         && req.interaction_count == interaction_count
-        && req.tombstone_count == tombstone_count
+        && !tombstone_counts_differ(req.tombstone_count, tombstone_count)
         && req.post_ids_digest == post_ids_digest(&mut all_ids)
     {
         return SyncMode::UpToDate;
@@ -557,6 +566,17 @@ async fn write_post_frames(send: &mut SendStream, posts: Vec<Post>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tombstone_counts_are_compared_up_to_what_one_sync_carries() {
+        let cap = MAX_SYNC_TOMBSTONES as u64;
+        assert!(tombstone_counts_differ(3, 4));
+        assert!(!tombstone_counts_differ(4, 4));
+        assert!(tombstone_counts_differ(cap - 1, cap + 5));
+        // Past the cap the requester cannot catch up through syncs.
+        assert!(!tombstone_counts_differ(cap, cap + 5));
+        assert!(!tombstone_counts_differ(cap + 9, cap + 5));
+    }
     use protocol::Profile;
     use protocol::test_util::*;
 

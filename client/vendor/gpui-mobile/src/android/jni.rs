@@ -890,7 +890,7 @@ pub fn run_event_loop(app: &AndroidApp) {
         // Log a heartbeat every 5 seconds so we can tell if the loop is alive.
         let now = std::time::Instant::now();
         if now.duration_since(last_heartbeat) >= Duration::from_secs(5) {
-            log::info!(
+            log::trace!(
                 "run_event_loop: heartbeat — iteration={}, init_done={}, active={}",
                 iteration,
                 INIT_WINDOW_DONE.load(Ordering::Relaxed),
@@ -1363,6 +1363,18 @@ fn refresh_safe_area(app: &AndroidApp, win: &super::window::AndroidWindow) {
     );
 }
 
+/// Ask the loop to resume (`true`) or pause, dropping a request of the other kind that it
+/// has not handled yet.
+fn request_foreground(foreground: bool) {
+    let (asked, dropped) = if foreground {
+        (&RESUME_PENDING, &PAUSE_PENDING)
+    } else {
+        (&PAUSE_PENDING, &RESUME_PENDING)
+    };
+    dropped.store(false, Ordering::Relaxed);
+    asked.store(true, Ordering::Relaxed);
+}
+
 /// Pause all platform views when the app goes to background.
 fn pause_platform_views() {
     let _ = with_env(|env| {
@@ -1432,25 +1444,28 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
             WINDOW_RESIZED_PENDING.store(true, Ordering::Relaxed);
         }
 
+        // Of a pause and a resume that arrive before the loop handles either, the later
+        // one wins: handled in a fixed order, a resume followed by a pause would leave the
+        // window active in the background.
         MainEvent::GainedFocus => {
             log::info!("MainEvent::GainedFocus");
-            RESUME_PENDING.store(true, Ordering::Relaxed);
+            request_foreground(true);
         }
 
         MainEvent::LostFocus => {
             log::info!("MainEvent::LostFocus");
-            PAUSE_PENDING.store(true, Ordering::Relaxed);
+            request_foreground(false);
         }
 
         MainEvent::Resume { .. } => {
             log::info!("MainEvent::Resume");
-            RESUME_PENDING.store(true, Ordering::Relaxed);
+            request_foreground(true);
         }
 
         MainEvent::Pause => {
             log::info!("MainEvent::Pause");
             // set_active uses AtomicBool so it never blocks.
-            PAUSE_PENDING.store(true, Ordering::Relaxed);
+            request_foreground(false);
         }
 
         MainEvent::ConfigChanged { .. } => {

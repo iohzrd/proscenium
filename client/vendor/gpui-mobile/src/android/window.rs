@@ -657,9 +657,11 @@ impl AndroidWindow {
         // Release our reference on the native window.
         state.native_window = None;
 
-        state.is_active = false;
-        self.active
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+        // Inactive through `set_active`, after the lock is released, so that GPUI's
+        // activation callback hears of it: set directly, a later `set_active(false)`
+        // would find nothing changed and GPUI would go on taking the window as active.
+        drop(state);
+        self.set_active(false);
 
         // NOTE: We intentionally do NOT fire the close callback here.
         // On Android, term_window means the surface is being destroyed
