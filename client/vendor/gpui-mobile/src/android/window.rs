@@ -1341,6 +1341,9 @@ pub struct AndroidPlatformWindow {
     ime_input_callback:
         Arc<Mutex<Box<dyn FnMut(gpui::PlatformInput) -> DispatchEventResult + Send>>>,
     title: String,
+    /// AccessKit's Android adapter, once `a11y_init` has attached it to the activity's
+    /// content view (see `a11y.rs`).
+    a11y: RefCell<Option<accesskit_android::InjectingAdapter>>,
 }
 
 impl AndroidPlatformWindow {
@@ -1352,12 +1355,20 @@ impl AndroidPlatformWindow {
             input_handler: Rc::new(RefCell::new(None)),
             ime_input_callback: Arc::new(Mutex::new(Box::new(|_| DispatchEventResult::default()))),
             title: String::new(),
+            a11y: RefCell::new(None),
         }
     }
 
     /// Access the underlying `AndroidWindow`.
     pub fn inner(&self) -> &Arc<AndroidWindow> {
         &self.window
+    }
+
+    /// Tells the accessibility bridge the window's size in physical pixels: the bounds of
+    /// the tree's root node (see `a11y::with_root_bounds`).
+    fn a11y_record_root_size(&self) {
+        let size = self.window.physical_size();
+        super::a11y::set_root_size(f64::from(size.width.0), f64::from(size.height.0));
     }
 }
 
@@ -1389,6 +1400,22 @@ impl HasDisplayHandle for AndroidPlatformWindow {
         // SAFETY: Android display handle has no lifetime requirements.
         Ok(unsafe { raw_window_handle::DisplayHandle::borrow_raw(raw) })
     }
+}
+
+/// The printable text of a `KeyDown` event without shortcut modifiers.
+fn key_down_text(event: &gpui::PlatformInput) -> Option<&str> {
+    let gpui::PlatformInput::KeyDown(key_down) = event else {
+        return None;
+    };
+    let mods = &key_down.keystroke.modifiers;
+    if mods.control || mods.alt || mods.platform || mods.function {
+        return None;
+    }
+    let key_char = key_down.keystroke.key_char.as_deref()?;
+    if key_char.is_empty() || key_char.chars().any(char::is_control) {
+        return None;
+    }
+    Some(key_char)
 }
 
 impl PlatformWindow for AndroidPlatformWindow {
@@ -1472,6 +1499,23 @@ impl PlatformWindow for AndroidPlatformWindow {
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
         self.input_handler.borrow_mut().take()
+    }
+
+    fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+        // Drop the old adapter first: its drop (uninstalling the delegate) and the new
+        // adapter's install are both posted to the UI thread, in this order. A new adapter
+        // finding the old delegate still on the view panics.
+        drop(self.a11y.borrow_mut().take());
+        self.a11y_record_root_size();
+        *self.a11y.borrow_mut() = super::a11y::install(callbacks);
+    }
+
+    fn a11y_tree_update(&self, tree_update: gpui::accesskit::TreeUpdate) {
+        self.a11y_record_root_size();
+        if let Some(adapter) = self.a11y.borrow_mut().as_mut() {
+            // The root node needs the window's bounds (see `with_root_bounds`).
+            adapter.update_if_active(|| super::a11y::with_root_bounds(tree_update));
+        }
     }
 
     fn text_input_state_changed(&self, change: gpui::TextInputStateChange) {
@@ -1589,7 +1633,28 @@ impl PlatformWindow for AndroidPlatformWindow {
                     super::text_input::drain(&input_handler, &mut callback);
                     super::text_input::finish_composition(&input_handler);
                 }
-                callback(event)
+                // A printable key of a hardware keyboard that nothing handled is typed into
+                // the focused input, as the IME's text is.
+                let key_text = key_down_text(&event).map(str::to_owned);
+                let result = callback(event);
+                if let Some(text) = key_text.filter(|_| result.propagate) {
+                    if input_handler.borrow().is_some() {
+                        super::text_input::finish_composition(&input_handler);
+                        let handler = input_handler.borrow_mut().take();
+                        if let Some(mut handler) = handler {
+                            handler.replace_text_in_range(None, &text);
+                            let mut slot = input_handler.borrow_mut();
+                            if slot.is_none() {
+                                *slot = Some(handler);
+                            }
+                        }
+                        return DispatchEventResult {
+                            propagate: false,
+                            default_prevented: true,
+                        };
+                    }
+                }
+                result
             },
         );
         // Bridge AndroidWindow touch/key callbacks → gpui::PlatformInput.
@@ -1617,6 +1682,8 @@ impl PlatformWindow for AndroidPlatformWindow {
             };
             let mut active_touches = HashMap::new();
             let mut fling_guard = crate::fling_guard::FlingGuard::new();
+            // Pinch is derived from the same pointers; the raw touches still go out as touches.
+            let mut pinch = crate::pinch::PinchTracker::new();
             self.window.on_touch(move |touch| {
                 let phase = match touch.action {
                     0 => gpui::TouchPhase::Started,
@@ -1647,11 +1714,44 @@ impl PlatformWindow for AndroidPlatformWindow {
                     predicted_position: None,
                     force: None,
                 };
+                let pointer_phase = match phase {
+                    gpui::TouchPhase::Started => crate::pinch::PointerPhase::Down,
+                    gpui::TouchPhase::Moved => crate::pinch::PointerPhase::Move,
+                    gpui::TouchPhase::Ended => crate::pinch::PointerPhase::Up,
+                    gpui::TouchPhase::Cancelled => crate::pinch::PointerPhase::Cancel,
+                };
+                let mut pinch_step = pinch
+                    .update(touch.id, pointer_phase, touch.x / scale, touch.y / scale)
+                    .map(|step| {
+                        use crate::pinch::PinchPhase;
+                        gpui::PlatformInput::Pinch(gpui::PinchEvent {
+                            position: gpui::point(gpui::px(step.x), gpui::px(step.y)),
+                            delta: step.delta,
+                            modifiers: Default::default(),
+                            phase: match step.phase {
+                                PinchPhase::Started => gpui::TouchPhase::Started,
+                                PinchPhase::Moved => gpui::TouchPhase::Moved,
+                                PinchPhase::Ended => gpui::TouchPhase::Ended,
+                                PinchPhase::Cancelled => gpui::TouchPhase::Cancelled,
+                            },
+                        })
+                    });
+                let ending = matches!(phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled);
                 let mut cb = cb.lock();
+                // A pinch that ends goes out before the touch that ends it, so a view that
+                // ignores the first finger's drag while pinching ends the pinch first.
+                if ending {
+                    if let Some(input) = pinch_step.take() {
+                        cb(input);
+                    }
+                }
                 fling_guard.relay(event, next_touch_id, |event| {
                     cb(gpui::PlatformInput::Touch(event));
                 });
-                if matches!(phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
+                if let Some(input) = pinch_step {
+                    cb(input);
+                }
+                if ending {
                     active_touches.remove(&touch.id);
                 }
             });
@@ -2447,5 +2547,48 @@ mod tests {
         assert_eq!(ids[0], ids[2]);
         assert_ne!(ids[0], ids[3]);
         assert_ne!(ids[1], ids[3]);
+    }
+
+    #[test]
+    fn key_down_text_accepts_printable_and_rejects_controls_or_shortcuts() {
+        let key_down = |key: &str, key_char: Option<&str>, modifiers| {
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke {
+                    modifiers,
+                    key: key.into(),
+                    key_char: key_char.map(Into::into),
+                },
+                is_held: false,
+                prefer_character_input: true,
+            })
+        };
+        let none = gpui::Modifiers::none;
+        assert_eq!(key_down_text(&key_down("1", Some("1"), none())), Some("1"));
+        assert_eq!(key_down_text(&key_down("a", Some("a"), none())), Some("a"));
+        assert_eq!(
+            key_down_text(&key_down("1", Some("!"), gpui::Modifiers::shift())),
+            Some("!")
+        );
+        assert_eq!(key_down_text(&key_down("å", Some("å"), none())), Some("å"));
+        assert_eq!(
+            key_down_text(&key_down("c", Some("c"), gpui::Modifiers::control())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&key_down("a", Some("a"), gpui::Modifiers::alt())),
+            None
+        );
+        assert_eq!(key_down_text(&key_down("enter", Some("\n"), none())), None);
+        assert_eq!(key_down_text(&key_down("backspace", None, none())), None);
+        assert_eq!(
+            key_down_text(&gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke {
+                    modifiers: none(),
+                    key: "1".into(),
+                    key_char: Some("1".into()),
+                },
+            })),
+            None
+        );
     }
 }

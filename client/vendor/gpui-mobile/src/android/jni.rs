@@ -1841,6 +1841,36 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeIme(
     });
 }
 
+/// `GpuiInputActivity`'s `AccessibilityManager` state listener: an accessibility client
+/// (a screen reader, UiAutomation) connected or the last one left. Switches GPUI's
+/// accessibility tree on or off (see `a11y.rs`).
+///
+/// # Safety
+/// Called by JNI on the UI thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeA11yClients(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    connected: u8,
+) {
+    super::a11y::clients_changed(connected != 0);
+}
+
+/// `GpuiInputActivity`'s layout listener on the accessibility host view: where that view
+/// sits in the window, in physical pixels (see `a11y::set_host_offset`).
+///
+/// # Safety
+/// Called by JNI on the UI thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeA11yHostOffset(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    x: i32,
+    y: i32,
+) {
+    super::a11y::set_host_offset(f64::from(x), f64::from(y));
+}
+
 /// Receive the soft keyboard's insets from `GpuiInputActivity`'s window-insets
 /// listener, on the UI thread: stored, then applied on GPUI's native thread.
 ///

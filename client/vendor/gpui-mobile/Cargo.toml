@@ -15,6 +15,12 @@ gpui = { version = "=0.3.0", default-features = false }
 log = "0.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
+# AccessKit's Android adapter: exposes GPUI's accessibility tree to TalkBack, UiAutomator
+# and Appium by injecting an AccessibilityDelegate into the activity's content view.
+# `embedded-dex` carries its one Java class inside the crate. It uses jni 0.21
+# (re-exported), not 0.22 below. Pinned to 0.7.5: it needs accesskit ^0.24.1, which is
+# the accesskit of gpui 0.3.0 (0.9 needs 0.25, and the two would not share `TreeUpdate`).
+accesskit_android = { version = "=0.7.5", features = ["embedded-dex"] }
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
 anyhow = "1"
@@ -23,6 +29,8 @@ futures = "0.3"
 gpui_wgpu = { package = "gpui_renderer_wgpu", version = "=0.3.0" }
 jni = "0.22"
 libc = "0.2"
+# Maps /system/fonts files instead of reading them into the heap.
+memmap2 = "0.9"
 # Keep `ndk` on the baseline `nativewindow` feature set. Enabling `api-level-31` links
 # API 31 symbols directly, so the shared library fails to `dlopen` on older Android
 # versions before our own code runs.

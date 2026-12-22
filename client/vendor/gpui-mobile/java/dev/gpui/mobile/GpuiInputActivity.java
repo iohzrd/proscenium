@@ -11,8 +11,11 @@ import android.text.InputType;
 import android.text.Selection;
 import android.text.TextWatcher;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -23,6 +26,16 @@ import android.widget.EditText;
 /** NativeActivity with a UI-thread InputConnection for multistage IMEs. */
 public class GpuiInputActivity extends NativeActivity {
     private InputProxy input;
+
+    /**
+     * Tells Rust whether an accessibility client (a screen reader, or UiAutomation, which
+     * is what {@code uiautomator dump} and Appium use) is connected. AccessKit's Android
+     * adapter never learns that one left, and GPUI rebuilds its whole accessibility tree on
+     * every frame until told otherwise, so Rust stops building it when this says false.
+     * AccessibilityManager's enabled state is true while a service or UiAutomation is bound.
+     */
+    private final AccessibilityManager.AccessibilityStateChangeListener a11yListener =
+            enabled -> nativeA11yClients(enabled);
 
     @Override protected void onCreate(Bundle state) {
         // NativeActivity's dlopen alone does not register JNI native methods.
@@ -43,6 +56,65 @@ public class GpuiInputActivity extends NativeActivity {
                 return view.onApplyWindowInsets(insets);
             });
         }
+        AccessibilityManager manager = (AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
+        if (manager != null) manager.addAccessibilityStateChangeListener(a11yListener);
+    }
+
+    @Override protected void onDestroy() {
+        if (a11yHost != null && a11yHostLayout != null) {
+            ViewTreeObserver observer = a11yHost.getViewTreeObserver();
+            if (observer.isAlive()) observer.removeOnGlobalLayoutListener(a11yHostLayout);
+            a11yHost = null;
+            a11yHostLayout = null;
+        }
+        AccessibilityManager manager = (AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
+        if (manager != null) manager.removeAccessibilityStateChangeListener(a11yListener);
+        super.onDestroy();
+    }
+
+    /**
+     * The leaf view NativeActivity draws its surface into: Rust attaches the accessibility
+     * adapter (AccessKit) to it, so assistive technology and UiAutomator see GPUI's node
+     * tree under it. The content is a stack of wrappers over that view, and the soft-keyboard
+     * proxy is added after it, so child 0 is always the way down.
+     */
+    public View gpuiA11yHost() {
+        View view = findViewById(android.R.id.content);
+        if (view == null) return null;
+        while (view instanceof ViewGroup && ((ViewGroup) view).getChildCount() > 0) {
+            view = ((ViewGroup) view).getChildAt(0);
+        }
+        final View host = view;
+        runOnUiThread(() -> trackA11yHostOffset(host));
+        return view;
+    }
+
+    private View a11yHost;
+    private ViewTreeObserver.OnGlobalLayoutListener a11yHostLayout;
+    private int a11yHostX = Integer.MIN_VALUE;
+    private int a11yHostY = Integer.MIN_VALUE;
+
+    /**
+     * Tells Rust where the accessibility host view sits in the window, now and after every
+     * layout pass that moves it (rotation, the status bar showing or hiding). GPUI's node
+     * bounds are relative to the window, but AccessKit places them relative to the host view,
+     * which is laid out below the status bar when the window is not edge to edge.
+     */
+    private void trackA11yHostOffset(View host) {
+        if (a11yHostLayout != null) return;
+        a11yHost = host;
+        a11yHostLayout = () -> reportA11yHostOffset(host);
+        host.getViewTreeObserver().addOnGlobalLayoutListener(a11yHostLayout);
+        reportA11yHostOffset(host);
+    }
+
+    private void reportA11yHostOffset(View host) {
+        int[] location = new int[2];
+        host.getLocationInWindow(location);
+        if (location[0] == a11yHostX && location[1] == a11yHostY) return;
+        a11yHostX = location[0];
+        a11yHostY = location[1];
+        nativeA11yHostOffset(a11yHostX, a11yHostY);
     }
 
     public void gpuiShowKeyboard(int keyboardType, long session) {
@@ -66,8 +138,18 @@ public class GpuiInputActivity extends NativeActivity {
             input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
             input.requestFocus();
             InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            imm.restartInput(input);
-            imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+            // A proxy added and focused in this same pass has not been laid out, and the IME
+            // does not treat it as the served view yet, so restarting input and showing the
+            // keyboard right away are ignored: the first text field never got a keyboard on
+            // some phones. Do both on the proxy's next turn of the UI loop, unless a hide (which
+            // clears focus) came in first. The user tapped a text field, so ask explicitly:
+            // some keyboards ignore SHOW_IMPLICIT.
+            final InputProxy proxy = input;
+            proxy.post(() -> {
+                if (!proxy.hasFocus()) return;
+                imm.restartInput(proxy);
+                imm.showSoftInput(proxy, 0);
+            });
         });
     }
 
@@ -240,4 +322,8 @@ public class GpuiInputActivity extends NativeActivity {
 
     private static native void nativeIme(long session, int kind, String text, int start, int end);
     private static native void nativeImeInsets(int left, int top, int right, int bottom);
+
+    private static native void nativeA11yClients(boolean connected);
+
+    private static native void nativeA11yHostOffset(int x, int y);
 }

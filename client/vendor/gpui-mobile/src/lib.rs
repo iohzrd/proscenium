@@ -33,6 +33,8 @@ pub use gpui;
 pub(crate) mod fling_guard;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) mod frame_pacer;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) mod pinch;
 pub mod platform_view;
 
 // ── System chrome (status bar / navigation bar) styling ──────────────────────

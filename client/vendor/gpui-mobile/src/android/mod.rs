@@ -152,6 +152,7 @@ pub fn size<T>(width: T, height: T) -> Size<T> {
 
 // ── sub-modules ──────────────────────────────────────────────────────────────
 
+mod a11y;
 pub mod background;
 pub mod camera;
 pub mod dispatcher;

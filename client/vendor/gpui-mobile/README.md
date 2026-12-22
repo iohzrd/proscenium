@@ -135,6 +135,23 @@ permission request that does not block the event loop), so the copy stays.
   again on resume and on a configuration change. Its `device_api_level` is left out,
   see **API level** below. From `391d8b5`, only this: a clipboard item without text is
   not written, where it replaced the clip with an empty string.
+  Taken on 2026-12-22, with the fork on `gpui` 0.3.0 like upstream:
+  - `d919324`: the soft keyboard is asked for on the input proxy's next turn of the UI
+    loop, and explicitly, so the first text field tapped after launch gets one.
+  - `7c7d2a5`: a printable key of a hardware keyboard that nothing handled is typed into
+    the focused input (`key_down_text`).
+  - `c9fc280`: system fonts are mapped read-only instead of read onto the heap; the
+    mapping helpers are private here.
+  - `a6d4262`: two-finger touches also produce `PlatformInput::Pinch` (`src/pinch.rs`,
+    unchanged).
+  - `698c611` and `ea6fe47`: accessibility. `android::a11y` (from upstream's current
+    file) attaches `accesskit_android`'s adapter to the content view, so TalkBack,
+    UiAutomator and Appium see GPUI's elements that have an id and a role;
+    `GpuiInputActivity` reports whether an accessibility client is connected and where
+    the host view sits in the window, which the root node's bounds and transform use.
+  Left out: `70549e9` (a reporter for JNI errors; its calls in `a11y.rs` are removed, and
+  the app reports none), and `1e19318` (system bar styling on the UI thread), since the
+  app does not call `set_system_chrome`.
 - **API level.** `request_high_frame_rate` reads the device's API level with
   `AndroidApp::sdk_version()` (the `ro.build.version.sdk` property). Upstream calls
   `android_get_device_api_level`, which libc exports only from API 29 (the NDK's
