@@ -23,12 +23,15 @@ public class GpuiPermissionActivity extends Activity {
     static volatile String sPermission;
     /** {@code PackageManager.PERMISSION_GRANTED} or {@code PERMISSION_DENIED}. */
     static volatile int sResult = PackageManager.PERMISSION_DENIED;
+    /** Whether the activity of the request in progress started. */
+    static volatile boolean sStarted;
 
     private boolean mWaiting;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        sStarted = true;
         if (savedInstanceState != null && savedInstanceState.getBoolean(KEY_WAITING, false)) {
             // Recreated while the dialog is shown: the system delivers the answer to this
             // instance.

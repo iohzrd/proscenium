@@ -680,12 +680,12 @@ async fn the_report_form_stores_a_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_reports_api_stores_reports_up_to_the_hourly_limit() {
+async fn the_reports_api_stores_reports_up_to_the_hourly_limit_except_duplicates() {
     let app = TestApp::new("[limits]\nmax_reports_per_hour = 2\n").await;
     let target = TestUser::new(1).master_pubkey;
     const REPORTS: &str = "/api/v1/reports";
 
-    let report = serde_json::json!({ "target": target, "reason": "child-safety" });
+    let report = serde_json::json!({ "target": target, "reason": "spam" });
     let reply = app.send_json(Method::POST, REPORTS, &report).await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
     assert!(
@@ -706,9 +706,14 @@ async fn the_reports_api_stores_reports_up_to_the_hourly_limit() {
     let reply = app.send_json(Method::POST, REPORTS, &huge).await;
     assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
 
+    // The same report again is answered as received and not stored again.
     let reply = app.send_json(Method::POST, REPORTS, &report).await;
     assert_eq!(reply.status, StatusCode::CREATED);
-    let reply = app.send_json(Method::POST, REPORTS, &report).await;
+    let other = serde_json::json!({ "target": target, "reason": "scam" });
+    let reply = app.send_json(Method::POST, REPORTS, &other).await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    let third = serde_json::json!({ "target": target, "reason": "hate" });
+    let reply = app.send_json(Method::POST, REPORTS, &third).await;
     assert_eq!(
         reply.status,
         StatusCode::TOO_MANY_REQUESTS,
@@ -717,19 +722,20 @@ async fn the_reports_api_stores_reports_up_to_the_hourly_limit() {
     );
     // The form answers the same way and keeps what was filled in.
     let pk = target.to_string();
-    let fields = [("user", pk.as_str()), ("reason", "spam")];
+    let fields = [("user", pk.as_str()), ("reason", "harassment")];
     let reply = app.send_form("/report", &fields).await;
     assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(reply.body.contains("Too many reports"), "{}", reply.body);
     assert!(reply.body.contains(&format!("value=\"{pk}\"")));
+    // A report about the safety of children is stored past the hourly limit.
+    let child = serde_json::json!({ "target": target, "reason": "child-safety" });
+    let reply = app.send_json(Method::POST, REPORTS, &child).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
 
     let reports = app.storage.list_reports(false).await.unwrap();
-    assert_eq!(reports.len(), 2);
-    assert!(
-        reports
-            .iter()
-            .all(|r| r.source == "api" && r.reason == "child-safety")
-    );
+    let reasons: Vec<&str> = reports.iter().map(|r| r.reason.as_str()).collect();
+    assert_eq!(reasons, ["spam", "scam", "child-safety"]);
+    assert!(reports.iter().all(|r| r.source == "api"));
 
     // A removed user is refused at registration.
     let user = TestUser::new(1);
@@ -1079,8 +1085,9 @@ async fn registration_and_reports_are_limited_per_client_address() {
         "{}",
         reply.body
     );
+    let other = serde_json::json!({ "target": target, "reason": "scam" });
     let reply = app
-        .send_json_from(Method::POST, REPORTS, &report, B, None)
+        .send_json_from(Method::POST, REPORTS, &other, B, None)
         .await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
     assert_eq!(app.storage.list_reports(false).await.unwrap().len(), 2);

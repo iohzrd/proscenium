@@ -364,6 +364,10 @@ pub struct AndroidWindow {
     /// lifecycle handlers can set it without acquiring the state lock
     /// (which may be held by a background render thread).
     active: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether another window has the input focus while this one is in the foreground:
+    /// in split screen, a freeform window, or under the notification shade. The window
+    /// still draws and is visible, but GPUI is told it is not active (`set_focused`).
+    unfocused: Arc<std::sync::atomic::AtomicBool>,
     /// Set when the window gets a *new* surface, cleared by the next frame.
     ///
     /// A replaced swapchain starts out empty, but GPUI only repaints what it
@@ -451,6 +455,7 @@ impl AndroidWindow {
             state,
             id,
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            unfocused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             force_render_once: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }))
     }
@@ -487,6 +492,7 @@ impl AndroidWindow {
             state,
             id: ((width as u64) << 32) | (height as u64),
             active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            unfocused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             force_render_once: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         })
     }
@@ -918,11 +924,40 @@ impl AndroidWindow {
         self.state.lock().appearance
     }
 
-    /// Update the active (foreground/background) status of the window.
-    ///
-    /// Called by `on_window_focus_changed` in `jni.rs`.
+    /// Update the input focus of the window, which only GPUI's active status follows:
+    /// whether it draws and is visible follows `set_active`, the foreground. Focus
+    /// gained while the window is in the background is kept for when it returns.
+    pub fn set_focused(&self, focused: bool) {
+        use std::sync::atomic::Ordering;
+        let was = !self.unfocused.swap(!focused, Ordering::Relaxed);
+        if was == focused || !self.active.load(Ordering::Relaxed) {
+            return;
+        }
+        log::info!("AndroidWindow::set_focused({focused})");
+        let taken_cb = self.state.try_lock().and_then(|mut state| {
+            state.is_active = focused;
+            state.active_status_callback.take()
+        });
+        if let Some(mut cb) = taken_cb {
+            cb(focused);
+            if let Some(mut state) = self.state.try_lock() {
+                state.active_status_callback = Some(cb);
+            }
+        }
+    }
+
+    /// Whether GPUI sees the window as active: in the foreground and focused.
+    pub fn is_focused(&self) -> bool {
+        self.is_active() && !self.unfocused.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Update the foreground/background status of the window, which decides whether it
+    /// draws and is visible. A window brought to the foreground is focused.
     pub fn set_active(&self, active: bool) {
         use std::sync::atomic::Ordering;
+        if active {
+            self.unfocused.store(false, Ordering::Relaxed);
+        }
         let prev = self.active.swap(active, Ordering::Relaxed);
         if prev != active {
             log::info!(
@@ -1552,7 +1587,7 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn is_active(&self) -> bool {
-        self.window.is_active()
+        self.window.is_focused()
     }
 
     fn is_hovered(&self) -> bool {
@@ -2322,6 +2357,32 @@ mod tests {
             (seen[2].0.top, seen[2].0.bottom, seen[2].1.bottom),
             (0.0, 0.0, 0.0)
         );
+    }
+
+    #[test]
+    fn focus_changes_activity_but_not_drawing() {
+        let w = AndroidWindow::headless(1080, 1920, 2.0);
+        let seen = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<bool>::new()));
+        let seen_clone = seen.clone();
+        w.on_active_status_change(move |active| seen_clone.lock().push(active));
+        assert!(w.is_focused());
+
+        // Split screen: still in the foreground, so still drawing, but not active.
+        w.set_focused(false);
+        assert!(w.is_active() && !w.is_focused());
+        w.set_focused(true);
+        assert!(w.is_focused());
+        assert_eq!(*seen.lock(), [false, true]);
+
+        // Focus that changes in the background is not reported; returning focuses.
+        w.set_focused(false);
+        w.set_active(false);
+        w.set_focused(true);
+        w.set_focused(false);
+        assert_eq!(*seen.lock(), [false, true, false]);
+        w.set_active(true);
+        assert!(w.is_focused());
+        assert_eq!(*seen.lock(), [false, true, false, true]);
     }
 
     #[test]

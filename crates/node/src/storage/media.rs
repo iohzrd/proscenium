@@ -170,12 +170,16 @@ impl Storage {
         Ok(hashes)
     }
 
-    /// Forget the downloads recorded before `cutoff`, once their blobs are removed.
+    /// Forget the downloads recorded before `cutoff`, once their blobs are removed. Removal
+    /// marks are left for `forget_media_removals`: one made after the cleanup read the
+    /// marks belongs to the next cleanup.
     pub async fn forget_media_downloads_before(&self, cutoff: u64) -> Result<u64, AppError> {
-        let result = sqlx::query("DELETE FROM media_downloads WHERE downloaded_at < ?1")
-            .bind(millis(cutoff))
-            .execute(&self.pool)
-            .await?;
+        let result = sqlx::query(
+            "DELETE FROM media_downloads WHERE downloaded_at >= 0 AND downloaded_at < ?1",
+        )
+        .bind(millis(cutoff))
+        .execute(&self.pool)
+        .await?;
         Ok(result.rows_affected())
     }
 }

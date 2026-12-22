@@ -43,6 +43,21 @@ pub struct PostList {
     composing: Option<InlineComposer>,
     /// In a thread, the reply composer always shown under the replies heading.
     reply_composer: Option<Entity<Composer>>,
+    /// Posts added or removed here, not by `merge_head`, counted: a refresh read before
+    /// the last of them would undo it, so it is not merged (`finish_refresh`).
+    changes: u64,
+    /// Whether a refresh is being read.
+    refreshing: bool,
+    /// Whether another refresh was asked for while one was being read: it runs after it.
+    refresh_again: bool,
+}
+
+/// How a refresh of a `PostList` ended (`PostList::finish_refresh`).
+pub struct RefreshEnd {
+    /// Whether the posts read are to be merged: nothing changed the list meanwhile.
+    pub merge: bool,
+    /// Whether to refresh again: it was asked for meanwhile, or the list changed.
+    pub again: bool,
 }
 
 /// A composer under the post `card`.
@@ -99,7 +114,30 @@ impl PostList {
             cache,
             composing: None,
             reply_composer: None,
+            changes: 0,
+            refreshing: false,
+            refresh_again: false,
         }
+    }
+
+    /// Start a refresh, which feed updates ask for many times in a row: unless one is
+    /// being read, in which case one more runs after it (`None`). The token goes to
+    /// `finish_refresh`, which the owner calls whatever the refresh's result.
+    pub fn start_refresh(&mut self) -> Option<u64> {
+        if self.refreshing {
+            self.refresh_again = true;
+            return None;
+        }
+        self.refreshing = true;
+        Some(self.changes)
+    }
+
+    /// The refresh started with `token` was read.
+    pub fn finish_refresh(&mut self, token: u64) -> RefreshEnd {
+        self.refreshing = false;
+        let merge = token == self.changes;
+        let again = std::mem::take(&mut self.refresh_again) || !merge;
+        RefreshEnd { merge, again }
     }
 
     /// Show the thread of the post `id`: oldest first, and without the reply context of
@@ -264,6 +302,9 @@ impl PostList {
         let count = fresh.len();
         // The list keeps the post at its top in place; at the very top the new posts show.
         let at_top = self.list.logical_scroll_top() == ListOffset::default();
+        if count > 0 {
+            self.changes += 1;
+        }
         self.posts.splice(0..0, fresh);
         self.list.splice(0..0, count);
         if at_top {
@@ -274,6 +315,15 @@ impl PostList {
 
     /// Remove the post `id`. Returns whether it was shown.
     pub fn remove(&mut self, id: &Id) -> bool {
+        let removed = self.take_out(id);
+        if removed {
+            self.changes += 1;
+        }
+        removed
+    }
+
+    /// Remove the post `id` from the list. Returns whether it was shown.
+    fn take_out(&mut self, id: &Id) -> bool {
         let Some(ix) = self.posts.iter().position(|p| p.id == id) else {
             return false;
         };
@@ -351,7 +401,7 @@ impl PostList {
             .collect();
         let at_top = self.list.logical_scroll_top() == ListOffset::default();
         for id in &gone {
-            self.remove(id);
+            self.take_out(id);
         }
         let shown: HashSet<Id> = self.posts.iter().map(|p| p.id.clone()).collect();
         let mut added = Vec::new();
@@ -626,6 +676,33 @@ mod tests {
             list.clear();
             assert!(list.is_empty());
             assert_eq!(list.list.item_count(), 0);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_refresh_read_before_a_change_is_not_merged(cx: &mut TestAppContext) {
+        let holder = cx.new(|cx| Holder {
+            posts: PostList::new(cx.new(Cache::new), cx),
+        });
+        holder.update(cx, |holder, _| {
+            let list = &mut holder.posts;
+            list.append(vec![post("b", 2), post("a", 1)]);
+            let token = list.start_refresh().expect("none running");
+            // Asked for again while one is read: it runs after.
+            assert!(list.start_refresh().is_none());
+            // The user posts "c" meanwhile; the refresh, read before, does not have it.
+            list.add_newer(vec![post("c", 3)]);
+            let end = list.finish_refresh(token);
+            assert!(!end.merge && end.again);
+            assert_eq!(ids(list), ["c", "b", "a"]);
+
+            let token = list.start_refresh().expect("none running");
+            let end = list.finish_refresh(token);
+            assert!(end.merge && !end.again);
+            // A removal also makes a refresh read before it stale.
+            let token = list.start_refresh().expect("none running");
+            list.remove(&id("a"));
+            assert!(!list.finish_refresh(token).merge);
         });
     }
 

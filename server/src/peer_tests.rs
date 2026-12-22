@@ -619,3 +619,37 @@ async fn gossip_messages_are_verified_and_applied() {
 
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_periodic_round_skips_a_recently_synced_user_whose_topic_has_a_neighbor() {
+    let harness = Harness::new().await;
+    let pk = harness.pubkey().clone();
+
+    // Before registration nothing is requested.
+    assert!(harness.manager.periodic_round().await.is_empty());
+
+    let _topic = harness
+        .peer_gossip
+        .subscribe(user_feed_topic(&pk), vec![])
+        .await
+        .unwrap();
+    // Registration requests a sync at once.
+    harness.register().await;
+    wait_for("sync after registration", || async {
+        harness.storage.get_last_synced_at(&pk).await.unwrap() > 0
+    })
+    .await;
+    wait_for("a neighbor on the feed topic", || async {
+        harness.manager.has_neighbors(&pk).await
+    })
+    .await;
+
+    // Connected and synced within the hour: skipped.
+    assert!(harness.manager.periodic_round().await.is_empty());
+
+    // Without a completed sync it is synced, connected or not.
+    harness.manager.sync_health.lock().unwrap().remove(&pk);
+    assert_eq!(harness.manager.periodic_round().await, vec![pk.clone()]);
+
+    harness.shutdown().await;
+}

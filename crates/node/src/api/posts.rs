@@ -20,9 +20,6 @@ pub async fn repost(
         let id = state.identity.read().await;
         (id.master_pubkey.clone(), id.master_key.clone())
     };
-    if state.storage.has_repost(&author, &target_post_id).await? {
-        return Err("post is already reposted".into());
-    }
     let mut post = Post {
         // Set by `sign_post` from the other fields.
         id: Id::default(),
@@ -38,7 +35,11 @@ pub async fn repost(
     };
     sign_post(&mut post, &master_key);
     validate_post(&post)?;
-    state.storage.insert_post(&post).await?;
+    // Checked and stored at once: a second tap while the first repost is stored gets
+    // this error rather than a second repost.
+    if !state.storage.insert_repost(&post).await? {
+        return Err("post is already reposted".into());
+    }
     state.gossip().broadcast_post(&post).await?;
     Ok(post)
 }

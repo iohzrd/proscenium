@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinHandle;
@@ -57,6 +58,8 @@ struct Subscription {
     handle: JoinHandle<()>,
     /// `registrations.transport_node_id` when the task was started.
     transport_node_id: Option<Pubkey>,
+    /// Whether the feed topic of the task has a neighbor, set by the task.
+    has_neighbors: Arc<AtomicBool>,
 }
 
 pub struct IngestionManager {
@@ -73,6 +76,9 @@ pub struct IngestionManager {
     pub(crate) syncing: std::sync::Mutex<HashSet<Pubkey>>,
     /// Outcomes of recent syncs per master pubkey with an active public registration.
     pub(crate) sync_health: std::sync::Mutex<HashMap<Pubkey, SyncHealth>>,
+    /// `sync.connected_interval_minutes`: the periodic round skips a user whose feed
+    /// topic has a neighbor and whose last sync completed less than this long ago.
+    connected_sync_interval: Duration,
 }
 
 impl IngestionManager {
@@ -100,6 +106,9 @@ impl IngestionManager {
             sync_permits: Semaphore::new(config.sync.max_concurrent_syncs),
             syncing: std::sync::Mutex::new(HashSet::new()),
             sync_health: std::sync::Mutex::new(HashMap::new()),
+            connected_sync_interval: Duration::from_secs(
+                config.sync.connected_interval_minutes.saturating_mul(60),
+            ),
         })
     }
 
@@ -162,12 +171,17 @@ impl IngestionManager {
         if let Some(previous) = subscriptions.remove(pubkey) {
             previous.handle.abort();
         }
-        let handle = tokio::spawn(self.clone().run_subscription(pubkey.clone()));
+        let has_neighbors = Arc::new(AtomicBool::new(false));
+        let handle = tokio::spawn(
+            self.clone()
+                .run_subscription(pubkey.clone(), has_neighbors.clone()),
+        );
         subscriptions.insert(
             pubkey.clone(),
             Subscription {
                 handle,
                 transport_node_id,
+                has_neighbors,
             },
         );
         drop(subscriptions);
@@ -201,8 +215,9 @@ impl IngestionManager {
     /// Gossip task of one user: subscribe to the feed topic and process its events.
     /// Subscribes again when the event stream ends. The delay before the next attempt
     /// doubles up to `RESUBSCRIBE_MAX_DELAY` and returns to `RESUBSCRIBE_MIN_DELAY`
-    /// after a subscription that lasted at least `RESUBSCRIBE_MAX_DELAY`.
-    fn run_subscription(self: Arc<Self>, pubkey: Pubkey) -> Task {
+    /// after a subscription that lasted at least `RESUBSCRIBE_MAX_DELAY`. Keeps
+    /// `has_neighbors` set to whether the topic has a neighbor.
+    fn run_subscription(self: Arc<Self>, pubkey: Pubkey, has_neighbors: Arc<AtomicBool>) -> Task {
         Box::pin(async move {
             let topic = user_feed_topic(&pubkey);
             let mut delay = RESUBSCRIBE_MIN_DELAY;
@@ -212,8 +227,9 @@ impl IngestionManager {
                     Ok(topic_handle) => {
                         let subscribed_at = Instant::now();
                         let (sender, mut receiver) = topic_handle.split();
-                        self.process_topic_events(&pubkey, &sender, &mut receiver)
+                        self.process_topic_events(&pubkey, &sender, &mut receiver, &has_neighbors)
                             .await;
+                        has_neighbors.store(false, Ordering::Relaxed);
                         if subscribed_at.elapsed() >= RESUBSCRIBE_MAX_DELAY {
                             delay = RESUBSCRIBE_MIN_DELAY;
                         }
@@ -241,11 +257,13 @@ impl IngestionManager {
     ///
     /// While the topic has no neighbor, `join_peers` is called with the NodeIds stored
     /// at that time, first after `REJOIN_MIN_DELAY` and then with a doubling delay.
+    /// `neighbors_flag` is set to whether the topic has a neighbor after each event.
     async fn process_topic_events(
         self: &Arc<Self>,
         pubkey: &Pubkey,
         sender: &GossipSender,
         receiver: &mut GossipReceiver,
+        neighbors_flag: &AtomicBool,
     ) {
         let mut rejoin_delay = REJOIN_MIN_DELAY;
         let mut rejoin_at = Instant::now() + rejoin_delay;
@@ -253,6 +271,7 @@ impl IngestionManager {
 
         loop {
             let has_neighbors = receiver.is_joined();
+            neighbors_flag.store(has_neighbors, Ordering::Relaxed);
             tokio::select! {
                 event = receiver.try_next() => match event {
                     Ok(Some(Event::Received(message))) => {
@@ -527,52 +546,81 @@ impl IngestionManager {
         }
     }
 
-    /// Every `interval_minutes`: make the gossip task of every active public user and
-    /// of every user with a registered task match storage, then request a sync of every
-    /// active public user (`request_sync`). The round does not wait for the syncs: a user
-    /// whose sync of an earlier round is still queued or running, or whose retry delay has
-    /// not passed, is skipped by `sync_user`. At most `sync.max_concurrent_syncs` syncs
-    /// run at the same time.
+    /// Run `periodic_round` every `interval_minutes`.
     pub fn start_periodic_sync(self: &Arc<Self>, interval_minutes: u64) {
         let manager = self.clone();
         tokio::spawn(async move {
             let interval = Duration::from_secs(interval_minutes.saturating_mul(60));
             loop {
                 tokio::time::sleep(interval).await;
-                let pubkeys = match manager.storage.get_active_public_pubkeys().await {
-                    Ok(pubkeys) => pubkeys,
-                    Err(e) => {
-                        tracing::error!("[periodic-sync] failed to get users: {e}");
-                        continue;
-                    }
-                };
-
-                // A task whose user is no longer public remains only if an earlier
-                // storage read in `reconcile_subscription` failed.
-                let public: HashSet<&Pubkey> = pubkeys.iter().collect();
-                manager
-                    .sync_health
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .retain(|pubkey, _| public.contains(pubkey));
-                let not_public: Vec<Pubkey> = manager
-                    .subscriptions
-                    .lock()
-                    .await
-                    .keys()
-                    .filter(|pubkey| !public.contains(pubkey))
-                    .cloned()
-                    .collect();
-                for pubkey in &not_public {
-                    manager.reconcile_subscription(pubkey, false).await;
-                }
-
-                for pubkey in &pubkeys {
-                    manager.reconcile_subscription(pubkey, false).await;
-                    manager.request_sync(pubkey);
-                }
+                manager.periodic_round().await;
             }
         });
+    }
+
+    /// Make the gossip task of every active public user and of every user with a
+    /// registered task match storage, then request a sync (`request_sync`) of every
+    /// active public user, except one whose feed topic has a neighbor and whose last sync
+    /// completed within `connected_sync_interval`: gossip delivers their content, and
+    /// each sync wakes their device. Syncs after missed gossip events, after the topic
+    /// gained a neighbor and after a registration are requested by the gossip task and
+    /// `reconcile_subscription` at once, not here.
+    ///
+    /// The round does not wait for the syncs: a user whose sync of an earlier round is
+    /// still queued or running, or whose retry delay has not passed, is skipped by
+    /// `sync_user`. At most `sync.max_concurrent_syncs` syncs run at the same time.
+    /// Returns the users whose sync was requested.
+    pub(crate) async fn periodic_round(self: &Arc<Self>) -> Vec<Pubkey> {
+        let pubkeys = match self.storage.get_active_public_pubkeys().await {
+            Ok(pubkeys) => pubkeys,
+            Err(e) => {
+                tracing::error!("[periodic-sync] failed to get users: {e}");
+                return vec![];
+            }
+        };
+
+        // A task whose user is no longer public remains only if an earlier storage read
+        // in `reconcile_subscription` failed.
+        let public: HashSet<&Pubkey> = pubkeys.iter().collect();
+        self.sync_health
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|pubkey, _| public.contains(pubkey));
+        let not_public: Vec<Pubkey> = self
+            .subscriptions
+            .lock()
+            .await
+            .keys()
+            .filter(|pubkey| !public.contains(pubkey))
+            .cloned()
+            .collect();
+        for pubkey in &not_public {
+            self.reconcile_subscription(pubkey, false).await;
+        }
+
+        let mut requested = Vec::new();
+        for pubkey in &pubkeys {
+            self.reconcile_subscription(pubkey, false).await;
+            if self.has_neighbors(pubkey).await
+                && self
+                    .sync_health(pubkey)
+                    .completed_within(self.connected_sync_interval, Instant::now())
+            {
+                continue;
+            }
+            self.request_sync(pubkey);
+            requested.push(pubkey.clone());
+        }
+        requested
+    }
+
+    /// Whether the feed topic of `pubkey` has a neighbor.
+    pub(crate) async fn has_neighbors(&self, pubkey: &Pubkey) -> bool {
+        self.subscriptions
+            .lock()
+            .await
+            .get(pubkey)
+            .is_some_and(|s| !s.handle.is_finished() && s.has_neighbors.load(Ordering::Relaxed))
     }
 
     /// True if a gossip task that has not finished is registered for `pubkey`.

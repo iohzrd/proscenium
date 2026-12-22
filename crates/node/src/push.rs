@@ -79,7 +79,10 @@ fn not_following(conn: &Connection) -> bool {
 ///
 /// Content is accepted only if the local user follows `msg.author` (and, with Private
 /// visibility, `msg.author` is also an approved follower), the sending NodeId is in the
-/// author's stored device list, and the author signed it.
+/// author's stored device list, and the author signed it. If the push stored content, it
+/// is deleted again unless the author is still followed or recorded as viewed
+/// (`Storage::delete_content_unless_kept`), so a push stored while the user unfollowed
+/// its author leaves nothing behind.
 pub async fn handle_push(
     storage: &Storage,
     my_pubkey: &Pubkey,
@@ -234,10 +237,16 @@ pub async fn handle_push(
             crate::ingest::emit_verified_stage_end(end, author, host, "push-rx");
         }
 
-        if removed > 0
-            || !ack.received_post_ids.is_empty()
-            || !ack.received_interaction_ids.is_empty()
-        {
+        let stored = !ack.received_post_ids.is_empty() || !ack.received_interaction_ids.is_empty();
+        // An unfollow while the push was stored deleted the author's content before this
+        // push stored its own.
+        if stored && let Err(e) = storage.delete_content_unless_kept(my_pubkey, author).await {
+            log::error!(
+                "[push-rx] failed to delete the content of {}: {e}",
+                short_id(author)
+            );
+        }
+        if removed > 0 || stored {
             host.emit(AppEvent::FeedUpdated);
         }
     }

@@ -294,6 +294,14 @@ pub async fn discard_blobs(state: &Arc<AppState>, hashes: Vec<BlobHash>) -> CmdR
     Ok(())
 }
 
+/// Return the bytes of the blob named by `ticket` if a complete copy is stored, without
+/// network access. The frontend reads a picture it already loaded once this way, so that
+/// one removed since is not downloaded again behind the user's settings.
+pub async fn read_stored_blob(state: &Arc<AppState>, ticket: String) -> CmdResult<Option<Vec<u8>>> {
+    let ticket = parse_ticket(&ticket)?;
+    read_local_blob(&state.blob_store(), ticket.hash()).await
+}
+
 /// Return the bytes of the blob named by `ticket`.
 ///
 /// A complete local copy is returned without network access. Otherwise the blob is

@@ -68,6 +68,8 @@ pub(crate) struct SyncHealth {
     failures: u32,
     /// Earliest start of the next sync after a failure.
     retry_at: Option<Instant>,
+    /// End of the last completed sync.
+    completed_at: Option<Instant>,
 }
 
 impl SyncHealth {
@@ -77,6 +79,7 @@ impl SyncHealth {
         if outcome == SyncOutcome::Completed {
             self.failures = 0;
             self.retry_at = None;
+            self.completed_at = Some(now);
             return;
         }
         self.failures = self.failures.saturating_add(1);
@@ -90,6 +93,12 @@ impl SyncHealth {
     /// Whether a sync may start at `now`.
     pub(crate) fn is_due(&self, now: Instant) -> bool {
         self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    /// Whether a sync completed less than `age` before `now`.
+    pub(crate) fn completed_within(&self, age: Duration, now: Instant) -> bool {
+        self.completed_at
+            .is_some_and(|at| now.saturating_duration_since(at) < age)
     }
 }
 
@@ -171,7 +180,7 @@ impl Drop for SyncSlot<'_> {
 
 impl IngestionManager {
     /// The recorded `SyncHealth` of `pubkey`; the default if none is recorded.
-    fn sync_health(&self, pubkey: &Pubkey) -> SyncHealth {
+    pub(crate) fn sync_health(&self, pubkey: &Pubkey) -> SyncHealth {
         self.sync_health
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -590,6 +599,21 @@ mod tests {
 
         health.record(SyncOutcome::Completed, t0, BASE);
         assert!(health.is_due(t0));
+    }
+
+    #[test]
+    fn the_age_of_the_last_completed_sync_is_kept() {
+        let t0 = Instant::now();
+        let hour = Duration::from_secs(3600);
+        let mut health = SyncHealth::default();
+        assert!(!health.completed_within(hour, t0));
+        health.record(SyncOutcome::Completed, t0, BASE);
+        assert!(health.completed_within(hour, t0 + hour - Duration::from_secs(1)));
+        assert!(!health.completed_within(hour, t0 + hour));
+        assert!(!health.completed_within(Duration::ZERO, t0));
+        // A failure later does not change when the last sync completed.
+        health.record(SyncOutcome::Failed, t0 + BASE, BASE);
+        assert!(health.completed_within(hour, t0 + BASE));
     }
 
     #[test]

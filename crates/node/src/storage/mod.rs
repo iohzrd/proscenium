@@ -30,6 +30,8 @@ use sqlx::sqlite::{
 use std::path::Path;
 use std::time::Duration;
 pub use sync::TombstoneOutcome;
+#[cfg(test)]
+pub use viewed_authors::MAX_VIEWED_AUTHOR_ITEMS;
 
 /// Largest number of rows one paged query returns.
 pub const MAX_PAGE_SIZE: usize = 200;

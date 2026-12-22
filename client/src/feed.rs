@@ -119,8 +119,12 @@ impl FeedView {
     }
 
     /// Read the newest posts again, as many as are shown up to `REFRESH_MAX`, and make the
-    /// start of the list match them: new posts show and deleted ones leave.
+    /// start of the list match them: new posts show and deleted ones leave. One read at
+    /// a time (`PostList::start_refresh`).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.posts.start_refresh() else {
+            return;
+        };
         let limit = self.posts.len().clamp(PAGE_SIZE, REFRESH_MAX);
         let fetch = Node::global(cx)
             .call(move |state| async move { api::get_feed(&state, Some(limit), None, None).await });
@@ -128,7 +132,11 @@ impl FeedView {
         cx.spawn(async move |this, cx| match fetch.await {
             Ok(posts) => {
                 let _ = this.update(cx, |this, cx| {
-                    if this.generation != generation {
+                    let end = this.posts.finish_refresh(token);
+                    if end.again {
+                        this.refresh(cx);
+                    }
+                    if this.generation != generation || !end.merge {
                         return;
                     }
                     this.loaded = true;
@@ -150,6 +158,9 @@ impl FeedView {
             Err(e) => {
                 log::warn!("loading the feed: {e}");
                 let _ = this.update(cx, |this, cx| {
+                    if this.posts.finish_refresh(token).again {
+                        this.refresh(cx);
+                    }
                     if this.generation == generation && !this.loaded {
                         this.load_error =
                             Some(tr!("The feed could not be read: {error}", error = e));

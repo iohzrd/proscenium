@@ -125,6 +125,11 @@ plays through a fakesink.
   `app::open_profile` and `app::open_thread`, which reach the app view through a GPUI
   `Global`. Each opened profile or thread is a page carrying its own view entity, and Back
   returns through a history of up to 20 pages; the sidebar buttons start a new history.
+  Escape, which is Back on Android, closes the More menu, then a conversation that fills a
+  narrow window, then returns through the history, and then to the feed; on the feed
+  with nothing to close it falls through, and Android leaves the app. The overlays (the
+  lightbox, the scanner, the player, prompts) take it first. With no focus GPUI hands keys
+  only to the window's root, so the app view takes the focus while nothing else has it.
   Updates (own posts written anywhere, through `app::posted`; posts from the network;
   reposts; deletions) go to the feed and to every profile and thread in the history, so
   going back shows them current. The relay connection (`api::get_node_status`, read every
@@ -138,7 +143,10 @@ plays through a fakesink.
   into view; the feed, the profile page and the thread share it. On each feed update a
   view reads its first posts again (as many as are shown, up to 100, or 200 replies) and
   `PostList::merge_head` makes the start of the list match them: new posts are inserted
-  and posts deleted elsewhere removed, each with a `ListState::splice`. `splice` moves the
+  and posts deleted elsewhere removed, each with a `ListState::splice`. One such read runs
+  at a time, and updates during it ask for one more after it; a read started before the
+  list added or removed a post itself (the user's new post, a deletion) is not merged, as
+  it would undo that, and is read again. `splice` moves the
   scroll position down past items inserted above it, which hides new posts even when the
   list is at the top, so the list scrolls back to the top after a change when it was
   there. Once the first post scrolls out of view a Top button appears over the list. The
@@ -203,7 +211,10 @@ plays through a fakesink.
   (`api::delete_conversation`) and goes back to the list. A sent message is added to its
   conversation only if that is still open once `api::send_dm` returns (it waits up to 10
   seconds for a first delivery attempt); if sending fails, the text and attachments come
-  back to the input. Messages that device sync brings take their places in an open
+  back to the input, or, if another conversation was opened meanwhile, become that
+  conversation's draft. Each conversation keeps its unsent text and attachments as a
+  draft while another is open, so that nothing written to one peer is sent to another.
+  Messages that device sync brings take their places in an open
   conversation, which keeps its older pages and scroll position. Without an open
   conversation, errors (a pubkey that is not one) show under the pubkey field, in the
   narrow layout too, until the field changes.
@@ -474,7 +485,8 @@ plays through a fakesink.
   "Replies (n)" heading counted from storage. Under the heading a reply composer is always
   open, without Cancel, and Reply on the post focuses it; the view creates it while
   rendering, the first place it has a `Window` once the post is loaded. A post that is not
-  in storage, or was deleted while shown, says so.
+  in storage, or was deleted while shown, says so; one that storage could not be read for
+  shows the error with Retry.
 - `qr.rs`: the profile QR dialog, a gpui-component `Dialog` (`WindowExt::open_dialog`):
   "Scan to follow", the code of `proscenium://profile/<pubkey>?transport=<first node ID>`,
   the link and Copy. Each part is escaped as ECMA-262's `encodeURIComponent` (§19.2.6.4
@@ -563,7 +575,11 @@ plays through a fakesink.
   of a post or message picture, the largest avatar, or the display for the lightbox, in
   device pixels. `img` loads them through an `ImageSource::Custom`; the first draw decodes
   the blob in the background (two at a time, each held at full size only while it is
-  resized), turned as its EXIF orientation says, GIF and WebP animations frame by frame.
+  resized), turned as its EXIF orientation says, GIF and WebP animations frame by frame
+  (an animation whose frames would pass 16 MiB keeps only its first). It reads only the
+  stored blob: a picture removed from the device since it loaded (by the media cleanup)
+  shows "No longer stored on this device" with Redownload, rather than being downloaded
+  again behind the user's automatic-loading setting.
   Once the decoded pixels pass 64 MiB, the pictures the last draw left out are released,
   drawn longest ago first, with `App::drop_image` for their atlas textures; a picture
   scrolled back into view is decoded again. A draw is every picture loaded between two
@@ -582,9 +598,11 @@ plays through a fakesink.
   counts and bookmark state, the users offered for mentions, and the media players by
   blob ticket, shared by all views; the post actions run here so every card of a post
   updates. Avatars load as automatic downloads of at most 5 MB, not in the slots of the
-  downloads the user asks for. On each feed update, profiles that were not stored or
-  failed to load are asked for again, and avatars that failed to load are loaded again
-  at most every 2 minutes. The users offered for mentions are read again after a follow,
+  downloads the user asks for. On each feed update, quoted and reposted posts that were
+  not stored are looked up again, one lookup at a time and still shown as missing
+  meanwhile; profiles that were not stored and avatars that failed to load are asked for
+  again at most every 2 minutes. Counts that failed to load are loaded again when their
+  posts are next shown. The users offered for mentions are read again after a follow,
   unfollow, block or mute. Reposts and quotes count the posts they show among the shown
   posts whose engagement is reloaded, as do the Activity page's cards.
 

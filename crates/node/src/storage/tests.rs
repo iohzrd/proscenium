@@ -337,7 +337,7 @@ async fn the_media_index_follows_posts_messages_and_profiles() {
             .contains(&row(4, "avatar", pk("a").to_string()))
     );
     // Deleting the posts of `a` deletes their profile too: nothing refers to them.
-    s.delete_posts_by_author(&pk("a")).await.unwrap();
+    s.delete_author_content(&pk("a")).await.unwrap();
     s.delete_conversation(&pk("me"), &pk("bob")).await.unwrap();
     assert_eq!(media_refs(&s).await, vec![row(1, "post", owner("b", "p2"))]);
 }
@@ -389,11 +389,11 @@ async fn deleting_a_users_content_deletes_their_deletions_and_unused_profile() {
     let message = make_stored_message(&id("m1"), &conv_id, &pk("me"), &pk("friend"), "hi", 1);
     s.insert_outgoing_dm(&message, "hi", "{}", 0).await.unwrap();
 
-    s.delete_content_unless_followed(&pk("me"), &pk("viewed"))
+    s.delete_content_unless_kept(&pk("me"), &pk("viewed"))
         .await
         .unwrap();
     s.delete_blocked_user_content(&pk("blocked")).await.unwrap();
-    s.delete_content_unless_followed(&pk("me"), &pk("friend"))
+    s.delete_content_unless_kept(&pk("me"), &pk("friend"))
         .await
         .unwrap();
 
@@ -625,7 +625,7 @@ async fn post_delete_by_author() {
         .await
         .unwrap();
 
-    let deleted = s.delete_posts_by_author(&pk("a")).await.unwrap();
+    let deleted = s.delete_author_content(&pk("a")).await.unwrap();
     assert_eq!(deleted, 2);
     assert_eq!(s.count_posts_by_author(&pk("a")).await.unwrap(), 0);
     assert_eq!(s.count_posts_by_author(&pk("b")).await.unwrap(), 1);
@@ -1168,7 +1168,7 @@ async fn post_delete_by_author_keeps_interactions_and_other_authors() {
         .await
         .unwrap();
 
-    assert_eq!(s.delete_posts_by_author(&pk("a")).await.unwrap(), 1);
+    assert_eq!(s.delete_author_content(&pk("a")).await.unwrap(), 1);
     assert!(s.get_post_by_id(&id("p2")).await.unwrap().is_some());
     assert_eq!(s.count_interactions_by_author(&pk("me")).await.unwrap(), 1);
     let notifications = s.get_notifications(10, None).await.unwrap();
@@ -4672,19 +4672,201 @@ async fn viewed_author_content_is_bounded() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        s.delete_content_unless_followed(&me, &author)
-            .await
-            .unwrap(),
-        0
-    );
+    assert_eq!(s.delete_content_unless_kept(&me, &author).await.unwrap(), 0);
     s.unfollow(&me, &author).await.unwrap();
     assert_eq!(
-        s.delete_content_unless_followed(&me, &author)
-            .await
-            .unwrap(),
+        s.delete_content_unless_kept(&me, &author).await.unwrap(),
         MAX_VIEWED_AUTHOR_ITEMS as u64
     );
+}
+
+/// Trimming the content of a viewed author marks the media of the deleted posts that
+/// nothing else names, and the floor of the next sync follows what was kept.
+#[tokio::test]
+async fn trimming_a_viewed_author_marks_media_and_sets_the_sync_floor() {
+    use super::viewed_authors::MAX_VIEWED_AUTHOR_ITEMS;
+    let s = test_storage().await;
+    let author = seeded_pk(2);
+    let blob = |byte: u8| BlobHash::from([byte; 32]);
+    let post_id = |i: u64| Id::from(u128::from(i).to_be_bytes());
+    let total = MAX_VIEWED_AUTHOR_ITEMS as u64 + 2;
+    assert_eq!(s.viewed_author_since(&author).await.unwrap(), 0);
+    for i in 0..total {
+        let mut post = make_post(&post_id(i), &author, 1_000 + i);
+        // The two oldest carry media; the second's blob is also in a kept post.
+        match i {
+            0 => post.media = vec![attachment(1, Some(2))],
+            1 => post.media = vec![attachment(3, None)],
+            5 => post.media = vec![attachment(3, None)],
+            _ => {}
+        }
+        s.insert_post(&post).await.unwrap();
+    }
+    // Below the limit no floor is set: older content may not have arrived yet.
+    s.insert_post(&make_post(&id("other"), &seeded_pk(3), 1))
+        .await
+        .unwrap();
+    assert_eq!(s.viewed_author_since(&seeded_pk(3)).await.unwrap(), 0);
+
+    assert_eq!(s.trim_author_content(&author).await.unwrap(), 2);
+    let mut marked = s.media_removal_marks().await.unwrap();
+    marked.sort();
+    assert_eq!(marked, [blob(1), blob(2)]);
+    // The oldest kept post sets the floor.
+    assert_eq!(s.viewed_author_since(&author).await.unwrap(), 1_002);
+
+    // Interactions at their limit with a later oldest one raise it.
+    for i in 0..MAX_VIEWED_AUTHOR_ITEMS as u64 {
+        s.save_interaction(&make_interaction(
+            &post_id(i),
+            &author,
+            &post_id(100_000 + i),
+            &seeded_pk(3),
+            5_000 + i,
+        ))
+        .await
+        .unwrap();
+    }
+    assert_eq!(s.viewed_author_since(&author).await.unwrap(), 5_000);
+}
+
+/// Deleting the content of an author as an unfollow does deletes their interactions and
+/// the deletions of both, and keeps what others did with their posts.
+#[tokio::test]
+async fn deleting_an_authors_content_deletes_their_interactions() {
+    let s = test_storage().await;
+    let author = pk("a");
+    s.insert_post(&make_post(&id("p1"), &author, 1_000))
+        .await
+        .unwrap();
+    s.save_interaction(&make_interaction(&id("l1"), &author, &id("x"), &pk("b"), 1))
+        .await
+        .unwrap();
+    s.save_interaction(&make_interaction(
+        &id("l2"),
+        &pk("me"),
+        &id("p1"),
+        &author,
+        1,
+    ))
+    .await
+    .unwrap();
+    for sql in [
+        "INSERT INTO post_tombstones (author, id, signature, deleted_at) VALUES (?1, 'gone', '', 1)",
+        "INSERT INTO interaction_tombstones (author, id, deleted_at) VALUES (?1, 'gone', 1)",
+    ] {
+        sqlx::query(sql)
+            .bind(&author)
+            .execute(s.pool())
+            .await
+            .unwrap();
+    }
+    assert_eq!(s.delete_author_content(&author).await.unwrap(), 1);
+    assert_eq!(s.count_interactions_by_author(&author).await.unwrap(), 0);
+    assert_eq!(s.count_interactions_by_author(&pk("me")).await.unwrap(), 1);
+    assert_eq!(s.count_post_tombstones(&author).await.unwrap(), 0);
+    assert!(
+        s.get_interaction_tombstone_ids(&author, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Content of an author that is neither the local user, followed nor viewed is deleted
+/// after a sync and at start; the others keep theirs.
+#[tokio::test]
+async fn content_of_authors_no_longer_followed_or_viewed_is_pruned() {
+    let s = test_storage().await;
+    let me = pk("me");
+    for user in ["me", "followed", "viewed", "unfollowed", "liker"] {
+        let author = pk(user);
+        if user != "liker" {
+            s.insert_post(&make_post(&id(&format!("{user}-post")), &author, 1_000))
+                .await
+                .unwrap();
+        }
+        s.save_interaction(&make_interaction(
+            &id(&format!("{user}-like")),
+            &author,
+            &id("target"),
+            &me,
+            1_000,
+        ))
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO interaction_tombstones (author, id, deleted_at) VALUES (?1, 'gone', 1)",
+    )
+    .bind(pk("gone"))
+    .execute(s.pool())
+    .await
+    .unwrap();
+    let entry = |name: &str| SocialGraphEntry {
+        pubkey: pk(name),
+        followed_at: 1,
+        first_seen: 0,
+        last_seen: 0,
+        is_online: false,
+    };
+    s.follow(&me, &entry("followed")).await.unwrap();
+    s.follow(&me, &entry("unfollowed")).await.unwrap();
+    s.unfollow(&me, &pk("unfollowed")).await.unwrap();
+    s.record_viewed_author(&pk("viewed"), 1).await.unwrap();
+
+    // After a sync of the followed and the viewed author nothing is deleted.
+    for user in ["me", "followed", "viewed"] {
+        assert_eq!(
+            s.delete_content_unless_kept(&me, &pk(user)).await.unwrap(),
+            0
+        );
+    }
+    assert_eq!(s.prune_unkept_content(&me).await.unwrap(), 3);
+    for user in ["me", "followed", "viewed"] {
+        assert_eq!(
+            s.count_interactions_by_author(&pk(user)).await.unwrap(),
+            1,
+            "{user}"
+        );
+    }
+    for user in ["unfollowed", "liker"] {
+        assert_eq!(
+            s.count_interactions_by_author(&pk(user)).await.unwrap(),
+            0,
+            "{user}"
+        );
+    }
+    assert_eq!(s.count_posts_by_author(&pk("unfollowed")).await.unwrap(), 0);
+    assert!(
+        s.get_interaction_tombstone_ids(&pk("gone"), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(s.prune_unkept_content(&me).await.unwrap(), 0);
+}
+
+/// Two reposts of one post started at the same time store one.
+#[tokio::test]
+async fn a_post_is_reposted_once() {
+    let s = test_storage().await;
+    let repost = |name: &str, ts: u64| Post {
+        content: String::new(),
+        quote_of: Some(id("target")),
+        quote_of_author: Some(pk("b")),
+        ..make_post(&id(name), &pk("me"), ts)
+    };
+    let (first, second) = (repost("r1", 1), repost("r2", 2));
+    let (a, b) = tokio::join!(s.insert_repost(&first), s.insert_repost(&second));
+    assert!(a.unwrap() ^ b.unwrap());
+    assert!(!s.insert_repost(&repost("r3", 3)).await.unwrap());
+    // A quote is no repost.
+    let mut quote = repost("q", 4);
+    quote.content = "look".to_string();
+    assert!(s.insert_repost(&quote).await.is_err());
+    s.insert_post(&quote).await.unwrap();
+    assert_eq!(s.count_posts_by_author(&pk("me")).await.unwrap(), 2);
 }
 
 #[tokio::test]
@@ -4819,6 +5001,36 @@ async fn messages_from_strangers_are_bounded() {
     assert_eq!(peers.len(), MAX_STRANGER_CONVERSATIONS as usize + 3);
 }
 
+/// Evicting a stranger conversation marks the media of its messages for removal, except
+/// what something else stored names.
+#[tokio::test]
+async fn evicting_a_stranger_conversation_marks_its_media() {
+    use super::messaging::MAX_STRANGER_CONVERSATIONS;
+    let s = test_storage().await;
+    let id = |n: u64| Id::from(u128::from(n).to_be_bytes());
+    let blob = |byte: u8| BlobHash::from([byte; 32]);
+    // A post names blob 3, which the evicted message names too.
+    let mut post = make_post(&id(500), &pk("a"), 1);
+    post.media = vec![attachment(3, None)];
+    s.insert_post(&post).await.unwrap();
+    let first = pk("stranger000");
+    let conv_id = Storage::conversation_id(&pk("me"), &first);
+    let mut message = make_stored_message(&id(1), &conv_id, &first, &pk("me"), "", 1_000);
+    message.media = vec![attachment(1, Some(2)), attachment(3, None)];
+    assert_eq!(
+        s.receive_dm_message(&first, &message, "").await.unwrap(),
+        ReceivedDm::Stored
+    );
+    for n in 1..=MAX_STRANGER_CONVERSATIONS as u64 {
+        let peer = pk(&format!("stranger{n:03}"));
+        assert!(receive_message(&s, &id(10 + n), &peer, "hi", 2_000 + n).await);
+    }
+    assert!(s.get_dm_messages_by_ids(&[id(1)]).await.unwrap().is_empty());
+    let mut marked = s.media_removal_marks().await.unwrap();
+    marked.sort();
+    assert_eq!(marked, [blob(1), blob(2)]);
+}
+
 #[tokio::test]
 async fn devices_learned_by_device_sync_sort_after_stored_devices() {
     let s = test_storage().await;
@@ -4868,6 +5080,20 @@ async fn only_the_removal_marks_a_cleanup_read_are_forgotten() {
     s.mark_media_for_removal(&[blob(2)]).await.unwrap();
     assert_eq!(s.forget_media_removals(&read).await.unwrap(), 1);
     assert_eq!(s.media_removal_marks().await.unwrap(), [blob(2)]);
+}
+
+/// Forgetting the expired downloads leaves the removal marks, which are older than any
+/// time, for the cleanup that reads them.
+#[tokio::test]
+async fn forgetting_expired_downloads_keeps_the_removal_marks() {
+    let s = test_storage().await;
+    let blob = |byte: u8| BlobHash::from([byte; 32]);
+    s.record_media_download(&blob(1), 1_000).await.unwrap();
+    s.record_media_download(&blob(2), 5_000).await.unwrap();
+    s.mark_media_for_removal(&[blob(3)]).await.unwrap();
+    assert_eq!(s.forget_media_downloads_before(2_000).await.unwrap(), 1);
+    assert_eq!(s.media_removal_marks().await.unwrap(), [blob(3)]);
+    assert_eq!(s.media_downloaded_since(None).await.unwrap(), [blob(2)]);
 }
 
 /// The periodic device sync leaves out a device synced, or linked, since a time.

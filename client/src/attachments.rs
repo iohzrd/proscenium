@@ -136,6 +136,13 @@ impl Attachments {
         }
     }
 
+    /// Leave out the attachments and hand them over, to keep with a draft.
+    pub fn take(&mut self, cx: &mut Context<Self>) -> Vec<MediaAttachment> {
+        let media = std::mem::take(&mut self.media);
+        self.clear(cx);
+        media
+    }
+
     /// Leave out the attachments and remove them from the blob store: they will not be
     /// sent.
     pub fn discard(&mut self, cx: &mut Context<Self>) {

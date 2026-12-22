@@ -170,21 +170,25 @@ pub async fn remove_unreferenced(storage: &Storage, files: &MediaFiles) -> anyho
 enum FetchError {
     /// No device of the user could be reached.
     Unreachable,
-    /// The blob has this many bytes, more than allowed.
+    /// The blob has this many bytes, more than `max_file_mb`.
     TooLarge(u64),
+    /// The blob's proven size is more than the room left for its owner or in all.
+    NoRoom,
     /// The devices reached did not send it.
     Failed(String),
 }
 
 /// The devices of one user, connected to as they are needed.
-struct Devices {
+struct Devices<'a> {
     endpoint: Endpoint,
+    quota: &'a Quota,
+    owner: &'a Pubkey,
     node_ids: Vec<Pubkey>,
     /// The connection to each device tried; `None` if it could not be reached.
     connections: HashMap<Pubkey, Option<Connection>>,
 }
 
-impl Devices {
+impl Devices<'_> {
     async fn connection(&mut self, node_id: &Pubkey) -> Option<Connection> {
         if let Some(known) = self.connections.get(node_id) {
             return known.clone();
@@ -205,13 +209,14 @@ impl Devices {
     }
 
     /// The blob `hash` of at most `max_size` bytes, from the first device that sends it:
-    /// `preferred` first, if it is a device of the user.
+    /// `preferred` first, if it is a device of the user. Its proven size is reserved in
+    /// `quota` before its content is requested; the reservation is returned with it.
     async fn fetch(
         &mut self,
         hash: &BlobHash,
         preferred: Option<&Pubkey>,
         max_size: u64,
-    ) -> Result<Vec<u8>, FetchError> {
+    ) -> Result<(Vec<u8>, Reservation), FetchError> {
         let mut order: Vec<Pubkey> = self.node_ids.clone();
         if let Some(position) = preferred.and_then(|p| order.iter().position(|id| id == p)) {
             order[..=position].rotate_right(1);
@@ -221,10 +226,10 @@ impl Devices {
             let Some(connection) = self.connection(node_id).await else {
                 continue;
             };
-            match fetch_from(connection, hash, max_size).await {
-                Ok(bytes) => return Ok(bytes),
+            match fetch_from(connection, hash, max_size, self.quota, self.owner).await {
+                Ok(fetched) => return Ok(fetched),
                 // The size is proven for the hash: every device has the same blob.
-                Err(e @ FetchError::TooLarge(_)) => return Err(e),
+                Err(e @ (FetchError::TooLarge(_) | FetchError::NoRoom)) => return Err(e),
                 Err(e) => error = e,
             }
         }
@@ -233,13 +238,16 @@ impl Devices {
 }
 
 /// Ask the device at `connection` for the blob `hash`. The device first proves the size,
-/// so a blob above `max_size` is refused before its content is requested; then every
-/// chunk received is verified against the hash.
+/// so a blob above `max_size`, or one for which `quota` has no room left for `owner`, is
+/// refused before its content is requested; then every chunk received is verified against
+/// the hash.
 async fn fetch_from(
     connection: Connection,
     hash: &BlobHash,
     max_size: u64,
-) -> Result<Vec<u8>, FetchError> {
+    quota: &Quota,
+    owner: &Pubkey,
+) -> Result<(Vec<u8>, Reservation), FetchError> {
     let hash = Hash::from_bytes(*hash.as_bytes());
     let failed = |what: &str| FetchError::Failed(what.to_string());
     let (size, _) =
@@ -250,6 +258,11 @@ async fn fetch_from(
     if size > max_size {
         return Err(FetchError::TooLarge(size));
     }
+    let reservation = quota
+        .reserve(owner, size)
+        .await
+        .map_err(|e| FetchError::Failed(format!("reading the media sizes failed: {e}")))?
+        .ok_or(FetchError::NoRoom)?;
     let bytes = tokio::time::timeout(TRANSFER_TIMEOUT, get_blob(connection, hash).bytes())
         .await
         .map_err(|_| failed("the transfer timed out"))?
@@ -259,7 +272,103 @@ async fn fetch_from(
             "the device sent another amount of data than the blob's size",
         ));
     }
-    Ok(bytes.into())
+    Ok((bytes.into(), reservation))
+}
+
+/// Media bytes on the way, reserved before a fetch so that fetches for several owners at
+/// the same time cannot together exceed `max_user_mb` or `max_total_mb`.
+#[derive(Debug, Default)]
+struct Reserved {
+    total: u64,
+    by_owner: HashMap<Pubkey, u64>,
+}
+
+/// The room left for media: `max_user_mb` and `max_total_mb` less the stored media and
+/// the reservations of fetches in progress.
+pub(crate) struct Quota {
+    storage: Arc<Storage>,
+    max_user: u64,
+    max_total: u64,
+    reserved: Arc<std::sync::Mutex<Reserved>>,
+    /// Held while the room is computed and a reservation is made, so two reservations
+    /// cannot both take the same room.
+    reserving: tokio::sync::Mutex<()>,
+}
+
+impl Quota {
+    pub(crate) fn new(storage: Arc<Storage>, max_user: u64, max_total: u64) -> Self {
+        Self {
+            storage,
+            max_user,
+            max_total,
+            reserved: Arc::default(),
+            reserving: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// The bytes left for `owner`: of `max_user` and of `max_total`, the less.
+    ///
+    /// The reservations are read before the stored sizes. A reservation is released only
+    /// after its bytes are stored (`Reservation`), so bytes released in between are in
+    /// the stored sizes; bytes counted twice only make the room smaller.
+    pub(crate) async fn room(&self, owner: &Pubkey) -> anyhow::Result<u64> {
+        let (reserved_total, reserved_of_owner) = {
+            let reserved = self.reserved.lock().unwrap_or_else(|e| e.into_inner());
+            let of_owner = reserved.by_owner.get(owner).copied().unwrap_or(0);
+            (reserved.total, of_owner)
+        };
+        let total = self.storage.media_bytes().await?;
+        let of_owner = self.storage.media_bytes_of(owner).await?;
+        let room_total = self
+            .max_total
+            .saturating_sub(total.saturating_add(reserved_total));
+        let room_of_owner = self
+            .max_user
+            .saturating_sub(of_owner.saturating_add(reserved_of_owner));
+        Ok(room_total.min(room_of_owner))
+    }
+
+    /// Reserve `size` bytes for `owner` if they fit into the room left. `None` if not.
+    pub(crate) async fn reserve(
+        &self,
+        owner: &Pubkey,
+        size: u64,
+    ) -> anyhow::Result<Option<Reservation>> {
+        let _reserving = self.reserving.lock().await;
+        if size > self.room(owner).await? {
+            return Ok(None);
+        }
+        let mut reserved = self.reserved.lock().unwrap_or_else(|e| e.into_inner());
+        reserved.total = reserved.total.saturating_add(size);
+        let of_owner = reserved.by_owner.entry(owner.clone()).or_default();
+        *of_owner = of_owner.saturating_add(size);
+        Ok(Some(Reservation {
+            reserved: self.reserved.clone(),
+            owner: owner.clone(),
+            size,
+        }))
+    }
+}
+
+/// Bytes reserved in a `Quota`, released when dropped: after the blob's row records its
+/// size, or once the blob is not kept.
+pub(crate) struct Reservation {
+    reserved: Arc<std::sync::Mutex<Reserved>>,
+    owner: Pubkey,
+    size: u64,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut reserved = self.reserved.lock().unwrap_or_else(|e| e.into_inner());
+        reserved.total = reserved.total.saturating_sub(self.size);
+        if let Some(of_owner) = reserved.by_owner.get_mut(&self.owner) {
+            *of_owner = of_owner.saturating_sub(self.size);
+            if *of_owner == 0 {
+                reserved.by_owner.remove(&self.owner);
+            }
+        }
+    }
 }
 
 /// The wait before attempt number `attempts + 1` of a blob.
@@ -281,8 +390,7 @@ pub struct MediaWorker {
     storage: Arc<Storage>,
     files: MediaFiles,
     max_file: u64,
-    max_user: u64,
-    max_total: u64,
+    quota: Quota,
 }
 
 impl MediaWorker {
@@ -294,11 +402,14 @@ impl MediaWorker {
     ) -> Arc<Self> {
         Arc::new(Self {
             endpoint,
+            quota: Quota::new(
+                storage.clone(),
+                config.max_user_mb.saturating_mul(MIB),
+                config.max_total_mb.saturating_mul(MIB),
+            ),
             storage,
             files,
             max_file: config.max_file_mb.saturating_mul(MIB),
-            max_user: config.max_user_mb.saturating_mul(MIB),
-            max_total: config.max_total_mb.saturating_mul(MIB),
         })
     }
 
@@ -374,6 +485,8 @@ impl MediaWorker {
             .unwrap_or_default();
         let mut devices = Devices {
             endpoint: self.endpoint.clone(),
+            quota: &self.quota,
+            owner,
             node_ids,
             connections: HashMap::new(),
         };
@@ -383,12 +496,9 @@ impl MediaWorker {
                 self.retry_later(&job).await?;
                 continue;
             }
-            let total = self.storage.media_bytes().await?;
-            let of_owner = self.storage.media_bytes_of(owner).await?;
-            let room = self
-                .max_total
-                .saturating_sub(total)
-                .min(self.max_user.saturating_sub(of_owner));
+            // Only a blob of at most this size can fit; the room is checked again, and
+            // reserved, once the device proved the blob's size.
+            let room = self.quota.room(owner).await?;
             if room == 0 {
                 let at = millis_from_now(FULL_RETRY_DELAY);
                 self.storage.postpone_media(&job.hash, at, false).await?;
@@ -396,15 +506,16 @@ impl MediaWorker {
             }
             let preferred = self.provider_of(&job).await?;
             let fetched = devices
-                .fetch(&job.hash, preferred.as_ref(), room.min(self.max_file))
+                .fetch(&job.hash, preferred.as_ref(), self.max_file)
                 .await;
             match fetched {
-                Ok(bytes) => self.keep(&job.hash, &bytes).await?,
-                Err(FetchError::TooLarge(size)) if size > self.max_file => {
+                // The reservation is released once the row records the size.
+                Ok((bytes, _reservation)) => self.keep(&job.hash, &bytes).await?,
+                Err(FetchError::TooLarge(size)) => {
                     self.storage.mark_media_refused(&job.hash, size).await?;
                 }
                 // It fits once other media of the user or of the server is gone.
-                Err(FetchError::TooLarge(_)) => {
+                Err(FetchError::NoRoom) => {
                     let at = millis_from_now(FULL_RETRY_DELAY);
                     self.storage.postpone_media(&job.hash, at, false).await?;
                 }
@@ -510,6 +621,41 @@ mod tests {
         ] {
             assert_eq!(sniff(&bytes), expected, "{bytes:02x?}");
         }
+    }
+
+    #[tokio::test]
+    async fn reservations_keep_concurrent_fetches_within_the_limits() {
+        let storage = Arc::new(Storage::open_in_memory().await.unwrap());
+        let (a, b) = (
+            crate::test_util::TestUser::new(1).master_pubkey,
+            crate::test_util::TestUser::new(2).master_pubkey,
+        );
+        let quota = Arc::new(Quota::new(storage, 100, 150));
+
+        // Two fetches of 100 bytes at the same time: only one fits into 150.
+        let reserve = |owner: Pubkey| {
+            let quota = quota.clone();
+            tokio::spawn(async move { quota.reserve(&owner, 100).await.unwrap() })
+        };
+        let (first, second) = (reserve(a.clone()), reserve(b.clone()));
+        let (first, second) = (first.await.unwrap(), second.await.unwrap());
+        assert_eq!(first.is_some() as u8 + second.is_some() as u8, 1);
+        let (held, holder, other) = match first {
+            Some(reservation) => (reservation, &a, &b),
+            None => (second.unwrap(), &b, &a),
+        };
+        assert_eq!(quota.room(other).await.unwrap(), 50);
+        assert_eq!(quota.room(holder).await.unwrap(), 0, "the limit per user");
+        assert!(quota.reserve(other, 51).await.unwrap().is_none());
+        let small = quota.reserve(other, 50).await.unwrap();
+        assert!(small.is_some());
+        assert_eq!(quota.room(other).await.unwrap(), 0);
+
+        // A released reservation frees its room.
+        drop(held);
+        drop(small);
+        assert_eq!(quota.room(holder).await.unwrap(), 100);
+        assert!(quota.reserved.lock().unwrap().by_owner.is_empty());
     }
 
     #[test]

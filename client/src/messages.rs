@@ -23,7 +23,8 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use node::api;
 use node::types::ConversationMeta;
-use protocol::{Id, Pubkey, StoredMessage, now_millis, short_id};
+use protocol::{Id, MediaAttachment, Pubkey, StoredMessage, now_millis, short_id};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -62,6 +63,12 @@ pub struct MessagesView {
     input: Entity<TextareaState>,
     attachments: Entity<Attachments>,
     peer_input: Entity<InputState>,
+    /// Unsent text and attachments of the conversations not open, kept for when they
+    /// open again, so that what was written to one peer is not sent to another.
+    drafts: HashMap<Pubkey, (String, Vec<MediaAttachment>)>,
+    /// Text the input is to show, set when the window is not at hand (`open`) and put
+    /// in at the next render.
+    input_text: Option<String>,
     loading_older: bool,
     older_exhausted: bool,
     error: Option<SharedString>,
@@ -97,6 +104,12 @@ impl MessagesView {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let attachments = cx.new(|cx| Attachments::new(cache.clone(), cx));
         let subscriptions = vec![
+            // Attachments of drafts are not sent: their blobs go with the view.
+            cx.on_release(|this: &mut Self, cx| {
+                for (_, (_, media)) in this.drafts.drain() {
+                    crate::attachments::discard_media(media, cx);
+                }
+            }),
             cx.observe(&cache, |_, _, cx| cx.notify()),
             cx.observe(&attachments, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -155,6 +168,8 @@ impl MessagesView {
             input,
             attachments,
             peer_input,
+            drafts: HashMap::new(),
+            input_text: None,
             loading_older: false,
             older_exhausted: true,
             error: None,
@@ -200,8 +215,41 @@ impl MessagesView {
         self.active.as_ref()
     }
 
+    /// Leave the open conversation if it fills a narrow window, as Back does there.
+    /// Returns whether it did.
+    pub fn close_if_narrow(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let narrow =
+            window.viewport_size().width < TWO_PANES_MIN_WIDTH.to_pixels(window.rem_size());
+        if !narrow || self.active.is_none() {
+            return false;
+        }
+        self.close(cx);
+        true
+    }
+
+    /// Keep the unsent text and attachments of the open conversation as its draft, and
+    /// empty the input.
+    fn stash_draft(&mut self, cx: &mut Context<Self>) {
+        let text = self
+            .input_text
+            .take()
+            .unwrap_or_else(|| self.input.read(cx).value().to_string());
+        let media = self
+            .attachments
+            .update(cx, |attachments, cx| attachments.take(cx));
+        self.input_text = Some(String::new());
+        if let Some(peer) = self.active.clone()
+            && (!text.trim().is_empty() || !media.is_empty())
+        {
+            self.drafts.insert(peer, (text, media));
+            return;
+        }
+        crate::attachments::discard_media(media, cx);
+    }
+
     /// Leave the open conversation.
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.stash_draft(cx);
         self.active = None;
         self.messages.clear();
         self.unacknowledged.clear();
@@ -257,6 +305,13 @@ impl MessagesView {
 
     /// Open the conversation with `peer` at its newest messages.
     pub fn open(&mut self, peer: Pubkey, cx: &mut Context<Self>) {
+        if self.active.as_ref() != Some(&peer) {
+            self.stash_draft(cx);
+            let (text, media) = self.drafts.remove(&peer).unwrap_or_default();
+            self.input_text = Some(text);
+            self.attachments
+                .update(cx, |attachments, cx| attachments.restore(media, cx));
+        }
         self.active = Some(peer.clone());
         self.messages.clear();
         self.older_exhausted = true;
@@ -337,7 +392,12 @@ impl MessagesView {
                         this.scroller
                             .update(cx, |scroller, cx| scroller.prepend(count, cx));
                     }
-                    Err(e) => log::warn!("loading older messages: {e}"),
+                    Err(e) => {
+                        // Not asked for again by every frame that shows the top: the
+                        // conversation opened again reads them.
+                        this.older_exhausted = true;
+                        this.error = Some(e.to_string().into());
+                    }
                 }
                 cx.notify();
             });
@@ -400,9 +460,15 @@ impl MessagesView {
                         }
                     }
                     Err(e) => {
+                        // The conversation is no longer open: what was sent becomes its
+                        // draft, unless it has one.
                         log::warn!("sending a message to {}: {e}", short_id(&peer));
-                        if let Some(media) = media {
-                            crate::attachments::discard_media(media, cx);
+                        let media = media.unwrap_or_default();
+                        match this.drafts.entry(peer) {
+                            Entry::Occupied(_) => crate::attachments::discard_media(media, cx),
+                            Entry::Vacant(draft) => {
+                                draft.insert((content, media));
+                            }
                         }
                     }
                 }
@@ -1037,6 +1103,10 @@ fn message_row(bubble: Bubble, meta: impl IntoElement, own: bool, cx: &App) -> A
 
 impl Render for MessagesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(text) = self.input_text.take() {
+            self.input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
         let narrow =
             window.viewport_size().width < TWO_PANES_MIN_WIDTH.to_pixels(window.rem_size());
         if narrow {
@@ -1233,6 +1303,21 @@ mod tests {
         let input: ElementId = ("input", view.read_with(cx, |v, _| v.input.entity_id())).into();
         act(cx, window, |window, cx| window.click(input, cx));
         (node, peer, window, view)
+    }
+
+    #[gpui_kit::test]
+    fn unsent_text_stays_with_its_conversation(cx: &mut TestAppContext) {
+        let (_node, peer, window, view) = conversation(cx);
+        let text = |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, cx| view.input.read(cx).value().to_string())
+        };
+        act(cx, window, |window, cx| window.input("For Bea only", cx));
+        view.update(cx, |view, cx| view.open(pk("other"), cx));
+        cx.run_until_parked();
+        assert_eq!(text(cx), "");
+        view.update(cx, |view, cx| view.open(peer.pubkey(), cx));
+        cx.run_until_parked();
+        assert_eq!(text(cx), "For Bea only");
     }
 
     #[gpui_kit::test]

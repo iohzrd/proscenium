@@ -290,28 +290,39 @@ impl Storage {
         Ok(media)
     }
 
-    /// Delete every stored post of `author`, their deletions and the notifications that
-    /// refer to those posts, mark for removal the media of those posts that nothing else
-    /// stored names (`mark_unreferenced_media_for_removal`), which the media cleanup then
-    /// removes, and delete the profile of `author` if nothing refers to them any more
-    /// (`delete_unreferenced_identities_tx`), in one transaction. Returns the number of
-    /// posts deleted. The caller never passes the local user.
+    /// Delete what is stored of the content of `author`, as on an unfollow: every post of
+    /// `author`, their deletions and the notifications that refer to those posts, and
+    /// every interaction of `author` and their deletions; mark for removal the media of
+    /// those posts that nothing else stored names (`mark_unreferenced_media_for_removal`),
+    /// which the media cleanup then removes, and delete the profile of `author` if nothing
+    /// refers to them any more (`delete_unreferenced_identities_tx`), in one transaction.
+    /// Returns the number of posts deleted. The caller never passes the local user.
     ///
-    /// Interactions and bookmarks are kept: this removes the local copies of posts that
-    /// still exist on their author's devices.
-    pub async fn delete_posts_by_author(&self, author: &Pubkey) -> Result<u64, AppError> {
+    /// Bookmark rows and the interactions of others with those posts are kept: this
+    /// removes the local copies of content that still exists on its author's devices,
+    /// which a later sync brings again.
+    pub async fn delete_author_content(&self, author: &Pubkey) -> Result<u64, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let deleted = Self::delete_posts_by_author_in(&mut tx, author).await?;
-        super::peer_identities::delete_unreferenced_identities_tx(
-            &mut tx,
-            std::slice::from_ref(author),
-        )
-        .await?;
+        let deleted = Self::delete_author_content_in(&mut tx, author).await?;
         tx.commit().await?;
         Ok(deleted)
     }
 
-    /// `delete_posts_by_author` within `tx`, except the deletion of the profile.
+    /// `delete_author_content` within `tx`.
+    pub(super) async fn delete_author_content_in(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        author: &Pubkey,
+    ) -> Result<u64, AppError> {
+        let deleted = Self::delete_posts_by_author_in(tx, author).await?;
+        Self::delete_interactions_by_author_in(tx, author).await?;
+        super::peer_identities::delete_unreferenced_identities_tx(tx, std::slice::from_ref(author))
+            .await?;
+        Ok(deleted)
+    }
+
+    /// Delete every stored post of `author`, their deletions and the notifications that
+    /// refer to those posts, and mark for removal the media of those posts that nothing
+    /// else stored names, within `tx`.
     pub(super) async fn delete_posts_by_author_in(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         author: &Pubkey,
@@ -345,6 +356,49 @@ impl Storage {
         let media: Vec<String> = media.into_iter().flatten().collect();
         Self::mark_unreferenced_media_for_removal(tx, &media).await?;
         Ok(result.rows_affected())
+    }
+
+    /// Store `repost`, a repost (no text, no media) of the post it quotes, unless its
+    /// author already has one of that post. The check and the insert are one write
+    /// transaction, so two calls at the same time store one repost. Returns whether it
+    /// was stored.
+    pub async fn insert_repost(&self, repost: &Post) -> Result<bool, AppError> {
+        let Some(target) = &repost.quote_of else {
+            return Err(AppError::Other("a repost quotes a post".into()));
+        };
+        if !repost.content.is_empty() || !repost.media.is_empty() {
+            return Err(AppError::Other("a repost has no text and no media".into()));
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM posts WHERE author=?1 AND quote_of=?2 AND {IS_PURE_REPOST})"
+        );
+        let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(&repost.author)
+            .bind(target)
+            .fetch_one(&mut *tx)
+            .await?;
+        if exists {
+            return Ok(false);
+        }
+        let inserted = sqlx::query(
+            "INSERT OR IGNORE INTO posts (id, author, content, timestamp, media_json, reply_to, reply_to_author, quote_of, quote_of_author, signature)
+             VALUES (?1, ?2, '', ?3, '[]', ?4, ?5, ?6, ?7, ?8)",
+        )
+        .bind(&repost.id)
+        .bind(&repost.author)
+        .bind(repost.timestamp as i64)
+        .bind(&repost.reply_to)
+        .bind(&repost.reply_to_author)
+        .bind(target)
+        .bind(&repost.quote_of_author)
+        .bind(&repost.signature)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        tx.commit().await?;
+        Ok(inserted)
     }
 
     /// True if `author` has a repost (no text, no media) of `target_post_id`.

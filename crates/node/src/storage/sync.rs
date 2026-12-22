@@ -394,20 +394,22 @@ impl Storage {
         Self::rows_to_posts(&rows)
     }
 
-    /// Delete the interactions by `author` whose id is not in `keep_ids`.
-    /// Returns the number of deleted rows.
+    /// Delete the interactions by `author` with a timestamp at or after `since` whose id
+    /// is not in `keep_ids`. Returns the number of deleted rows.
     pub async fn delete_interactions_not_in(
         &self,
         author: &Pubkey,
+        since: u64,
         keep_ids: &[Id],
     ) -> Result<u64, AppError> {
         let keep_json = serde_json::to_string(keep_ids)?;
         let result = sqlx::query(
             "DELETE FROM interactions
-             WHERE author=?1 AND id NOT IN (SELECT value FROM json_each(?2))",
+             WHERE author=?1 AND timestamp >= ?3 AND id NOT IN (SELECT value FROM json_each(?2))",
         )
         .bind(author)
         .bind(&keep_json)
+        .bind(i64::try_from(since).unwrap_or(i64::MAX))
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
@@ -809,12 +811,22 @@ mod tests {
             .await
             .unwrap();
 
+        // Only those at or after `since` were sent: the older one stays.
+        s.save_interaction(&like(&id("i0"), &pk("a"), &id("p0"), 0))
+            .await
+            .unwrap();
         let removed = s
-            .delete_interactions_not_in(&pk("a"), &[id("i2")])
+            .delete_interactions_not_in(&pk("a"), 1, &[id("i2")])
             .await
             .unwrap();
         assert_eq!(removed, 1);
-        assert_eq!(s.count_interactions_by_author(&pk("a")).await.unwrap(), 1);
+        assert_eq!(s.count_interactions_by_author(&pk("a")).await.unwrap(), 2);
         assert_eq!(s.count_interactions_by_author(&pk("b")).await.unwrap(), 1);
+        assert_eq!(
+            s.delete_interactions_not_in(&pk("a"), 0, &[id("i2")])
+                .await
+                .unwrap(),
+            1
+        );
     }
 }

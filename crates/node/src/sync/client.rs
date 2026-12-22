@@ -38,6 +38,11 @@ pub(super) enum SyncSource {
 /// summary could not be used; it is `AppError::NotAuthorized` if a device of the author
 /// answered that it does not serve the local user.
 ///
+/// The request covers the posts and interactions from `request_since` on: its counts and
+/// digest are those of the stored content in that range, posts and interactions older
+/// than it in the response are skipped, and only interactions in it are deleted for
+/// lacking from the responder's set.
+///
 /// The device list and stage announcement of the summary are used only from
 /// `SyncSource::Author`: device sync exchanges device lists, and a mirror is not a device
 /// of the author. Local interactions of the author that the responder lacks are deleted
@@ -75,14 +80,21 @@ pub(super) async fn sync_from_peer(
     .await
     .map_err(|_| AppError::Other("sync connect timed out".into()))??;
 
-    // Request: counts, newest timestamps, digest of the stored post ids.
-    let post_count = storage.count_posts_by_author(author).await?;
-    let interaction_count = storage.count_interactions_by_author(author).await?;
-    let newest_timestamp = storage.newest_post_timestamp(author).await?;
+    // Request: counts, newest timestamps, digest of the stored post ids, of the content
+    // at or after `since`.
+    // Ordered by timestamp ascending: the last `MAX_SYNC_IDS` entries are the newest.
+    let mut known = storage.get_post_ids_with_timestamps(author).await?;
+    let since = request_since(storage, &my_id, author, source, &known).await?;
+    known.retain(|(_, timestamp)| *timestamp >= since);
+    let post_count = known.len() as u64;
+    let newest_timestamp = known.last().map_or(0, |(_, timestamp)| *timestamp);
+    let mut known_ids: Vec<Id> = known.into_iter().map(|(id, _)| id).collect();
+    let interaction_count = match since.checked_sub(1) {
+        None => storage.count_interactions_by_author(author).await?,
+        Some(before) => storage.count_interactions_after(author, before).await?,
+    };
     let newest_interaction_timestamp = storage.newest_interaction_timestamp(author).await?;
     let tombstone_count = storage.count_post_tombstones(author).await?;
-    // Ordered by timestamp ascending: the last `MAX_SYNC_IDS` entries are the newest.
-    let mut known_ids = storage.get_post_ids_by_author(author).await?;
     let ids_for_diff: Vec<Id> = known_ids
         .iter()
         .skip(known_ids.len().saturating_sub(MAX_SYNC_IDS))
@@ -99,7 +111,7 @@ pub(super) async fn sync_from_peer(
         newest_interaction_timestamp,
         post_ids_digest: ids_digest,
         tombstone_count,
-        since: 0,
+        since,
         announcement: my_devices,
     });
     let request_bytes = protocol::to_wire(&request)?;
@@ -195,6 +207,7 @@ pub(super) async fn sync_from_peer(
         host,
         full_interaction_set,
         source != SyncSource::Mirror,
+        since,
     );
     let complete = receive_frames(
         &conn,
@@ -208,15 +221,15 @@ pub(super) async fn sync_from_peer(
     conn.close(0u32.into(), b"done");
 
     // The stream ended with its end marker and carried the responder's complete
-    // interaction set: local interactions of the author that the responder no longer
-    // has were deleted by the author and are removed.
+    // interaction set at or after `since`: local interactions of the author in that
+    // range that the responder no longer has were deleted by the author and are removed.
     if complete
         && from_author
         && let Some(received_ids) = ingest.take_interaction_ids()
         && received_ids.len() as u64 == summary.server_interaction_count
     {
         match storage
-            .delete_interactions_not_in(author, &received_ids)
+            .delete_interactions_not_in(author, since, &received_ids)
             .await
         {
             Ok(0) => {}
@@ -249,6 +262,42 @@ pub(super) async fn sync_from_peer(
         posts: ingest.take_new_posts(),
         remote_post_count,
     })
+}
+
+/// The earliest timestamp of the content of `author` to request (`SyncRequest::since`),
+/// 0 for all of it. For a user the local user does not follow, the floor of what a
+/// profile view keeps (`Storage::viewed_author_since`): older content would be trimmed
+/// again. For an author of whom more than `MAX_SYNC_IDS` posts are stored, at most the
+/// timestamp of the oldest of the newest `MAX_SYNC_IDS`, the oldest post the id list can
+/// name: the responder would otherwise send every older post again, as the requester
+/// could not list it. Posts and interactions older than that are not requested; post
+/// deletions are, whatever their age. 0 from another device of the local user, which
+/// fetches all of the user's own content.
+///
+/// `known` holds `(id, timestamp)` of the stored posts of `author` that a sync counts,
+/// in ascending order.
+async fn request_since(
+    storage: &Storage,
+    me: &Pubkey,
+    author: &Pubkey,
+    source: SyncSource,
+    known: &[(Id, u64)],
+) -> Result<u64, AppError> {
+    if source == SyncSource::OwnDevice || author == me {
+        return Ok(0);
+    }
+    let viewed = if storage.is_following(me, author).await? {
+        0
+    } else {
+        storage.viewed_author_since(author).await?
+    };
+    let listed = known
+        .len()
+        .checked_sub(MAX_SYNC_IDS)
+        .filter(|unlisted| *unlisted > 0)
+        .and_then(|unlisted| known.get(unlisted))
+        .map_or(0, |(_, timestamp)| *timestamp);
+    Ok(viewed.max(listed))
 }
 
 /// Whether the remote closed `conn` with `PEER_CLOSE_NOT_AUTHORIZED`.

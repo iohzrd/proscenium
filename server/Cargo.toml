@@ -21,6 +21,9 @@ serde_json = { workspace = true }
 anyhow = "1"
 tokio = { workspace = true, features = ["full"] }
 axum = "0.8"
+# The HTTP listener (`http.rs`): axum's `serve` has no timer, so no header read timeout.
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "server-graceful", "tokio"] }
 tower = { version = "0.5", features = ["limit"] }
 tower-http = { version = "0.7", features = ["cors", "fs", "set-header", "timeout", "trace"] }
 mime = "0.3"

@@ -384,6 +384,7 @@ async fn interactions_from_a_mirror_are_discarded() {
         &host,
         false,
         false,
+        0,
     );
     from_mirror.process(frame()).await.unwrap();
     assert_eq!(
@@ -402,6 +403,7 @@ async fn interactions_from_a_mirror_are_discarded() {
         &host,
         false,
         true,
+        0,
     );
     from_author.process(frame()).await.unwrap();
     assert_eq!(
@@ -442,4 +444,80 @@ async fn mirror_refuses_a_listed_author() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A second sync of a user the local user does not follow, after its content was
+/// trimmed to what a profile view keeps, requests only what is kept: nothing is stored
+/// again, and a trimmed post that mentions the local user does not notify again.
+#[tokio::test]
+async fn a_second_view_of_a_trimmed_author_transfers_nothing() {
+    use crate::storage::MAX_VIEWED_AUTHOR_ITEMS;
+    let author = Author::new(1);
+    let mirror_identity = identity(2, 22);
+    let requester_identity = identity(3, 23);
+    let mirror_pubkey = mirror_identity.read().await.master_pubkey.clone();
+    let requester_pubkey = requester_identity.read().await.master_pubkey.clone();
+
+    let mirror = Arc::new(mirror_storage(&mirror_pubkey, &author, Visibility::Public).await);
+    let extra = 20u64;
+    let total = MAX_VIEWED_AUTHOR_ITEMS as u64 + extra;
+    for i in 0..total {
+        // The oldest post mentions the requester.
+        let content = if i == 0 {
+            format!("hi @{requester_pubkey}")
+        } else {
+            format!("post {i}")
+        };
+        mirror
+            .insert_post(&author.post(&content, 1_000 + i))
+            .await
+            .unwrap();
+    }
+
+    let requester = Storage::open_in_memory().await.unwrap();
+    let (result, served) = sync_from_mirror(
+        (&mirror, &mirror_identity, 22),
+        (&requester, &requester_identity, 23),
+        &author.pubkey,
+    )
+    .await;
+    served.unwrap();
+    assert_eq!(result.unwrap().stored as u64, total);
+    assert_eq!(requester.get_unread_notification_count().await.unwrap(), 1);
+    assert_eq!(
+        requester.trim_author_content(&author.pubkey).await.unwrap(),
+        extra
+    );
+    assert_eq!(requester.get_unread_notification_count().await.unwrap(), 0);
+
+    let (result, served) = sync_from_mirror(
+        (&mirror, &mirror_identity, 22),
+        (&requester, &requester_identity, 23),
+        &author.pubkey,
+    )
+    .await;
+    served.unwrap();
+    assert_eq!(result.unwrap().stored, 0);
+    assert_eq!(
+        requester
+            .count_posts_by_author(&author.pubkey)
+            .await
+            .unwrap(),
+        MAX_VIEWED_AUTHOR_ITEMS as u64
+    );
+    assert_eq!(requester.get_unread_notification_count().await.unwrap(), 0);
+
+    // A newer post arrives alone.
+    mirror
+        .insert_post(&author.post("newest", 1_000 + total))
+        .await
+        .unwrap();
+    let (result, served) = sync_from_mirror(
+        (&mirror, &mirror_identity, 22),
+        (&requester, &requester_identity, 23),
+        &author.pubkey,
+    )
+    .await;
+    served.unwrap();
+    assert_eq!(result.unwrap().stored, 1);
 }

@@ -7,7 +7,10 @@ mod subscriptions;
 
 #[cfg(target_os = "android")]
 use crate::constants::ANDROID_NET_INTERVAL;
-use crate::constants::{MAX_NODE_IDS_TRIED, PUSH_CONCURRENCY, PUSH_REFUSED_PAUSE};
+use crate::constants::{
+    MAX_NODE_IDS_TRIED, PUSH_CONCURRENCY, PUSH_REFUSED_PAUSE, PUSH_UNANSWERED_PAUSE,
+    PUSH_UNANSWERED_PAUSE_MAX,
+};
 use crate::error::AppError;
 use crate::host::Host;
 use crate::state::SharedIdentity;
@@ -47,33 +50,87 @@ pub struct GossipService {
     pub(crate) feed_neighbors: FeedNeighbors,
     /// Limits the push connections open at the same time, over all pending pushes.
     push_limit: Arc<Semaphore>,
-    /// Users whose device refused a push because they do not follow the local user, and
-    /// when: they receive no pushes for `PUSH_REFUSED_PAUSE`.
-    push_refused: PushRefused,
+    /// Users who receive no pushes for a while: their device refused one, or none of
+    /// their devices answered (`PushPauses`).
+    push_pauses: PushPauses,
 }
 
-/// When each user refused a push (`GossipService::push_refused`). Bounded by the push
-/// recipients, the approved followers; expired entries are dropped at each push.
-#[derive(Clone, Default)]
-struct PushRefused(Arc<std::sync::Mutex<HashMap<Pubkey, std::time::Instant>>>);
+/// Until when a user receives no pushes.
+#[derive(Debug, Clone, Copy)]
+struct Pause {
+    until: std::time::Instant,
+    /// Pushes left unanswered in a row; 0 for a refusal.
+    unanswered: u32,
+}
 
-impl PushRefused {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Pubkey, std::time::Instant>> {
+/// The users who receive no pushes for a while (`GossipService::push_pauses`): for
+/// `PUSH_REFUSED_PAUSE` after their device refused a push because they do not follow the
+/// local user, and after a push none of their devices answered, for
+/// `PUSH_UNANSWERED_PAUSE`, doubled for each further unanswered push up to
+/// `PUSH_UNANSWERED_PAUSE_MAX`, so that offline followers do not hold up every push.
+/// Bounded by the push recipients, the approved followers. A refusal is forgotten when its
+/// pause ends; unanswered pushes are counted until `PUSH_UNANSWERED_PAUSE_MAX` after
+/// their pause ended, or an acknowledgement or a connection from a device of the user.
+#[derive(Clone, Default)]
+struct PushPauses(Arc<std::sync::Mutex<HashMap<Pubkey, Pause>>>);
+
+impl PushPauses {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Pubkey, Pause>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn record(&self, pubkey: &Pubkey) {
-        self.lock()
-            .insert(pubkey.clone(), std::time::Instant::now());
+    fn refused(&self, pubkey: &Pubkey) {
+        self.lock().insert(
+            pubkey.clone(),
+            Pause {
+                until: std::time::Instant::now() + PUSH_REFUSED_PAUSE,
+                unanswered: 0,
+            },
+        );
     }
 
-    /// `recipients` without those who refused a push within `PUSH_REFUSED_PAUSE`.
+    fn unanswered(&self, pubkey: &Pubkey) {
+        let mut pauses = self.lock();
+        let unanswered = pauses
+            .get(pubkey)
+            .map_or(0, |pause| pause.unanswered)
+            .saturating_add(1);
+        let pause = PUSH_UNANSWERED_PAUSE
+            .saturating_mul(2u32.saturating_pow(unanswered - 1))
+            .min(PUSH_UNANSWERED_PAUSE_MAX);
+        pauses.insert(
+            pubkey.clone(),
+            Pause {
+                until: std::time::Instant::now() + pause,
+                unanswered,
+            },
+        );
+    }
+
+    /// A device of `pubkey` acknowledged a push or connected: it is reachable. A
+    /// refusal stands.
+    fn answered(&self, pubkey: &Pubkey) {
+        let mut pauses = self.lock();
+        if pauses.get(pubkey).is_some_and(|pause| pause.unanswered > 0) {
+            pauses.remove(pubkey);
+        }
+    }
+
+    /// `recipients` without those whose pause has not ended.
     fn retain_unpaused(&self, recipients: &mut Vec<Pubkey>) {
-        let mut refused = self.lock();
-        refused.retain(|_, at| at.elapsed() < PUSH_REFUSED_PAUSE);
-        recipients.retain(|recipient| !refused.contains_key(recipient));
+        let now = std::time::Instant::now();
+        let mut pauses = self.lock();
+        pauses.retain(|_, pause| {
+            let kept_after = if pause.unanswered > 0 {
+                PUSH_UNANSWERED_PAUSE_MAX
+            } else {
+                std::time::Duration::ZERO
+            };
+            now < pause.until + kept_after
+        });
+        recipients.retain(|recipient| pauses.get(recipient).is_none_or(|pause| now >= pause.until));
     }
 }
 
@@ -101,8 +158,14 @@ impl GossipService {
                 reconnect_rx: Some(reconnect_rx),
             })),
             push_limit: Arc::new(Semaphore::new(PUSH_CONCURRENCY)),
-            push_refused: PushRefused::default(),
+            push_pauses: PushPauses::default(),
         }
+    }
+
+    /// A device of `pubkey` connected to this node: it is reachable, so a pause of pushes
+    /// to `pubkey` after unanswered pushes ends (`PushPauses`).
+    pub(crate) fn contacted_by(&self, pubkey: &Pubkey) {
+        self.push_pauses.answered(pubkey);
     }
 
     /// NodeIds that are currently neighbors on the feed topic of `pubkey`: devices
@@ -213,7 +276,8 @@ impl GossipService {
     /// once over all pending pushes, and at most `MAX_NODE_IDS_TRIED` NodeIds are tried
     /// per recipient: all of them for a stage announcement or end, else until one
     /// acknowledges (`push_to_recipient`). A recipient that does not acknowledge receives
-    /// the content at its next sync.
+    /// the content at its next sync. Recipients that refused a push, or left recent pushes
+    /// unanswered, are left out for a while (`PushPauses`).
     pub(crate) async fn attempt_push(&self, msg: PushMessage) {
         let _ = self.start_push(msg).await;
     }
@@ -234,7 +298,7 @@ impl GossipService {
                 return None;
             }
         };
-        self.push_refused.retain_unpaused(&mut recipients);
+        self.push_pauses.retain_unpaused(&mut recipients);
         if recipients.is_empty() {
             return None;
         }
@@ -255,7 +319,7 @@ impl GossipService {
         let endpoint = self.endpoint.clone();
         let storage = self.storage.clone();
         let limit = self.push_limit.clone();
-        let refused = self.push_refused.clone();
+        let pauses = self.push_pauses.clone();
         let msg = Arc::new(msg);
         // Dropping `deliveries` when the task is aborted aborts its delivery tasks.
         Some(tokio::spawn(async move {
@@ -268,13 +332,13 @@ impl GossipService {
                 let endpoint = endpoint.clone();
                 let storage = storage.clone();
                 let msg = msg.clone();
-                let refused = refused.clone();
+                let pauses = pauses.clone();
                 deliveries.spawn(async move {
                     let _permit = permit;
-                    if push_to_recipient(&endpoint, &storage, &recipient, &msg).await
-                        == Delivery::Refused
-                    {
-                        refused.record(&recipient);
+                    match push_to_recipient(&endpoint, &storage, &recipient, &msg).await {
+                        Delivery::Acknowledged => pauses.answered(&recipient),
+                        Delivery::Refused => pauses.refused(&recipient),
+                        Delivery::Unanswered => pauses.unanswered(&recipient),
                     }
                 });
                 while deliveries.try_join_next().is_some() {}
@@ -387,25 +451,65 @@ async fn push_to_recipient(
 mod tests {
     use super::*;
     use protocol::test_util::pk;
+    use std::time::Duration;
 
     #[test]
     fn a_user_who_refused_a_push_gets_none_until_the_pause_ends() {
-        let refused = PushRefused::default();
-        refused.record(&pk("left"));
+        let pauses = PushPauses::default();
+        pauses.refused(&pk("left"));
         let mut recipients = vec![pk("left"), pk("stays")];
-        refused.retain_unpaused(&mut recipients);
+        pauses.retain_unpaused(&mut recipients);
         assert_eq!(recipients, [pk("stays")]);
+        // A connection from the user does not end a refusal.
+        pauses.answered(&pk("left"));
+        let mut recipients = vec![pk("left")];
+        pauses.retain_unpaused(&mut recipients);
+        assert!(recipients.is_empty());
 
         // Once the pause is over the refusal is forgotten.
-        let long_ago = std::time::Instant::now()
-            .checked_sub(PUSH_REFUSED_PAUSE + std::time::Duration::from_secs(1));
-        let Some(long_ago) = long_ago else {
+        let Some(long_ago) = std::time::Instant::now().checked_sub(Duration::from_secs(1)) else {
             return;
         };
-        refused.lock().insert(pk("left"), long_ago);
+        pauses.lock().get_mut(&pk("left")).unwrap().until = long_ago;
         let mut recipients = vec![pk("left"), pk("stays")];
-        refused.retain_unpaused(&mut recipients);
+        pauses.retain_unpaused(&mut recipients);
         assert_eq!(recipients, [pk("left"), pk("stays")]);
-        assert!(refused.lock().is_empty());
+        assert!(pauses.lock().is_empty());
+    }
+
+    #[test]
+    fn unanswered_pushes_pause_a_user_longer_each_time_until_one_is_answered() {
+        let pauses = PushPauses::default();
+        let left = || pauses.lock()[&pk("offline")].until - std::time::Instant::now();
+        let mut expected = PUSH_UNANSWERED_PAUSE;
+        for _ in 0..8 {
+            pauses.unanswered(&pk("offline"));
+            let pause = left();
+            assert!(pause <= expected && pause + Duration::from_secs(5) > expected);
+            let mut recipients = vec![pk("offline"), pk("online")];
+            pauses.retain_unpaused(&mut recipients);
+            assert_eq!(recipients, [pk("online")]);
+            expected = (expected * 2).min(PUSH_UNANSWERED_PAUSE_MAX);
+        }
+        assert!(left() > PUSH_UNANSWERED_PAUSE_MAX - Duration::from_secs(5));
+
+        // After its pause the user is tried again, and the count is kept for a while.
+        let Some(ended) = std::time::Instant::now().checked_sub(Duration::from_secs(1)) else {
+            return;
+        };
+        pauses.lock().get_mut(&pk("offline")).unwrap().until = ended;
+        let mut recipients = vec![pk("offline")];
+        pauses.retain_unpaused(&mut recipients);
+        assert_eq!(recipients, [pk("offline")]);
+        assert!(pauses.lock().contains_key(&pk("offline")));
+
+        // An acknowledgement or a connection ends the pause and the count.
+        pauses.unanswered(&pk("offline"));
+        pauses.answered(&pk("offline"));
+        let mut recipients = vec![pk("offline")];
+        pauses.retain_unpaused(&mut recipients);
+        assert_eq!(recipients, [pk("offline")]);
+        pauses.unanswered(&pk("offline"));
+        assert!(left() <= PUSH_UNANSWERED_PAUSE);
     }
 }

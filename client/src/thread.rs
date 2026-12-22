@@ -8,8 +8,8 @@ use crate::translate::tr;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Size, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div,
+    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString,
+    Styled, Subscription, Window, div,
 };
 use node::api;
 use protocol::{Id, Post, Pubkey};
@@ -33,6 +33,8 @@ pub struct ThreadView {
     posts: PostList,
     /// Whether the post is stored, once known.
     found: Option<bool>,
+    /// Why storage could not be read for the post, shown with Retry.
+    error: Option<SharedString>,
     loading: bool,
     exhausted: bool,
     /// Counts cuts of the list, so that a page requested before one is dropped.
@@ -59,6 +61,7 @@ impl ThreadView {
             cache,
             posts,
             found: None,
+            error: None,
             loading: false,
             exhausted: false,
             generation: 0,
@@ -88,17 +91,20 @@ impl ThreadView {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Some(post)) => {
+                        this.error = None;
                         this.found = Some(true);
                         let added = this.posts.append(vec![post]);
                         load_related(added, &this.cache, cx);
                         this.load_more(cx);
                     }
                     Ok(None) => {
+                        this.error = None;
                         this.found = Some(false);
                         this.ask_author(cx);
                     }
                     Err(e) => {
                         log::warn!("loading a post: {e}");
+                        this.error = Some(tr!("The post could not be read: {error}", error = e));
                         this.found = Some(false);
                     }
                 }
@@ -185,6 +191,9 @@ impl ThreadView {
             Some(false) => return self.load_post(cx),
             None => return,
         }
+        let Some(token) = self.posts.start_refresh() else {
+            return;
+        };
         let limit = self
             .posts
             .len()
@@ -199,7 +208,13 @@ impl ThreadView {
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
             let _ = this.update(cx, |this, cx| {
+                let end = this.posts.finish_refresh(token);
+                if end.again {
+                    this.refresh(cx);
+                }
                 match result {
+                    // The list changed meanwhile: the refresh asked for above reads it.
+                    Ok(_) if !end.merge => {}
                     Ok((None, _)) => {
                         this.found = Some(false);
                         this.posts.clear();
@@ -292,6 +307,24 @@ impl Render for ThreadView {
             .child(div().font_weight(FontWeight::SEMIBOLD).child(tr!("Post")));
         let body = match self.found {
             Some(true) => self.posts.element(cx),
+            Some(false) if self.error.is_some() => v_flex()
+                .p_4()
+                .gap_2()
+                .items_start()
+                .text_color(theme.danger)
+                .children(self.error.clone())
+                .child(
+                    Button::new("thread-retry")
+                        .label(tr!("Retry"))
+                        .outline()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            this.found = None;
+                            this.load_post(cx);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
             Some(false) if self.asking => div()
                 .p_4()
                 .text_color(theme.muted_foreground)

@@ -37,9 +37,14 @@ pub(super) struct FrameIngest<'a> {
     /// False for a mirror, which sends no interactions: `Interactions` frames are then
     /// discarded, so a mirror cannot store again an interaction its author deleted.
     accept_interactions: bool,
+    /// The request's `since`: older posts and interactions were not requested, and are
+    /// skipped. For a user the local user does not follow they would be trimmed again,
+    /// after a mention among them created a notification once more.
+    since: u64,
 }
 
 impl<'a> FrameIngest<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         storage: &'a Storage,
         pubkey: &'a Pubkey,
@@ -48,6 +53,7 @@ impl<'a> FrameIngest<'a> {
         host: &'a Host,
         collect_interaction_ids: bool,
         accept_interactions: bool,
+        since: u64,
     ) -> Self {
         Self {
             storage,
@@ -64,6 +70,7 @@ impl<'a> FrameIngest<'a> {
             new_posts: Vec::new(),
             interaction_ids: collect_interaction_ids.then(Vec::new),
             accept_interactions,
+            since,
         }
     }
 
@@ -98,7 +105,7 @@ impl<'a> FrameIngest<'a> {
                     )));
                 }
                 for post in posts {
-                    if post.author != self.pubkey {
+                    if post.author != self.pubkey || post.timestamp < self.since {
                         continue;
                     }
                     if verify_and_store_post(self.storage, &post, self.label, self.my_id, self.host)
@@ -125,6 +132,9 @@ impl<'a> FrameIngest<'a> {
                     )));
                 }
                 for interaction in interactions {
+                    if interaction.timestamp < self.since {
+                        continue;
+                    }
                     let outcome = verify_and_store_interaction(
                         self.storage,
                         &interaction,

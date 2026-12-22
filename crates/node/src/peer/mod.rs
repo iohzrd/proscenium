@@ -270,6 +270,10 @@ impl ProtocolHandler for PeerHandler {
             .await
             .map_err(AcceptError::from_err)?;
         let my_pubkey = self.identity.read().await.master_pubkey.clone();
+        // A device of a known user is reachable: pushes to them need not wait.
+        if let Some(master) = &mapped {
+            self.gossip.contacted_by(master);
+        }
 
         // Reject a blocked user.
         let remote_pubkey = mapped.unwrap_or_else(|| remote_node_id.clone());

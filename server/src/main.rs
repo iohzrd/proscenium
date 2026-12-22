@@ -3,6 +3,7 @@ mod api;
 mod api_tests;
 mod config;
 mod content;
+mod http;
 mod ingestion;
 mod media;
 #[cfg(test)]
@@ -300,6 +301,7 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let listen_addr = config.listen_addr(cli.port)?;
+    let max_connections = config.limits.max_connections;
 
     let app_state = api::AppState {
         storage,
@@ -315,11 +317,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen_addr).await?;
     tracing::info!("HTTP server listening on {listen_addr}");
 
-    // The peer address of each connection, for the limits per client address.
-    let service = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    axum::serve(listener, service)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    http::serve(listener, router, max_connections, shutdown_signal()).await;
 
     tracing::info!("shutting down");
     ingestion_mgr.shutdown().await;

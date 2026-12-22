@@ -23,6 +23,8 @@ pub struct ServerConfig {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// The address of the HTTP listener. The default takes connections only from this
+    /// host, from the reverse proxy that terminates TLS.
     #[serde(default = "default_listen")]
     pub listen_addr: String,
     #[serde(default = "default_data_dir")]
@@ -72,6 +74,10 @@ pub struct LimitsConfig {
     /// Maximum number of HTTP requests handled at the same time.
     #[serde(default = "default_max_requests")]
     pub max_concurrent_requests: usize,
+    /// Maximum number of open HTTP connections. Further connections wait in the
+    /// system's queue until one closes.
+    #[serde(default = "default_max_connections")]
+    pub max_connections: usize,
     /// Maximum number of reports stored within an hour, from the report form and the
     /// reports API together. 0 closes both.
     #[serde(default = "default_max_reports")]
@@ -93,8 +99,14 @@ pub struct LimitsConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncConfig {
+    /// Minutes between two periodic rounds, which request a sync of each public user.
     #[serde(default = "default_sync_interval")]
     pub interval_minutes: u64,
+    /// A round skips a user whose feed topic has a neighbor, so gossip delivers their
+    /// content, and whose last sync completed less than this many minutes ago. 0 syncs
+    /// every user in every round.
+    #[serde(default = "default_connected_sync_interval")]
+    pub connected_interval_minutes: u64,
     #[serde(default = "default_true")]
     pub startup_sync: bool,
     /// Maximum number of peer syncs running at the same time.
@@ -156,7 +168,7 @@ fn default_name() -> String {
     "Proscenium Gateway".to_string()
 }
 fn default_listen() -> String {
-    "0.0.0.0:3000".to_string()
+    "127.0.0.1:3000".to_string()
 }
 fn default_data_dir() -> PathBuf {
     PathBuf::from("./data")
@@ -197,11 +209,17 @@ fn default_reports_per_address() -> u32 {
 fn default_max_requests() -> usize {
     256
 }
+fn default_max_connections() -> usize {
+    1024
+}
 fn default_max_reports() -> u32 {
     60
 }
 fn default_sync_interval() -> u64 {
-    5
+    30
+}
+fn default_connected_sync_interval() -> u64 {
+    60
 }
 fn default_max_syncs() -> usize {
     10
@@ -223,6 +241,7 @@ impl Default for LimitsConfig {
             retention_days: 0,
             registration_expiry_days: default_registration_expiry_days(),
             max_concurrent_requests: default_max_requests(),
+            max_connections: default_max_connections(),
             max_reports_per_hour: default_max_reports(),
             register_requests_per_address_per_hour: default_register_requests_per_address(),
             registrations_per_address_per_day: default_registrations_per_address(),
@@ -235,6 +254,7 @@ impl Default for SyncConfig {
     fn default() -> Self {
         Self {
             interval_minutes: default_sync_interval(),
+            connected_interval_minutes: default_connected_sync_interval(),
             startup_sync: true,
             max_concurrent_syncs: default_max_syncs(),
         }
@@ -291,6 +311,7 @@ impl Config {
                 "limits.max_concurrent_requests",
                 self.limits.max_concurrent_requests as u64,
             ),
+            ("limits.max_connections", self.limits.max_connections as u64),
             (
                 "sync.max_concurrent_syncs",
                 self.sync.max_concurrent_syncs as u64,
@@ -340,6 +361,9 @@ mod tests {
         assert_eq!(config.limits.max_interactions_per_user, 50_000);
         assert_eq!(config.limits.max_tombstones_per_user, 10_000);
         assert_eq!(config.server.trusted_proxies.len(), 2);
+        assert_eq!(config.server.listen_addr, "127.0.0.1:3000");
+        assert_eq!(config.sync.interval_minutes, 30);
+        assert_eq!(config.sync.connected_interval_minutes, 60);
     }
 
     #[test]

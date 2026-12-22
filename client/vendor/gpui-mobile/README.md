@@ -66,8 +66,10 @@ permission request that does not block the event loop), so the copy stays.
   own: upstream blocks the caller, and on the event loop's thread that deadlocks, since
   `android-activity` holds the Java UI thread in `onPause` until the event loop
   acknowledges the pause. The helper activity releases the caller as soon as the answer
-  arrives, or when it ends without one. The app's manifest declares
-  `GpuiPermissionActivity`.
+  arrives, or when it ends without one. If the helper activity has not started within 5
+  seconds (Android starts none for an app that has just left the foreground), the
+  request ends as denied, where upstream waits forever and holds up every later request.
+  The app's manifest declares `GpuiPermissionActivity`.
 - **Notifications.** The platform implements GPUI's `show_system_notification` and
   `dismiss_system_notification` with `android::notifications` and its Java helper
   `GpuiNotifications`, from upstream's `notifications` package (its Android half), cut
@@ -150,7 +152,10 @@ permission request that does not block the event loop), so the copy stays.
   arrive before the loop handles either, the later one wins, where upstream handled them
   in a fixed order and could leave the window active in the background; and losing the
   surface (`term_window`) makes the window inactive through `set_active`, so GPUI's
-  activation callback hears of it.
+  activation callback hears of it. Upstream also treats losing the input focus as going
+  to the background; here focus only sets GPUI's active status (`set_focused`), so a
+  window in split screen, in a freeform window or under the notification shade keeps
+  drawing and stays visible.
 - **Back.** When nothing in the app consumed Back (see `key_falls_through_to_activity`),
   `GpuiActivity.onBackPressed` moves the task to the back rather than finishing the
   activity: the event loop runs GPUI once per process, and an activity created again

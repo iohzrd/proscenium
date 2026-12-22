@@ -8,15 +8,15 @@ use crate::config::LimitsConfig;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Addresses with a bucket at most. Past it, new addresses share one bucket until
-/// `PRUNE_INTERVAL` removes buckets that are full again.
+/// Addresses with a bucket at most. A new address past it takes the place of the bucket
+/// updated longest ago, which is the closest to full again.
 const MAX_TRACKED_ADDRESSES: usize = 100_000;
 /// Minimum time between two removals of full buckets.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
@@ -25,8 +25,8 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The address a request is counted for. An IPv6 address is reduced to its /64 network,
-/// which one host usually holds whole. `None` is the shared bucket: of a request without
-/// a peer address, and of new addresses while `MAX_TRACKED_ADDRESSES` are tracked.
+/// which one host usually holds whole. `None` is the shared bucket of the requests
+/// without a peer address.
 pub type AddressKey = Option<IpAddr>;
 
 /// The client address of a request, from `client_address`.
@@ -110,7 +110,17 @@ struct Bucket {
 #[derive(Debug)]
 struct Buckets {
     by_address: HashMap<AddressKey, Bucket>,
+    /// The keys of `by_address` by the `updated` time of their bucket, oldest first.
+    by_update: BTreeSet<(Instant, AddressKey)>,
     pruned_at: Instant,
+}
+
+impl Buckets {
+    fn remove(&mut self, key: &AddressKey) {
+        if let Some(bucket) = self.by_address.remove(key) {
+            self.by_update.remove(&(bucket.updated, *key));
+        }
+    }
 }
 
 /// A token bucket per client address: `count` requests at once, refilled at `count` per
@@ -129,6 +139,7 @@ impl RateLimiter {
             per_second: f64::from(count) / period.as_secs_f64(),
             buckets: Mutex::new(Buckets {
                 by_address: HashMap::new(),
+                by_update: BTreeSet::new(),
                 pruned_at: Instant::now(),
             }),
         }
@@ -162,26 +173,43 @@ impl RateLimiter {
         if self.capacity == 0.0 {
             return true;
         }
-        let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        let buckets = &mut *guard;
         if now.saturating_duration_since(buckets.pruned_at) >= PRUNE_INTERVAL {
             buckets.pruned_at = now;
             buckets
                 .by_address
                 .retain(|_, bucket| self.refilled(*bucket, now) < self.capacity);
+            let by_address = &buckets.by_address;
+            buckets
+                .by_update
+                .retain(|(_, key)| by_address.contains_key(key));
         }
-        let mut key = address_key(address);
-        if !buckets.by_address.contains_key(&key)
-            && buckets.by_address.len() >= MAX_TRACKED_ADDRESSES
-        {
-            key = None;
-        }
-        let bucket = buckets.by_address.entry(key).or_insert(Bucket {
-            tokens: self.capacity,
-            updated: now,
-        });
-        bucket.tokens = self.refilled(*bucket, now);
+        let key = address_key(address);
+        let mut bucket = match buckets.by_address.get(&key) {
+            Some(bucket) => {
+                let bucket = *bucket;
+                buckets.by_update.remove(&(bucket.updated, key));
+                bucket
+            }
+            None => {
+                if buckets.by_address.len() >= MAX_TRACKED_ADDRESSES
+                    && let Some((_, oldest)) = buckets.by_update.first().copied()
+                {
+                    buckets.remove(&oldest);
+                }
+                Bucket {
+                    tokens: self.capacity,
+                    updated: now,
+                }
+            }
+        };
+        bucket.tokens = self.refilled(bucket, now);
         bucket.updated = now;
-        f(bucket)
+        let result = f(&mut bucket);
+        buckets.by_address.insert(key, bucket);
+        buckets.by_update.insert((now, key));
+        result
     }
 
     /// The tokens of `bucket` at `now`.
@@ -350,22 +378,47 @@ mod tests {
         limiter.has_token(None, t0 + HOUR);
         assert_eq!(limiter.tracked(), 1);
 
-        // Past the bound new addresses share the bucket `None`.
+        // Past the bound a new address replaces the bucket updated longest ago, and
+        // has a bucket of its own.
         let limiter = RateLimiter::new(1, HOUR);
+        let first = IpAddr::from(0u32.to_be_bytes());
         {
             let mut buckets = limiter.buckets.lock().unwrap();
             for n in 0..MAX_TRACKED_ADDRESSES as u32 {
+                let key = Some(IpAddr::from(n.to_be_bytes()));
+                // The first address was updated longest ago.
+                let updated = if n == 0 {
+                    t0
+                } else {
+                    t0 + Duration::from_secs(1)
+                };
                 buckets.by_address.insert(
-                    Some(IpAddr::from(n.to_be_bytes())),
+                    key,
                     Bucket {
                         tokens: 0.0,
-                        updated: t0,
+                        updated,
                     },
                 );
+                buckets.by_update.insert((updated, key));
             }
         }
-        assert!(limiter.try_acquire(Some(ip("198.51.100.1")), t0));
-        assert!(!limiter.try_acquire(Some(ip("198.51.100.2")), t0));
-        assert_eq!(limiter.tracked(), MAX_TRACKED_ADDRESSES + 1);
+        let now = t0 + Duration::from_secs(2);
+        let (a, b) = (Some(ip("198.51.100.1")), Some(ip("198.51.100.2")));
+        assert!(limiter.try_acquire(a, now));
+        assert!(
+            !limiter.try_acquire(a, now),
+            "the new address has its own limit"
+        );
+        assert!(
+            limiter.try_acquire(b, now),
+            "another new address is not limited by it"
+        );
+        assert!(!limiter.try_acquire(b, now));
+        assert_eq!(limiter.tracked(), MAX_TRACKED_ADDRESSES);
+        // The two oldest buckets were replaced; a tracked address keeps its limit.
+        assert!(limiter.has_token(Some(first), now));
+        assert!(!limiter.has_token(Some(IpAddr::from(7u32.to_be_bytes())), now));
+        let buckets = limiter.buckets.lock().unwrap();
+        assert_eq!(buckets.by_update.len(), buckets.by_address.len());
     }
 }

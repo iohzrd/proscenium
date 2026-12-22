@@ -33,6 +33,11 @@ pub struct SyncOneResult {
 /// if none did and a device of the user answered that it does not serve the local user,
 /// the error is `AppError::NotAuthorized`. Nothing is requested for a muted or blocked
 /// user.
+///
+/// Once the sync ends, also after a failed one, the content of `pubkey` is deleted unless
+/// the local user follows `pubkey` or a profile view recorded it
+/// (`Storage::delete_content_unless_kept`): an unfollow while the sync ran deleted the
+/// content stored before it, not what the sync stored after it.
 pub async fn sync_one_peer(
     endpoint: &Endpoint,
     storage: &Storage,
@@ -42,9 +47,38 @@ pub async fn sync_one_peer(
     label: &str,
     mirrors: &[EndpointId],
 ) -> Result<SyncOneResult, AppError> {
-    if *pubkey == identity.read().await.master_pubkey {
+    let me = identity.read().await.master_pubkey.clone();
+    if *pubkey == me {
         return Err(AppError::Other("cannot sync the local user".into()));
     }
+    let result = sync_author(endpoint, storage, identity, pubkey, host, label, mirrors).await;
+    match storage.delete_content_unless_kept(&me, pubkey).await {
+        Ok(0) => {}
+        Ok(deleted) => {
+            log::info!(
+                "[{label}] deleted {deleted} posts of {}, no longer followed",
+                short_id(pubkey)
+            );
+            host.emit(crate::host::AppEvent::FeedUpdated);
+        }
+        Err(e) => log::error!(
+            "[{label}] failed to delete the content of {}: {e}",
+            short_id(pubkey)
+        ),
+    }
+    result
+}
+
+/// `sync_one_peer` without the deletion after it.
+async fn sync_author(
+    endpoint: &Endpoint,
+    storage: &Storage,
+    identity: &SharedIdentity,
+    pubkey: &Pubkey,
+    host: &Host,
+    label: &str,
+    mirrors: &[EndpointId],
+) -> Result<SyncOneResult, AppError> {
     if storage.is_hidden(pubkey).await? {
         return Ok(SyncOneResult {
             stored: 0,

@@ -96,9 +96,8 @@ impl Storage {
         Ok(())
     }
 
-    /// Delete what is stored of the blocked user `author`: their posts as
-    /// `delete_posts_by_author` does, with those posts' media, and their interactions and
-    /// the deletions of both;
+    /// Delete what is stored of the blocked user `author`: their posts and interactions
+    /// as `delete_author_content` does, with those posts' media and the deletions of both;
     /// and mark their avatar for removal unless another profile, a post or a direct
     /// message names it. One transaction. Returns the number of posts deleted.
     pub async fn delete_blocked_user_content(&self, author: &Pubkey) -> Result<u64, AppError> {

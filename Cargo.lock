@@ -8361,6 +8361,8 @@ dependencies = [
  "clap",
  "futures-lite",
  "getrandom 0.4.4",
+ "hyper",
+ "hyper-util",
  "iroh",
  "iroh-blobs",
  "iroh-gossip",

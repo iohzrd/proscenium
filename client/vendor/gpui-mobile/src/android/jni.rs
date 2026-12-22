@@ -84,6 +84,12 @@ pub static NATIVE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// processes them AFTER `poll_events` returns.
 static PAUSE_PENDING: AtomicBool = AtomicBool::new(false);
 static RESUME_PENDING: AtomicBool = AtomicBool::new(false);
+/// The input focus the window gained (`FOCUS_GAINED`) or lost (`FOCUS_LOST`), not yet
+/// handled by the loop; `FOCUS_NONE` without a change.
+static FOCUS_PENDING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(FOCUS_NONE);
+const FOCUS_NONE: u8 = 0;
+const FOCUS_GAINED: u8 = 1;
+const FOCUS_LOST: u8 = 2;
 static TERM_WINDOW_PENDING: AtomicBool = AtomicBool::new(false);
 static INIT_WINDOW_PENDING: AtomicBool = AtomicBool::new(false);
 static WINDOW_RESIZED_PENDING: AtomicBool = AtomicBool::new(false);
@@ -1089,6 +1095,18 @@ pub fn run_event_loop(app: &AndroidApp) {
             resume_platform_views();
         }
 
+        // 6b. Input focus, after the foreground: a resume focuses the window, and focus
+        // lost since then unfocuses it again.
+        let focus = FOCUS_PENDING.swap(FOCUS_NONE, Ordering::Relaxed);
+        if focus != FOCUS_NONE {
+            if let Some(win) = PLATFORM
+                .get()
+                .and_then(|platform| platform.primary_window())
+            {
+                win.set_focused(focus == FOCUS_GAINED);
+            }
+        }
+
         // 7. URLs to open and notifications tapped, once GPUI listens for them
         if let Some(platform) = PLATFORM.get() {
             if platform.has_open_urls_callback() {
@@ -1444,19 +1462,21 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
             WINDOW_RESIZED_PENDING.store(true, Ordering::Relaxed);
         }
 
-        // Of a pause and a resume that arrive before the loop handles either, the later
-        // one wins: handled in a fixed order, a resume followed by a pause would leave the
-        // window active in the background.
+        // Focus is not the foreground: a window in split screen or under the
+        // notification shade is visible without it, and keeps drawing.
         MainEvent::GainedFocus => {
             log::info!("MainEvent::GainedFocus");
-            request_foreground(true);
+            FOCUS_PENDING.store(FOCUS_GAINED, Ordering::Relaxed);
         }
 
         MainEvent::LostFocus => {
             log::info!("MainEvent::LostFocus");
-            request_foreground(false);
+            FOCUS_PENDING.store(FOCUS_LOST, Ordering::Relaxed);
         }
 
+        // Of a pause and a resume that arrive before the loop handles either, the later
+        // one wins: handled in a fixed order, a resume followed by a pause would leave the
+        // window active in the background.
         MainEvent::Resume { .. } => {
             log::info!("MainEvent::Resume");
             request_foreground(true);

@@ -163,7 +163,10 @@ pub async fn follow_user(
 }
 
 /// Unfollow `pubkey`: mark the follow as removed, close the gossip subscription, and
-/// delete the stored posts of `pubkey` with their media (`delete_posts_by_author`).
+/// delete the stored posts and interactions of `pubkey`, with the media of the posts and
+/// the deletions of both (`delete_author_content`). A sync or push of `pubkey` that was
+/// running meanwhile deletes what it stored once it ends (`sync_one_peer`,
+/// `handle_push`), and the next start deletes what is left (`prune_unkept_content`).
 ///
 /// Fails for the local user's own pubkey. Posts are deleted only if an active follow
 /// existed, so the function cannot be used to delete posts of an arbitrary author.
@@ -180,7 +183,7 @@ pub async fn unfollow_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<(
         log::info!("[follow] {} was not followed", short_id(&pubkey));
         return Ok(());
     }
-    let deleted = state.storage.delete_posts_by_author(&pubkey).await?;
+    let deleted = state.storage.delete_author_content(&pubkey).await?;
     log::info!(
         "[follow] unfollowed {}, deleted {deleted} posts",
         short_id(&pubkey)

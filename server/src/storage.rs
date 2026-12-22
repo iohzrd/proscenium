@@ -19,7 +19,7 @@ mod moderation;
 mod tests;
 
 pub use media::{AuthorCard, MediaJob};
-pub use moderation::StoredReport;
+pub use moderation::{ReportOutcome, StoredReport};
 
 pub struct Storage {
     pool: SqlitePool,
@@ -410,6 +410,10 @@ impl Storage {
         (
             "004_content_limits",
             include_str!("../migrations/004_content_limits.sql"),
+        ),
+        (
+            "005_open_reports",
+            include_str!("../migrations/005_open_reports.sql"),
         ),
     ];
 

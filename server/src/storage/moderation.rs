@@ -1,7 +1,7 @@
 //! Reports, and the users and posts the operator removed.
 
 use super::{Storage, to_i64};
-use protocol::{Id, Pubkey, ReportRequest, now_millis};
+use protocol::{Id, Pubkey, ReportReason, ReportRequest, now_millis};
 use sqlx::FromRow;
 
 /// A stored report.
@@ -19,24 +19,63 @@ pub struct StoredReport {
 
 const HOUR_MS: u64 = 60 * 60 * 1000;
 
+/// What `Storage::insert_report` did with a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportOutcome {
+    /// Stored under this id.
+    Stored(i64),
+    /// Not stored: the report with this id, not resolved yet, names the same user, post
+    /// and reason.
+    Duplicate(i64),
+    /// Not stored: the hourly limit of all reports is reached.
+    OverLimit,
+}
+
 impl Storage {
-    /// Store `report`, which came in through `source`, and return its id. Nothing is
-    /// stored, and the result is `None`, if `max_per_hour` reports were stored within the
-    /// last hour: the reports are not authenticated, so their rate is limited as a whole.
+    /// Store `report`, which came in through `source`.
+    ///
+    /// A report that repeats an open report (same user, post and reason, not resolved)
+    /// is not stored and not counted. The reports are not authenticated, so their rate is
+    /// limited as a whole: nothing is stored if `max_per_hour` reports were stored within
+    /// the last hour. Reports about the safety of children are neither limited by nor
+    /// counted against `max_per_hour`, so that other reports cannot crowd them out; only
+    /// `max_per_hour` 0, which closes reporting, refuses them.
     pub async fn insert_report(
         &self,
         report: &ReportRequest,
         source: &str,
         max_per_hour: u32,
-    ) -> anyhow::Result<Option<i64>> {
+    ) -> anyhow::Result<ReportOutcome> {
+        if max_per_hour == 0 {
+            return Ok(ReportOutcome::OverLimit);
+        }
         let now = now_millis();
         let mut tx = self.begin_write().await?;
-        let recent: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM reports WHERE created_at > ?1")
+        let open: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM reports
+             WHERE target_pubkey = ?1 AND target_post_id IS ?2 AND reason = ?3
+               AND resolved_at IS NULL
+             LIMIT 1",
+        )
+        .bind(&report.target)
+        .bind(&report.post)
+        .bind(report.reason.as_str())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(id) = open {
+            return Ok(ReportOutcome::Duplicate(id));
+        }
+        if report.reason != ReportReason::ChildSafety {
+            let recent: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM reports WHERE created_at > ?1 AND reason != ?2",
+            )
             .bind(to_i64(now.saturating_sub(HOUR_MS)))
+            .bind(ReportReason::ChildSafety.as_str())
             .fetch_one(&mut *tx)
             .await?;
-        if recent >= i64::from(max_per_hour) {
-            return Ok(None);
+            if recent >= i64::from(max_per_hour) {
+                return Ok(ReportOutcome::OverLimit);
+            }
         }
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO reports
@@ -52,7 +91,7 @@ impl Storage {
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(Some(id))
+        Ok(ReportOutcome::Stored(id))
     }
 
     /// The reports that are not resolved, or with `resolved_too` every report, oldest

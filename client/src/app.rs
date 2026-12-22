@@ -29,9 +29,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Size, TitleBar, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Decorations, Div, Entity, EntityId,
-    FontWeight, Global, InteractiveElement, IntoElement, ParentElement, PromptLevel, Rems, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt,
-    WeakEntity, Window, div, prelude::FluentBuilder, rems,
+    FocusHandle, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    PromptLevel, Rems, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, TestSupportExt, WeakEntity, Window, div, prelude::FluentBuilder, rems,
 };
 use node::api;
 use node::host::AppEvent;
@@ -193,6 +193,11 @@ pub fn reload_feed(cx: &mut App) {
         app.feed.update(cx, |feed, cx| feed.reload(cx));
         app.search.update(cx, |search, cx| search.search(cx));
     });
+}
+
+/// Read again the users offered for mentions (the follows and followers), after a follow.
+pub fn reload_mention_users(cx: &mut App) {
+    navigate(cx, |app, cx| app.load_mention_users(cx));
 }
 
 /// Show the search over the posts stored on the device, keeping the page to go back to.
@@ -363,6 +368,9 @@ pub struct AppView {
     focus_scanner: bool,
     /// The More menu of the bottom navigation bar is open.
     more_open: bool,
+    /// Focused while nothing else is, so that Escape (Back on Android) reaches `escape`:
+    /// with no focus, GPUI hands keys only to the window's root element.
+    focus: FocusHandle,
     /// The node's relay connection and counts, once read.
     status: Option<NodeStatus>,
     _status_poll: Task<()>,
@@ -432,6 +440,7 @@ impl AppView {
             scanner: None,
             focus_scanner: false,
             more_open: false,
+            focus: cx.focus_handle(),
             status: None,
             _status_poll: status_poll,
             _subscriptions: vec![
@@ -602,6 +611,34 @@ impl AppView {
     fn back(&mut self, cx: &mut Context<Self>) {
         self.page = self.history.pop().unwrap_or(Page::Feed);
         self.page_changed(cx);
+    }
+
+    /// Escape, which is Back on Android, when nothing over the page took it: close the
+    /// More menu, else the conversation filling a narrow window, else return to the
+    /// previous page, else to the feed. Returns false on the feed with nothing to close,
+    /// where Back leaves the app.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.more_open {
+            self.more_open = false;
+            cx.notify();
+            return true;
+        }
+        if matches!(self.page, Page::Messages)
+            && self
+                .messages
+                .update(cx, |messages, cx| messages.close_if_narrow(window, cx))
+        {
+            return true;
+        }
+        if !self.history.is_empty() {
+            self.back(cx);
+            return true;
+        }
+        if matches!(self.page, Page::Feed) {
+            return false;
+        }
+        self.set_page(Page::Feed, cx);
+        true
     }
 
     /// The profile shown.
@@ -1039,6 +1076,9 @@ impl AppView {
             let focus = scanner.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
         }
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
         let theme = cx.theme();
         // Clear of the system bars, display cutouts and the soft keyboard on mobile.
         let insets = window.insets().effective();
@@ -1050,7 +1090,13 @@ impl AppView {
             .pb(insets.bottom)
             .pl(insets.left)
             .bg(theme.background)
-            .text_color(theme.foreground);
+            .text_color(theme.foreground)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.escape(window, cx) {
+                    cx.stop_propagation();
+                }
+            }));
         if let Some((acceptance, _)) = &self.terms {
             return root.child(acceptance.clone()).into_any_element();
         }
@@ -1708,6 +1754,32 @@ pub mod tests {
             let shown = app.profile().map(|p| p.read(cx).pubkey().clone());
             assert_eq!(shown, Some(node.pubkey()));
         });
+
+        // Back (Escape) closes the menu, then returns to the page before, then to the
+        // feed, where it leaves the app.
+        click(window, "nav-more", cx);
+        wait_until(cx, |cx| shows(window, "more-menu", cx));
+        cx.simulate_keystrokes(window, "escape");
+        wait_until(cx, |cx| !shows(window, "more-menu", cx));
+        assert!(shows(window, "profile-name", cx));
+        cx.update(|cx| open_profile(pk("someone"), cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window, "escape");
+        cx.run_until_parked();
+        app.read_with(cx, |app, cx| {
+            let shown = app.profile().map(|p| p.read(cx).pubkey().clone());
+            assert_eq!(shown, Some(node.pubkey()));
+        });
+        cx.simulate_keystrokes(window, "escape");
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| assert!(matches!(app.page, Page::Follows)));
+        cx.simulate_keystrokes(window, "escape");
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| assert!(matches!(app.page, Page::Feed)));
+        app.update(cx, |app, cx| app.set_page(Page::Search, cx));
+        cx.simulate_keystrokes(window, "escape");
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| assert!(matches!(app.page, Page::Feed)));
     }
 
     #[gpui_kit::test]

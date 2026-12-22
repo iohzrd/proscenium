@@ -129,7 +129,9 @@ fn utc(timestamp_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::{ChangeError, RegistrationChange, RegistrationPolicy, Rejection};
+    use crate::storage::{
+        ChangeError, RegistrationChange, RegistrationPolicy, Rejection, ReportOutcome,
+    };
     use crate::test_util::{TestUser, attachment};
     use protocol::{Post, ReportReason, ReportRequest, Visibility, now_millis};
 
@@ -196,11 +198,10 @@ mod tests {
             post: Some(post.id.clone()),
             reason: ReportReason::Spam,
         };
-        let id = storage
-            .insert_report(&report, "web", 10)
-            .await
-            .unwrap()
-            .unwrap();
+        let ReportOutcome::Stored(id) = storage.insert_report(&report, "web", 10).await.unwrap()
+        else {
+            panic!("the report was not stored");
+        };
 
         let listed = run_in(&storage, Command::Reports { all: false })
             .await
@@ -251,42 +252,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_are_limited_within_an_hour() {
+    async fn reports_are_limited_within_an_hour_and_duplicates_are_not_stored() {
         let storage = Storage::open_in_memory().await.unwrap();
-        let report = ReportRequest {
-            target: TestUser::new(1).master_pubkey,
+        let report = |seed: u8, reason: ReportReason| ReportRequest {
+            target: TestUser::new(seed).master_pubkey,
             post: None,
-            reason: ReportReason::Other,
+            reason,
         };
-        assert!(
-            storage
-                .insert_report(&report, "api", 2)
-                .await
-                .unwrap()
-                .is_some()
+        let insert = |report: ReportRequest, max: u32| {
+            let storage = &storage;
+            async move { storage.insert_report(&report, "api", max).await.unwrap() }
+        };
+
+        let ReportOutcome::Stored(first) = insert(report(1, ReportReason::Other), 2).await else {
+            panic!("the first report was not stored");
+        };
+        // The same open report again is not stored and not counted.
+        assert_eq!(
+            insert(report(1, ReportReason::Other), 2).await,
+            ReportOutcome::Duplicate(first)
         );
-        assert!(
-            storage
-                .insert_report(&report, "api", 2)
-                .await
-                .unwrap()
-                .is_some()
+        // Another reason is another report.
+        assert!(matches!(
+            insert(report(1, ReportReason::Spam), 2).await,
+            ReportOutcome::Stored(_)
+        ));
+        assert_eq!(
+            insert(report(2, ReportReason::Other), 2).await,
+            ReportOutcome::OverLimit
         );
-        assert!(
-            storage
-                .insert_report(&report, "api", 2)
-                .await
-                .unwrap()
-                .is_none()
+        // Reports about the safety of children pass the hourly limit, and are not
+        // counted against it; 0 closes reporting for them too.
+        let ReportOutcome::Stored(child) = insert(report(3, ReportReason::ChildSafety), 2).await
+        else {
+            panic!("the child safety report was not stored");
+        };
+        assert_eq!(
+            insert(report(3, ReportReason::ChildSafety), 2).await,
+            ReportOutcome::Duplicate(child)
         );
-        assert!(
-            storage
-                .insert_report(&report, "api", 0)
-                .await
-                .unwrap()
-                .is_none()
+        assert!(matches!(
+            insert(report(4, ReportReason::ChildSafety), 2).await,
+            ReportOutcome::Stored(_)
+        ));
+        assert_eq!(
+            insert(report(5, ReportReason::ChildSafety), 0).await,
+            ReportOutcome::OverLimit
         );
-        assert_eq!(storage.list_reports(true).await.unwrap().len(), 2);
+        assert_eq!(storage.list_reports(true).await.unwrap().len(), 4);
+
+        // Once the first report is resolved, the same report is stored again.
+        storage.resolve_reports(&[first]).await.unwrap();
+        assert!(matches!(
+            insert(report(1, ReportReason::Other), 3).await,
+            ReportOutcome::Stored(id) if id != first
+        ));
+        // A report of a post of the user is not a duplicate of the report of the user,
+        // and counts against the limit.
+        let of_post = ReportRequest {
+            post: Some(TestUser::new(1).post("hello", now_millis()).id),
+            ..report(1, ReportReason::Other)
+        };
+        assert_eq!(insert(of_post, 3).await, ReportOutcome::OverLimit);
     }
 
     #[tokio::test]

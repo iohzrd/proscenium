@@ -96,6 +96,13 @@ pub const PUSH_CONCURRENCY: usize = 8;
 /// (`PEER_CLOSE_NOT_FOLLOWING`) receives no pushes. Should they follow again, they get the
 /// content by sync meanwhile.
 pub const PUSH_REFUSED_PAUSE: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long a user none of whose devices answered a push receives no pushes, doubling
+/// with each further push they leave unanswered up to `PUSH_UNANSWERED_PAUSE_MAX`. An
+/// acknowledged push, or a connection from one of their devices, ends the pause; they get
+/// the content by sync meanwhile.
+pub const PUSH_UNANSWERED_PAUSE: Duration = Duration::from_secs(5 * 60);
+/// The longest pause of pushes to a user whose devices do not answer.
+pub const PUSH_UNANSWERED_PAUSE_MAX: Duration = Duration::from_secs(60 * 60);
 /// Signed deletions accepted in one `PushMessage`.
 pub const MAX_PUSH_TOMBSTONES: usize = 200;
 

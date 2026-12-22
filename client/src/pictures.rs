@@ -3,7 +3,10 @@
 //! time. Once the decoded pixels pass the budget, the pictures not on screen that were
 //! drawn longest ago are released; one drawn again is decoded again. GPUI removes the atlas
 //! texture of a released picture once nothing holds its image. A picture downloaded again
-//! (`replace`) is decoded from the downloaded bytes, which are kept.
+//! (`replace`) is decoded from the downloaded bytes, which are kept. A picture is decoded
+//! from the stored blob only: one removed from the device since it loaded (by the media
+//! cleanup) is not downloaded again here, behind the user's settings, but reported
+//! (`NotStored`).
 
 use crate::bridge::Node;
 use crate::scale;
@@ -24,6 +27,15 @@ use std::sync::Arc;
 
 /// Bytes of decoded pixels kept.
 const BUDGET: usize = 64 << 20;
+
+/// The most bytes the frames of one animation may take; a longer animation keeps only
+/// its first frame.
+const ANIMATION_MAX: usize = BUDGET / 4;
+
+/// The blob of a picture drawn is no longer stored on the device.
+pub struct NotStored(pub SharedString);
+
+impl gpui_kit::EventEmitter<NotStored> for Pictures {}
 
 /// Pictures decoded at once. Each holds its full-size decode while it is resized.
 const DECODING: usize = 2;
@@ -322,11 +334,18 @@ fn decode(key: Key, replaced: Option<Arc<Vec<u8>>>, cx: &mut Context<Pictures>) 
             }
             (None, Some(node)) => {
                 let ticket = key.ticket.to_string();
-                let fetch = node.call(move |state| async move {
-                    api::fetch_blob_bytes(&state, ticket, None).await
-                });
-                match fetch.await {
-                    Ok(bytes) => {
+                let read = node
+                    .call(move |state| async move { api::read_stored_blob(&state, ticket).await });
+                match read.await {
+                    Ok(None) => {
+                        let ticket = key.ticket.clone();
+                        let _ = this.update(cx, |this, cx| {
+                            this.decoded(key, Err("not stored".into()), cx);
+                            cx.emit(NotStored(ticket));
+                        });
+                        return;
+                    }
+                    Ok(Some(bytes)) => {
                         let size = key.size;
                         cx.background_executor()
                             .spawn(async move { decode_bytes(&bytes, size) })
@@ -381,27 +400,29 @@ fn still(mut decoder: impl ImageDecoder, target: Size<u32>) -> image::ImageResul
     Ok(Frame::new(bgra(picture.into_rgba8())))
 }
 
+/// The frames of an animation at `target` pixels, or only its first frame once they
+/// would take more than `ANIMATION_MAX` bytes.
 fn animated<'a>(
     decoder: impl AnimationDecoder<'a>,
     target: Size<u32>,
 ) -> image::ImageResult<Vec<Frame>> {
-    decoder
-        .into_frames()
-        .map(|frame| {
-            let frame = frame?;
-            let delay = frame.delay();
-            let mut buffer = frame.into_buffer();
-            if buffer.dimensions() != (target.width, target.height) {
-                buffer = image::imageops::resize(
-                    &buffer,
-                    target.width,
-                    target.height,
-                    FilterType::Triangle,
-                );
-            }
-            Ok(Frame::from_parts(bgra(buffer), 0, 0, delay))
-        })
-        .collect()
+    let frame_bytes = target.width as usize * target.height as usize * 4;
+    let mut frames = Vec::new();
+    for frame in decoder.into_frames() {
+        if !frames.is_empty() && (frames.len() + 1) * frame_bytes > ANIMATION_MAX {
+            frames.truncate(1);
+            break;
+        }
+        let frame = frame?;
+        let delay = frame.delay();
+        let mut buffer = frame.into_buffer();
+        if buffer.dimensions() != (target.width, target.height) {
+            buffer =
+                image::imageops::resize(&buffer, target.width, target.height, FilterType::Triangle);
+        }
+        frames.push(Frame::from_parts(bgra(buffer), 0, 0, delay));
+    }
+    Ok(frames)
 }
 
 /// GPUI draws BGRA pixels.
@@ -555,6 +576,24 @@ mod tests {
             draw(window, cx);
             pictures.read_with(cx, |p, _| p.decoded_sizes(&ticket).len() == 1)
         });
+    }
+
+    #[test]
+    fn an_animation_too_large_to_keep_keeps_its_first_frame() {
+        let gif = |count: usize| {
+            let mut bytes = Vec::new();
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for _ in 0..count {
+                let pixels = image::RgbaImage::from_pixel(10, 10, Rgba([255, 0, 0, 255]));
+                encoder.encode_frame(Frame::new(pixels)).unwrap();
+            }
+            drop(encoder);
+            bytes
+        };
+        // 4 MB a frame at 1,000 pixels square: three fit in `ANIMATION_MAX`, five do not.
+        let target = size(1000, 1000);
+        assert_eq!(decode_bytes(&gif(3), target).unwrap().frame_count(), 3);
+        assert_eq!(decode_bytes(&gif(5), target).unwrap().frame_count(), 1);
     }
 
     #[test]

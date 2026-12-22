@@ -321,6 +321,7 @@ impl FollowsView {
                 let clear = match result {
                     Ok(FollowOutcome::Followed) => {
                         this.show(tr!("Followed"), false);
+                        crate::app::reload_mention_users(cx);
                         true
                     }
                     Ok(FollowOutcome::Pending) => {

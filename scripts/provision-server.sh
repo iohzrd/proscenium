@@ -198,7 +198,13 @@ fi
 caddyfile=$(mktemp)
 cat >"$caddyfile" <<CADDY
 $hostname {
-	reverse_proxy 127.0.0.1:$port
+	# The server closes connections idle for 15 seconds; Caddy lets go of its idle ones
+	# first, so it never sends a request on a connection the server is closing.
+	reverse_proxy 127.0.0.1:$port {
+		transport http {
+			keepalive 10s
+		}
+	}
 }
 CADDY
 sudo install -o root -g root -m 0644 "$caddyfile" /etc/caddy/Caddyfile

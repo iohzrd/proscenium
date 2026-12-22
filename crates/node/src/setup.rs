@@ -463,7 +463,7 @@ async fn broadcast_initial_state(state: &Arc<AppState>) {
             for author in authors {
                 if let Err(e) = state
                     .storage
-                    .delete_content_unless_followed(&master_pubkey, &author)
+                    .delete_content_unless_kept(&master_pubkey, &author)
                     .await
                 {
                     log::error!("[setup] failed to delete content of a viewed author: {e}");
@@ -484,6 +484,12 @@ async fn broadcast_initial_state(state: &Arc<AppState>) {
             }
         }
         Err(e) => log::error!("[setup] failed to read viewed authors: {e}"),
+    }
+    // Content that a sync, push or gossip message stored while its author was unfollowed.
+    match state.storage.prune_unkept_content(&master_pubkey).await {
+        Ok(0) => {}
+        Ok(n) => log::info!("[setup] deleted the content of {n} users no longer followed"),
+        Err(e) => log::error!("[setup] failed to delete content of users not followed: {e}"),
     }
 
     // Signs the stored profile again if its signature does not verify under the master

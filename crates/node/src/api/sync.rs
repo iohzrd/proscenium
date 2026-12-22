@@ -14,7 +14,9 @@ use std::sync::Arc;
 /// posts and interactions are kept, and the content of at most `MAX_VIEWED_AUTHORS` such
 /// users: the content of the user synced longest ago is deleted. The user is recorded
 /// before the sync and trimmed after it, also after a failed sync, so content of an
-/// interrupted sync is trimmed at the next start.
+/// interrupted sync is trimmed at the next start. Once trimmed, a sync requests only
+/// content from the oldest kept on (`Storage::viewed_author_since`), so viewing the
+/// profile again does not download the trimmed content again.
 pub async fn sync_posts(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<SyncPostsResult> {
     let me = state.identity.read().await.master_pubkey.clone();
     let viewed = pubkey != me && !state.storage.is_following(&me, &pubkey).await?;
@@ -26,7 +28,7 @@ pub async fn sync_posts(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<Sync
         {
             let deleted = state
                 .storage
-                .delete_content_unless_followed(&me, &author)
+                .delete_content_unless_kept(&me, &author)
                 .await?;
             log::info!(
                 "[sync] deleted {deleted} posts of {}, viewed longest ago",

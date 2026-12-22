@@ -832,6 +832,9 @@ impl ProfileView {
     /// Read the newest stored posts again, as many as are shown up to `REFRESH_MAX`, and
     /// make the start of the list match them: new posts show and deleted ones leave.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.posts.start_refresh() else {
+            return;
+        };
         let pubkey = self.pubkey.clone();
         let who = short_id(&pubkey).to_string();
         let limit = self.posts.len().clamp(PAGE_SIZE, REFRESH_MAX);
@@ -842,7 +845,11 @@ impl ProfileView {
         cx.spawn(async move |this, cx| match fetch.await {
             Ok(posts) => {
                 let _ = this.update(cx, |this, cx| {
-                    if this.generation != generation {
+                    let end = this.posts.finish_refresh(token);
+                    if end.again {
+                        this.refresh(cx);
+                    }
+                    if this.generation != generation || !end.merge {
                         return;
                     }
                     let merge = this.posts.merge_head(posts, limit);
@@ -857,7 +864,14 @@ impl ProfileView {
                     cx.notify();
                 });
             }
-            Err(e) => log::warn!("loading posts of {who}: {e}"),
+            Err(e) => {
+                log::warn!("loading posts of {who}: {e}");
+                let _ = this.update(cx, |this, cx| {
+                    if this.posts.finish_refresh(token).again {
+                        this.refresh(cx);
+                    }
+                });
+            }
         })
         .detach();
     }
@@ -908,6 +922,7 @@ impl ProfileView {
                 match result {
                     Ok(FollowOutcome::Followed) => {
                         this.following = Some(true);
+                        crate::app::reload_mention_users(cx);
                         let pubkey = this.pubkey.clone();
                         this.cache
                             .update(cx, |cache, cx| cache.reload_profile(pubkey, cx));
@@ -964,8 +979,11 @@ impl ProfileView {
                 match result {
                     Ok(()) => {
                         this.following = Some(false);
-                        // Unfollowing deleted the user's posts from storage.
+                        // Unfollowing deleted the user's posts from storage: what a
+                        // read in flight returns is left out.
+                        this.generation += 1;
                         this.posts.clear();
+                        this.loading = false;
                         this.exhausted = false;
                         this.load_more(cx);
                         reload_feed(cx);

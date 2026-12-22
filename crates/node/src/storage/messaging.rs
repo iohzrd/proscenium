@@ -555,7 +555,8 @@ impl Storage {
 
     /// The stranger limits of `receive_dm_message` for `message` from `peer_pubkey`.
     /// Returns false if the message is refused; evicts a stranger conversation if a new
-    /// one would exceed `MAX_STRANGER_CONVERSATIONS`.
+    /// one would exceed `MAX_STRANGER_CONVERSATIONS`, marking the media of its messages
+    /// that nothing else names for removal (`mark_unreferenced_media_for_removal`).
     async fn admit_stranger_message_tx(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -611,7 +612,21 @@ impl Storage {
         .fetch_all(&mut **tx)
         .await?;
         let mut peers = Vec::with_capacity(evicted.len());
+        let mut media = Vec::new();
         for (conversation, peer) in evicted {
+            let hashes: Vec<Option<String>> = sqlx::query_scalar(
+                "SELECT json_extract(media.value, '$.hash')
+                 FROM dm_messages, json_each(dm_messages.media_json) AS media
+                 WHERE conversation_id = ?1
+                 UNION
+                 SELECT json_extract(media.value, '$.poster.hash')
+                 FROM dm_messages, json_each(dm_messages.media_json) AS media
+                 WHERE conversation_id = ?1",
+            )
+            .bind(&conversation)
+            .fetch_all(&mut **tx)
+            .await?;
+            media.extend(hashes.into_iter().flatten());
             sqlx::query("DELETE FROM dm_messages WHERE conversation_id = ?1")
                 .bind(&conversation)
                 .execute(&mut **tx)
@@ -623,6 +638,7 @@ impl Storage {
             peers.push(peer);
         }
         super::peer_identities::delete_unreferenced_identities_tx(tx, &peers).await?;
+        Self::mark_unreferenced_media_for_removal(tx, &media).await?;
         Ok(true)
     }
 

@@ -749,7 +749,7 @@ mod tests {
         node.post(&id("o2"), &other, unrelated).await;
 
         assert_eq!(
-            node.storage.delete_posts_by_author(&blocked).await.unwrap(),
+            node.storage.delete_author_content(&blocked).await.unwrap(),
             5
         );
         assert!(node.storage.has_media_to_remove().await.unwrap());
@@ -771,7 +771,7 @@ mod tests {
 
         // Nothing is marked when the author has no posts left.
         assert_eq!(
-            node.storage.delete_posts_by_author(&blocked).await.unwrap(),
+            node.storage.delete_author_content(&blocked).await.unwrap(),
             0
         );
         assert!(!node.storage.has_media_to_remove().await.unwrap());

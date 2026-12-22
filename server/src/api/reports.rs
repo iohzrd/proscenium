@@ -2,6 +2,7 @@
 //! of the web pages (`web::report`) stores reports through `store` too.
 
 use super::{AppState, ClientAddress, internal_error};
+use crate::storage::ReportOutcome;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -16,7 +17,8 @@ const MAX_REQUEST_BYTES: usize = 16 * 1024;
 /// Why a report was not stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportError {
-    /// `limits.max_reports_per_hour` reports were stored within the last hour, or
+    /// `limits.max_reports_per_hour` reports were stored within the last hour (not
+    /// applied to reports about the safety of children, unless it is 0), or
     /// `limits.reports_per_address_per_hour` came from the client's address.
     TooMany,
     Internal,
@@ -39,7 +41,9 @@ impl ReportError {
 }
 
 /// Store `report`, which came in through `source` (`web` or `api`) from `address`.
-/// Returns the report's id.
+/// Returns the report's id: of the open report it repeats if it is a duplicate, which is
+/// not stored again (`Storage::insert_report`). A duplicate counts against the limit of
+/// the address all the same.
 pub async fn store(
     state: &AppState,
     address: ClientAddress,
@@ -53,7 +57,7 @@ pub async fn store(
     {
         return Err(ReportError::TooMany);
     }
-    let stored = state
+    let outcome = state
         .storage
         .insert_report(&report, source, state.config.limits.max_reports_per_hour)
         .await
@@ -61,13 +65,18 @@ pub async fn store(
             internal_error(e);
             ReportError::Internal
         })?;
-    let id = stored.ok_or(ReportError::TooMany)?;
-    tracing::info!(
-        "[reports] report {id} ({}) of {}",
-        report.reason.as_str(),
-        report.target.fmt_short()
-    );
-    Ok(id)
+    match outcome {
+        ReportOutcome::Stored(id) => {
+            tracing::info!(
+                "[reports] report {id} ({}) of {}",
+                report.reason.as_str(),
+                report.target.fmt_short()
+            );
+            Ok(id)
+        }
+        ReportOutcome::Duplicate(id) => Ok(id),
+        ReportOutcome::OverLimit => Err(ReportError::TooMany),
+    }
 }
 
 #[derive(Serialize)]

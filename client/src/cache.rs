@@ -58,9 +58,9 @@ const LINK_COPIED_SHOWN: Duration = Duration::from_secs(2);
 /// take the slots of the downloads the user asks for. The app fits the avatars it adds
 /// to 512 pixels.
 const AVATAR_MAX_BYTES: u64 = 5 * 1024 * 1024;
-/// Least time between two retries of the avatars that failed to load
-/// (`reload_missing`).
-const AVATAR_RETRY_INTERVAL: Duration = Duration::from_secs(120);
+/// Least time between two retries of the profiles that were not stored and the avatars
+/// that failed to load (`reload_missing`).
+const RETRY_INTERVAL: Duration = Duration::from_secs(120);
 
 /// An action of the user on a post.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,8 +75,11 @@ pub enum PostAction {
 pub struct Cache {
     profiles: HashMap<Pubkey, Profile>,
     requested_profiles: HashSet<Pubkey>,
-    /// When the avatars that failed to load were last loaded again.
-    avatars_retried: Option<std::time::Instant>,
+    /// When the missing profiles and the avatars that failed to load were last loaded
+    /// again.
+    retried: Option<std::time::Instant>,
+    /// Whether the posts that were not stored are being looked up again.
+    rechecking_posts: bool,
     /// Profiles asked for by rows being drawn (`want_profiles`), loaded together once the
     /// frame is drawn.
     wanted_profiles: Vec<Pubkey>,
@@ -90,6 +93,7 @@ pub struct Cache {
     /// (`load_pictures`), by blob ticket: who attached each and the most bytes it may have.
     held: HashMap<String, (Pubkey, u64)>,
     pictures: Entity<Pictures>,
+    _not_stored: Subscription,
     /// Keyed by post id.
     engagement: HashMap<Id, Engagement>,
     /// Posts with an action of the user in progress.
@@ -126,15 +130,26 @@ enum Stored {
 
 impl Cache {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let pictures = cx.new(Pictures::new);
+        // A picture removed from the device since it loaded waits for Redownload.
+        let not_stored = cx.subscribe(&pictures, |cache, _, pictures::NotStored(ticket), cx| {
+            cache.media.insert(
+                ticket.to_string(),
+                Media::Failed(tr!("No longer stored on this device")),
+            );
+            cx.notify();
+        });
         Self {
             profiles: HashMap::new(),
             requested_profiles: HashSet::new(),
-            avatars_retried: None,
+            retried: None,
+            rechecking_posts: false,
             wanted_profiles: Vec::new(),
             blocked: HashSet::new(),
             media: HashMap::new(),
             held: HashMap::new(),
-            pictures: cx.new(Pictures::new),
+            pictures,
+            _not_stored: not_stored,
             engagement: HashMap::new(),
             acting: HashSet::new(),
             link_copy: None,
@@ -318,25 +333,23 @@ impl Cache {
         matches!(self.posts.get(id), Some(Stored::Missing))
     }
 
-    /// Look up again the posts and profiles that were not stored, as they may have
-    /// arrived since, and load again the avatars that failed to load, at most once in
-    /// `AVATAR_RETRY_INTERVAL`: their users may be online now.
+    /// Look up again the posts that were not stored, as they may have arrived since, one
+    /// lookup at a time, still shown as missing meanwhile. At most once in
+    /// `RETRY_INTERVAL`, also look up again the profiles that were not stored and load
+    /// again the avatars that failed to load: their users may be online now.
     pub fn reload_missing(&mut self, cx: &mut Context<Self>) {
-        let missing: Vec<Pubkey> = self
-            .requested_profiles
-            .iter()
-            .filter(|pubkey| !self.profiles.contains_key(*pubkey))
-            .cloned()
-            .collect();
-        for pubkey in &missing {
-            self.requested_profiles.remove(pubkey);
-        }
-        self.load_profiles(missing, cx);
-        if self
-            .avatars_retried
-            .is_none_or(|at| at.elapsed() >= AVATAR_RETRY_INTERVAL)
-        {
-            self.avatars_retried = Some(std::time::Instant::now());
+        if self.retried.is_none_or(|at| at.elapsed() >= RETRY_INTERVAL) {
+            self.retried = Some(std::time::Instant::now());
+            let missing: Vec<Pubkey> = self
+                .requested_profiles
+                .iter()
+                .filter(|pubkey| !self.profiles.contains_key(*pubkey))
+                .cloned()
+                .collect();
+            for pubkey in &missing {
+                self.requested_profiles.remove(pubkey);
+            }
+            self.load_profiles(missing, cx);
             let failed: Vec<String> = self
                 .profiles
                 .iter()
@@ -348,16 +361,19 @@ impl Cache {
                 self.load_image(ticket, Some(AVATAR_MAX_BYTES), cx);
             }
         }
+        if self.rechecking_posts {
+            return;
+        }
         let missing: Vec<Id> = self
             .posts
             .iter()
             .filter(|(_, stored)| matches!(stored, Stored::Missing))
             .map(|(id, _)| id.clone())
             .collect();
-        for id in &missing {
-            self.posts.remove(id);
+        if !missing.is_empty() {
+            self.rechecking_posts = true;
+            self.look_up_posts(missing, cx);
         }
-        self.load_posts(missing, cx);
     }
 
     /// Load the stored posts `ids` that were not requested before, with their authors'
@@ -373,6 +389,12 @@ impl Cache {
         for id in &missing {
             self.posts.insert(id.clone(), Stored::Loading);
         }
+        self.look_up_posts(missing, cx);
+    }
+
+    /// Look up the posts `missing` in storage: found ones are loaded with their authors'
+    /// profiles, automatically fetched images and counts, and the rest are missing.
+    fn look_up_posts(&mut self, missing: Vec<Id>, cx: &mut Context<Self>) {
         let requested = missing.clone();
         let lookup = Node::global(cx).call(move |state| async move {
             let mut found = Vec::new();
@@ -407,6 +429,7 @@ impl Cache {
                         *stored = Stored::Missing;
                     }
                 }
+                this.rechecking_posts = false;
                 cx.notify();
             });
         })
@@ -524,6 +547,7 @@ impl Cache {
         for id in &ids {
             self.stale.remove(id);
         }
+        let failed = ids.clone();
         let lookup = Node::global(cx).call(move |state| async move {
             let mut found = Vec::with_capacity(ids.len());
             for chunk in ids.chunks(api::MAX_ENGAGEMENT_IDS) {
@@ -549,7 +573,11 @@ impl Cache {
                     cx.notify();
                 });
             }
-            Err(e) => log::warn!("loading post counts: {e}"),
+            Err(e) => {
+                log::warn!("loading post counts: {e}");
+                // Loaded again once shown.
+                let _ = this.update(cx, |this, _| this.stale.extend(failed));
+            }
         })
         .detach();
     }
@@ -558,7 +586,8 @@ impl Cache {
     /// shown posts `shown` again, and that of every other post loaded before once it is
     /// shown (`load_stale_engagement`).
     pub fn reload_engagement(&mut self, shown: Vec<Id>, cx: &mut Context<Self>) {
-        self.stale = self.engagement.keys().cloned().collect();
+        // Those whose load failed stay stale too.
+        self.stale.extend(self.engagement.keys().cloned());
         self.load_stale_engagement(shown, cx);
     }
 
