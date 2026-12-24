@@ -299,8 +299,18 @@ impl ActiveStage {
     /// On a node other than the host, returns `Outcome::Ended` once there was no sign of
     /// the host for `HOST_SILENCE_LIMIT` (`HostHeard`): neither its control messages nor
     /// its audio arrive, so its device is gone without having ended the stage.
+    ///
+    /// A sweep that runs long after the previous one, as this node was away
+    /// (`HostHeard::resume_if_away`), neither ends the stage nor removes anyone.
     pub(super) async fn sweep_presence(&mut self) -> Outcome {
         let now = now_millis();
+        let previous_sweep = std::mem::replace(&mut self.last_sweep_ms, now);
+        if self.host_heard.resume_if_away(previous_sweep, now) {
+            // The participants' presences were not received while away either; they
+            // expire at a later sweep if they stay silent.
+            log::info!("[stage] presence sweep resumed after an absence of this node");
+            return Outcome::Continue;
+        }
         if self.host.is_none() && self.host_heard.is_silent(now) {
             log::info!(
                 "[stage] no sign of the host {} for {HOST_SILENCE_LIMIT:?}, ending the stage",

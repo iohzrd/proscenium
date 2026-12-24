@@ -63,16 +63,10 @@ public final class GpuiBackgroundService extends Service {
         GpuiBackgroundService service = running;
         if (service != null) {
             new Handler(Looper.getMainLooper()).post(() -> {
+                // Stopped in the meantime, by the app or with its task: that is the newer
+                // choice, and a start made since went to the system directly.
                 if (running == service) {
                     service.enterForeground(channel, title, text, microphone);
-                } else {
-                    // Stopped in the meantime. Nothing on the UI thread would catch what
-                    // the start throws (the app is off screen), so it is only logged.
-                    try {
-                        startService(activity, channel, title, text, microphone);
-                    } catch (RuntimeException e) {
-                        Log.e(TAG, "the service could not be started", e);
-                    }
                 }
             });
             return;

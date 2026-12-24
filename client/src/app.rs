@@ -1141,6 +1141,11 @@ impl AppView {
 
     /// The current page under the relay banner and the stage indicator.
     fn page_area(&self, cx: &mut Context<Self>) -> Div {
+        // The welcome page protects its phrase steps while it is drawn, which it is only
+        // in place of the feed: on another page, or once it is gone, it holds nothing.
+        if !matches!(self.page, Page::Feed) || self.welcome.is_none() {
+            crate::sensitive::hold(crate::sensitive::Holder::Welcome, false, cx);
+        }
         let theme = cx.theme();
         let indicator = (!matches!(self.page, Page::Stage)
             && self.stage_indicator.read(cx).shown(cx))

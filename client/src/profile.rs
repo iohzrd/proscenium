@@ -1,5 +1,6 @@
 use crate::align::AlignLabel;
 use crate::app::{go_back, open_conversation, reload_feed};
+use crate::background;
 use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::microphone;
@@ -599,13 +600,24 @@ impl ProfileView {
     fn start_call(&mut self, cx: &mut Context<Self>) {
         self.notice = None;
         let pubkey = self.pubkey.clone();
-        let call = Node::global(cx).call(|state| async move {
-            microphone::ensure_permission().await?;
-            api::start_call(&state, pubkey).await
-        });
+        let node = Node::global(cx);
+        let permission = node.call(|_| async { Ok(microphone::ensure_permission().await?) });
         cx.spawn(async move |this, cx| {
-            if let Err(e) = call.await {
+            let call = match permission.await {
+                // The microphone is asked for while the user is on screen, before the
+                // node reports the call ringing, which can take until the peer is
+                // reached.
+                Ok(()) => {
+                    cx.update(|cx| background::set_placing(true, cx));
+                    node.call(|state| async move { api::start_call(&state, pubkey).await })
+                        .await
+                        .map(|_| ())
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = call {
                 let _ = this.update(cx, |this, cx| {
+                    background::set_placing(false, cx);
                     this.notice = Some(tr!("Failed to start call: {error}", error = e));
                     cx.notify();
                 });

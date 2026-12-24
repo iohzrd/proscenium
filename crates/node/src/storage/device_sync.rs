@@ -135,8 +135,14 @@ impl Storage {
 
     /// Merge follow rows received from another device of the local user `me`.
     ///
-    /// A received row replaces the local row only if its `last_changed_at` is greater.
-    /// Invalid entries are skipped. Returns the entries that were written.
+    /// A received row replaces the local row only if its `last_changed_at` is greater, or
+    /// equal and its `state` greater, so `removed` wins over `active`. Two devices can
+    /// stamp different changes with the same time, as a local change is stamped
+    /// `MAX(now, last_changed_at + 1)` after a row from a device with a fast clock; without
+    /// the tie-break each would keep its own row, and their digests would differ, so all
+    /// rows would be sent at every sync for good. Both devices order the rows the same way,
+    /// so both keep the same row. Invalid entries are skipped. Returns the entries that
+    /// were written.
     pub async fn merge_follows_lww(
         &self,
         me: &Pubkey,
@@ -155,7 +161,8 @@ impl Storage {
                     followed_at = excluded.followed_at,
                     state = excluded.state,
                     last_changed_at = excluded.last_changed_at
-                 WHERE excluded.last_changed_at > social_graph.last_changed_at",
+                 WHERE (excluded.last_changed_at, excluded.state)
+                     > (social_graph.last_changed_at, social_graph.state)",
             )
             .bind(me)
             .bind(&entry.pubkey)
@@ -187,7 +194,8 @@ impl Storage {
                     created_at = excluded.created_at,
                     state = excluded.state,
                     last_changed_at = excluded.last_changed_at
-                 WHERE excluded.last_changed_at > moderation.last_changed_at",
+                 WHERE (excluded.last_changed_at, excluded.state)
+                     > (moderation.last_changed_at, moderation.state)",
             )
             .bind(&entry.pubkey)
             .bind(&entry.kind)
@@ -219,7 +227,8 @@ impl Storage {
                     created_at = excluded.created_at,
                     state = excluded.state,
                     last_changed_at = excluded.last_changed_at
-                 WHERE excluded.last_changed_at > bookmarks.last_changed_at",
+                 WHERE (excluded.last_changed_at, excluded.state)
+                     > (bookmarks.last_changed_at, bookmarks.state)",
             )
             .bind(&entry.post_id)
             .bind(stored_timestamp(entry.created_at, now))

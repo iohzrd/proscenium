@@ -130,10 +130,7 @@ impl PreferencesView {
     /// (`sensitive`). The dialogs close in either order, so this follows both.
     fn protect(&mut self, cx: &mut Context<Self>) {
         let on = self.phrase_shown || self.verification.is_some();
-        if on != self.protected {
-            self.protected = on;
-            crate::sensitive::set(on, cx);
-        }
+        crate::sensitive::hold(crate::sensitive::Holder::Preferences, on, cx);
     }
 
     /// Replace the phrase's dialog with the check of three of its words.

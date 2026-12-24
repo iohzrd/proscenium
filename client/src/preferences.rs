@@ -58,8 +58,6 @@ pub struct PreferencesView {
     verification: Option<(Entity<Verification>, Subscription)>,
     /// The dialog of the recovery phrase is open.
     phrase_shown: bool,
-    /// The screen is protected (`sensitive`): while the phrase or its check is shown.
-    protected: bool,
     wipe_status: Option<SharedString>,
     wiping: bool,
     /// Why adding, switching to or removing an account failed.
@@ -90,7 +88,6 @@ impl PreferencesView {
             phrase_error: None,
             verification: None,
             phrase_shown: false,
-            protected: false,
             wipe_status: None,
             wiping: false,
             account_error: None,

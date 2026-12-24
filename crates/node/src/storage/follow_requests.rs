@@ -315,7 +315,10 @@ impl Storage {
     /// Merge follow requests received from another device of the local user `me`.
     ///
     /// A received decision (approved or denied) replaces the local row only if its
-    /// `decided_at` is greater; a pending row is inserted only if no row exists. A merged
+    /// `decided_at` is greater, or equal and its status greater, so a denial wins over an
+    /// approval made at the same time on another device: both devices then keep the same
+    /// row, and their digests agree (`merge_follows_lww`). A pending row is inserted only
+    /// if no row exists. A merged
     /// approval also records `pubkey` as a follower of `me`, and a merged denial removes
     /// that record. Afterwards only the newest `MAX_PENDING_FOLLOW_REQUESTS` pending rows
     /// are kept, so rows that one device evicted do not return, and the denials that an
@@ -353,7 +356,8 @@ impl Storage {
                     status = excluded.status,
                     expires_at = excluded.expires_at,
                     decided_at = excluded.decided_at
-                 WHERE excluded.decided_at > follow_requests.decided_at",
+                 WHERE (excluded.decided_at, excluded.status)
+                     > (follow_requests.decided_at, follow_requests.status)",
             )
             .bind(&entry.pubkey)
             .bind(clamp(entry.timestamp))

@@ -2511,13 +2511,14 @@ async fn synced_copies_bring_delivery_and_read_state_to_stored_messages() {
     assert!(receive_message(&s, &id("c1"), &carol, "read", 3000).await);
     s.mark_conversation_read(&carol, &me).await.unwrap();
 
-    // The undelivered own messages and the newest unread message of each conversation.
+    // The undelivered own messages that are not failed and the newest unread message of
+    // each conversation.
     assert_eq!(
-        s.get_unsettled_dm_ids(&me, 10).await.unwrap(),
-        vec![id("b2"), id("m3"), id("m2"), id("m1")]
+        s.get_unsettled_dm_ids(&me, 0, 10).await.unwrap(),
+        vec![id("b2"), id("m3"), id("m2")]
     );
     assert_eq!(
-        s.get_unsettled_dm_ids(&me, 1).await.unwrap(),
+        s.get_unsettled_dm_ids(&me, 0, 1).await.unwrap(),
         vec![id("b2")]
     );
 
@@ -2565,7 +2566,38 @@ async fn synced_copies_bring_delivery_and_read_state_to_stored_messages() {
     assert!(s.merge_synced_dm_flags(&read).await.unwrap().read);
     let messages = s.get_dm_messages(&conv, 10, None, None).await.unwrap();
     assert!(messages.iter().all(|m| m.read));
-    assert!(s.get_unsettled_dm_ids(&me, 10).await.unwrap().is_empty());
+    assert!(s.get_unsettled_dm_ids(&me, 0, 10).await.unwrap().is_empty());
+}
+
+/// Messages that may never settle leave the unsettled set, so another device does not send
+/// them at every sync for good: own messages the outbox gave up or sent before `since`,
+/// unread messages sent before `since`, and the message requests of strangers.
+#[tokio::test]
+async fn messages_that_never_settle_are_not_unsettled() {
+    let s = test_storage().await;
+    let (me, bob, erin) = (pk("me"), pk("bob"), pk("erin"));
+    follow(&s, &me, &erin).await;
+    // Own messages to bob: one sent before `since`, one given up, one still queued.
+    send_message(&s, &id("m_old"), &bob, "old", 1000, 0).await;
+    send_message(&s, &id("m_failed"), &bob, "failed", 3000, 0).await;
+    s.fail_queued_dm(&id("m_failed"), &me).await.unwrap();
+    send_message(&s, &id("m_new"), &bob, "new", 3100, 0).await;
+    // Unread: bob's message before `since`, a stranger's message request, and a message of
+    // a followed user.
+    assert!(receive_message(&s, &id("b_old"), &bob, "old", 1500).await);
+    assert!(receive_message(&s, &id("d1"), &pk("dave"), "request", 4000).await);
+    assert!(receive_message(&s, &id("e1"), &erin, "hi", 3500).await);
+
+    assert_eq!(
+        s.get_unsettled_dm_ids(&me, 2000, 10).await.unwrap(),
+        vec![id("e1"), id("m_new")]
+    );
+    // Writing to the stranger makes the conversation an ordinary one.
+    send_message(&s, &id("m_dave"), &pk("dave"), "reply", 4100, 0).await;
+    assert_eq!(
+        s.get_unsettled_dm_ids(&me, 2000, 10).await.unwrap(),
+        vec![id("m_dave"), id("d1"), id("e1"), id("m_new")]
+    );
 }
 
 #[tokio::test]
@@ -4608,10 +4640,10 @@ async fn merge_follows_lww_newer_row_wins() {
     );
     assert!(s.is_following(&me, &followee).await.unwrap());
 
-    // Equal and older timestamps do not replace the row.
-    for changed in [100, 50] {
+    // An older timestamp does not replace the row, nor an equal one with the same state.
+    for (state, changed) in [("removed", 50), ("active", 100)] {
         assert_eq!(
-            s.merge_follows_lww(&me, &[follow_entry(&followee, "removed", changed)])
+            s.merge_follows_lww(&me, &[follow_entry(&followee, state, changed)])
                 .await
                 .unwrap()
                 .len(),
@@ -4632,6 +4664,80 @@ async fn merge_follows_lww_newer_row_wins() {
     assert_eq!(lww.follows.len(), 1);
     assert_eq!(lww.follows[0].state, "removed");
     assert_eq!(lww.follows[0].last_changed_at, 200);
+}
+
+/// Two devices that stamped different changes of a row with the same time keep the same
+/// row after one exchange, whichever order the rows are merged in, so their digests agree.
+#[tokio::test]
+async fn lww_rows_with_equal_times_converge() {
+    let (a, b) = (test_storage().await, test_storage().await);
+    let (me, peer) = (seeded_pk(1), seeded_pk(2));
+    let post_id = Id::from([0xef; 16]);
+    for (s, active) in [(&a, true), (&b, false)] {
+        let (state, status) = if active {
+            ("active", "approved")
+        } else {
+            ("removed", "denied")
+        };
+        s.merge_follows_lww(&me, &[follow_entry(&peer, state, 100)])
+            .await
+            .unwrap();
+        s.merge_moderation_lww(&[moderation_entry(&peer, "mute", state, 100)])
+            .await
+            .unwrap();
+        s.merge_bookmarks_lww(&[bookmark_entry(&post_id, state, 100)])
+            .await
+            .unwrap();
+        s.merge_follow_requests(&me, &[request_entry(&peer, status, 100)])
+            .await
+            .unwrap();
+    }
+    assert!(a.is_follower(&me, &peer).await.unwrap());
+    let (from_a, from_b) = (
+        a.load_lww_state(&me).await.unwrap(),
+        b.load_lww_state(&me).await.unwrap(),
+    );
+    assert_ne!(from_a.digest(), from_b.digest());
+
+    // The exchange: each device merges the rows the other one had.
+    for (s, other) in [(&a, &from_b), (&b, &from_a)] {
+        s.merge_follows_lww(&me, &other.follows).await.unwrap();
+        s.merge_moderation_lww(&other.moderation).await.unwrap();
+        s.merge_bookmarks_lww(&other.bookmarks).await.unwrap();
+        s.merge_follow_requests(&me, &other.follow_requests)
+            .await
+            .unwrap();
+    }
+    let (after_a, after_b) = (
+        a.load_lww_state(&me).await.unwrap(),
+        b.load_lww_state(&me).await.unwrap(),
+    );
+    assert_eq!(after_a.digest(), after_b.digest());
+    // The removal and the denial win the tie on both devices.
+    assert_eq!(after_a.follows[0].state, "removed");
+    assert_eq!(after_a.moderation[0].state, "removed");
+    assert_eq!(after_a.bookmarks[0].state, "removed");
+    assert_eq!(after_a.follow_requests[0].status, "denied");
+    assert!(!a.is_follower(&me, &peer).await.unwrap());
+
+    // Another exchange writes nothing.
+    assert!(
+        a.merge_follows_lww(&me, &after_b.follows)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        a.merge_moderation_lww(&after_b.moderation).await.unwrap(),
+        0
+    );
+    assert_eq!(a.merge_bookmarks_lww(&after_b.bookmarks).await.unwrap(), 0);
+    assert_eq!(
+        a.merge_follow_requests(&me, &after_b.follow_requests)
+            .await
+            .unwrap(),
+        0
+    );
 }
 
 #[tokio::test]

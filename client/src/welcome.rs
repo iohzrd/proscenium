@@ -62,9 +62,6 @@ pub struct WelcomeView {
     phrase_input: Entity<TextareaState>,
     recovering: bool,
     recovery_error: Option<SharedString>,
-    /// The screen is protected (`sensitive`): while a step shows the phrase or has it
-    /// typed.
-    protected: bool,
     _subscription: Subscription,
 }
 
@@ -124,7 +121,6 @@ impl WelcomeView {
             phrase_input,
             recovering: false,
             recovery_error: None,
-            protected: false,
             _subscription: subscription,
         }
     }
@@ -641,10 +637,8 @@ impl Render for WelcomeView {
             self.step,
             Step::Recovery | Step::Phrase { .. } | Step::Verification { .. }
         );
-        if protect != self.protected {
-            self.protected = protect;
-            crate::sensitive::set(protect, cx);
-        }
+        // Shown only while the app shows the Feed page; elsewhere `AppView` lets go.
+        crate::sensitive::hold(crate::sensitive::Holder::Welcome, protect, cx);
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let step = match &self.step {
@@ -807,6 +801,12 @@ mod tests {
         wait_until(cx, |cx| shows(window, "reveal-phrase", cx));
         click(window, "reveal-phrase", cx);
         assert_eq!(shown_words(window, cx), words);
+        // The phrase is protected while it is on screen, and not on another page.
+        assert!(cx.update(|cx| crate::sensitive::protected(cx)));
+        click(window, "nav-preferences", cx);
+        assert!(!cx.update(|cx| crate::sensitive::protected(cx)));
+        click(window, "nav-feed", cx);
+        assert!(cx.update(|cx| crate::sensitive::protected(cx)));
 
         click(window, "seed-written", cx);
         assert!(!shows(window, "seed-word-0", cx));

@@ -1,6 +1,6 @@
 use crate::host::Host;
 use crate::stage::command::ActorSender;
-use crate::stage::control::{ControlPlane, ControlSigner};
+use crate::stage::control::{ControlPlane, ControlSigner, PRESENCE_EXPIRY};
 use crate::stage::fanout::Fanout;
 use crate::stage::mixer::MixerHandle;
 use crate::stage::topology::TopologyManager;
@@ -292,7 +292,28 @@ impl HostHeard {
         let limit = u64::try_from(HOST_SILENCE_LIMIT.as_millis()).unwrap_or(u64::MAX);
         now_ms.saturating_sub(self.0.load(Ordering::Relaxed)) >= limit
     }
+
+    /// Called by the presence sweep at `now_ms`, the previous sweep having run at
+    /// `previous_sweep_ms`. Returns true, and records a sign of the host at `now_ms`, if
+    /// more than `AWAY_LIMIT` passed between the two: the local node was away, frozen in
+    /// the background, asleep or set forward by a clock change, and heard nothing because
+    /// it ran nothing. Its silence says nothing about the host then, and the sweep that
+    /// runs first on resume would otherwise end the stage before gossip or audio could
+    /// bring a sign of the host. The host gets a fresh `HOST_SILENCE_LIMIT` instead.
+    pub(super) fn resume_if_away(&self, previous_sweep_ms: u64, now_ms: u64) -> bool {
+        let limit = u64::try_from(AWAY_LIMIT.as_millis()).unwrap_or(u64::MAX);
+        let away = now_ms.saturating_sub(previous_sweep_ms) > limit;
+        if away {
+            self.record(now_ms);
+        }
+        away
+    }
 }
+
+/// Time between two presence sweeps, which run every `PRESENCE_EXPIRY`, beyond which the
+/// local node counts as having been away (`HostHeard::resume_if_away`). Twice the interval
+/// leaves room for a busy runtime, and stays below `HOST_SILENCE_LIMIT`.
+pub(super) const AWAY_LIMIT: Duration = PRESENCE_EXPIRY.saturating_mul(2);
 
 // ---- Participant tracking -----------------------------------------------
 
@@ -527,6 +548,8 @@ pub(crate) struct ActiveStage {
     pub(super) checkpoint_floor: Arc<AtomicU64>,
     /// When this node last had a sign of the host. Not read on the host.
     pub(super) host_heard: HostHeard,
+    /// When the presence sweep last ran (`HostHeard::resume_if_away`).
+    pub(super) last_sweep_ms: u64,
 }
 
 #[cfg(test)]
@@ -561,6 +584,36 @@ mod tests {
         // An earlier time recorded late does not move it back.
         heard.record(2_000);
         assert!(!heard.is_silent(5_000 + limit - 1));
+    }
+
+    #[test]
+    fn a_node_that_was_away_gives_the_host_a_fresh_window() {
+        let limit = u64::try_from(HOST_SILENCE_LIMIT.as_millis()).unwrap();
+        let away = u64::try_from(AWAY_LIMIT.as_millis()).unwrap();
+        let sweep = u64::try_from(PRESENCE_EXPIRY.as_millis()).unwrap();
+        assert!(away < limit);
+        let heard = HostHeard::new(1_000);
+        // Sweeps on time leave the silence as it is.
+        assert!(!heard.resume_if_away(1_000, 1_000 + sweep));
+        assert!(!heard.resume_if_away(1_000 + sweep, 1_000 + 2 * sweep));
+        assert!(!heard.is_silent(1_000 + 2 * sweep));
+        // Frozen for ten minutes: the silence counts from the resume, not from before.
+        let resumed = 1_000 + 2 * sweep + 600_000;
+        assert!(heard.is_silent(resumed));
+        assert!(heard.resume_if_away(1_000 + 2 * sweep, resumed));
+        assert!(!heard.is_silent(resumed));
+        assert!(!heard.is_silent(resumed + limit - 1));
+        // A host still silent after the fresh window ends the stage at a sweep on time.
+        let mut previous = resumed;
+        let mut now = resumed;
+        while now < resumed + limit {
+            now += sweep;
+            assert!(!heard.resume_if_away(previous, now));
+            previous = now;
+        }
+        assert!(heard.is_silent(now));
+        // A clock set back is no absence.
+        assert!(!heard.resume_if_away(now, now - 60_000));
     }
 
     fn roles() -> RoomRoles {

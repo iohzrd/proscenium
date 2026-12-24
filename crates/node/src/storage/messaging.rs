@@ -1003,28 +1003,41 @@ impl Storage {
 
     /// Ids of the messages whose delivered or read state another device of `me` may have
     /// advanced, newest first by `(timestamp, id)`, at most `limit`: the messages of `me`
-    /// that are neither delivered nor read, and in each conversation the newest message of
-    /// the peer that is not read. One message per conversation is enough for the read
-    /// state, as a read message marks the earlier ones of its sender read
-    /// (`merge_synced_dm_flags`).
+    /// that are neither delivered, read nor failed, and in each conversation that is not a
+    /// stranger's the newest message of the peer that is not read. One message per
+    /// conversation is enough for the read state, as a read message marks the earlier ones
+    /// of its sender read (`merge_synced_dm_flags`).
+    ///
+    /// Only messages sent at or after `since` count. Another device sends each of these
+    /// messages in full at every sync, so a message that never settles, an own message the
+    /// outbox gave up or an unread message of a conversation never opened, must leave the
+    /// set at some point. Message requests of strangers are left out, as up to
+    /// `MAX_STRANGER_CONVERSATIONS` of them would otherwise be sent at every sync.
     pub async fn get_unsettled_dm_ids(
         &self,
         me: &Pubkey,
+        since: u64,
         limit: usize,
     ) -> Result<Vec<Id>, AppError> {
-        Ok(sqlx::query_scalar(
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT id FROM (
                  SELECT id, timestamp FROM dm_messages
-                 WHERE from_pubkey = ?1 AND delivered = 0 AND read = 0
+                 WHERE from_pubkey = ?1 AND delivered = 0 AND read = 0 AND failed = 0
+                   AND timestamp >= ?2
                  UNION ALL
                  SELECT id, timestamp FROM (
-                     SELECT id, timestamp, ROW_NUMBER() OVER (
-                         PARTITION BY conversation_id ORDER BY timestamp DESC, id DESC) AS rank
-                     FROM dm_messages WHERE to_pubkey = ?1 AND read = 0)
+                     SELECT m.id, m.timestamp, ROW_NUMBER() OVER (
+                         PARTITION BY m.conversation_id
+                         ORDER BY m.timestamp DESC, m.id DESC) AS rank
+                     FROM dm_messages m
+                     JOIN dm_conversations c ON c.conversation_id = m.conversation_id
+                     WHERE m.to_pubkey = ?1 AND m.read = 0 AND m.timestamp >= ?2
+                       AND NOT ({STRANGER_CONVERSATION}))
                  WHERE rank = 1)
-             ORDER BY timestamp DESC, id DESC LIMIT ?2",
-        )
+             ORDER BY timestamp DESC, id DESC LIMIT ?3"
+        )))
         .bind(me)
+        .bind(to_db_millis(since))
         .bind(i64::try_from(limit).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await?)

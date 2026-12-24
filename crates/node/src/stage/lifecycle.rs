@@ -222,6 +222,7 @@ impl StageActor {
             failed_upstreams: HashSet::new(),
             checkpoint_floor: Arc::new(AtomicU64::new(0)),
             host_heard: HostHeard::new(now),
+            last_sweep_ms: now,
         });
         let _ = setup_guard.disarm();
 
@@ -377,6 +378,7 @@ impl StageActor {
             failed_upstreams: HashSet::new(),
             checkpoint_floor: Arc::new(AtomicU64::new(0)),
             host_heard: HostHeard::new(now),
+            last_sweep_ms: now,
         };
         // Start the listener audio pipeline (connect to host, receive mixed stream).
         stage.start_listener(ticket.host_node_id.clone());

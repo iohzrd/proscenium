@@ -378,14 +378,18 @@ plays through a fakesink.
   running is a `Global` that only the Android app sets; elsewhere there is no setting.
   From Android 11 a process off screen records only silence unless such a service has
   the `microphone` type, which it can take only while the app is on screen: during a
-  call (from Ringing until it ends) and while the user may speak on a stage (a speaking
-  role or a raised hand) the service runs with that type, and is started just for that
-  when "Keep running in the background" is off.
+  call (from the tap on Call or Answer, once the microphone permission is granted, until
+  the call ends; the node reports the call only once the peer is reached, by when the
+  screen may be off) and while the user may speak on a stage (a speaking role or a
+  raised hand) the service runs with that type, and is started just for that when "Keep
+  running in the background" is off.
 - `sensitive.rs`: while a screen shows the recovery phrase or has it typed (the welcome
   page's phrase, recovery and check steps, the phrase and check dialogs of Preferences),
   the Android window is kept out of screenshots, recordings and the thumbnail of Recents,
   and the keyboard is asked not to suggest or learn words (the fork's
-  `android::sensitive`). Elsewhere it does nothing.
+  `android::sensitive`). Each of those screens holds the protection while it shows the
+  phrase, and the window is protected while any of them does; the welcome page lets go
+  when another page is shown in its place. Elsewhere it does nothing.
 - `links.rs`: `proscenium://` links: a link to a profile (`profile/<pubkey>` or
   `user/<pubkey>`) opens it, and its `transport` node ID is what the profile follows
   through when the node knows no device of the user. A link to a post

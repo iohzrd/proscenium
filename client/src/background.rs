@@ -48,13 +48,15 @@ struct State {
     keep_running: bool,
     /// The call that records, from its start until its end.
     call: Option<Id>,
+    /// The user placed a call that the node has not reported yet.
+    placing: bool,
     /// The user speaks on a stage, or asked to.
     stage: bool,
 }
 
 impl State {
     fn microphone(&self) -> bool {
-        self.call.is_some() || self.stage
+        self.call.is_some() || self.placing || self.stage
     }
 
     fn wanted(&self) -> Option<Running> {
@@ -150,12 +152,22 @@ pub fn keep(running: bool, cx: &App) -> Result<(), String> {
 pub fn set_call(call_id: &Id, recording: bool, cx: &App) {
     if let Some(background) = cx.try_global::<Background>() {
         background.change_microphone(|state| {
+            // A call placed is reported first as ringing, or as over.
+            state.placing = false;
             if recording {
                 state.call = Some(call_id.clone());
             } else if state.call.as_ref() == Some(call_id) {
                 state.call = None;
             }
         });
+    }
+}
+
+/// The user placed a call (`true`), which the node reports with `set_call`, or placing it
+/// failed (`false`).
+pub fn set_placing(placing: bool, cx: &App) {
+    if let Some(background) = cx.try_global::<Background>() {
+        background.change_microphone(|state| state.placing = placing);
     }
 }
 
@@ -304,5 +316,22 @@ pub(crate) mod tests {
             set_stage(false, cx);
         });
         assert_eq!(*asked.borrow(), [RECORDING, RECORDING, RECORDING, None]);
+    }
+
+    /// A call placed keeps the microphone from the tap, through the node reporting it, to
+    /// its end; placing one that fails lets go of it.
+    #[gpui_kit::test]
+    fn a_call_placed_keeps_the_microphone_from_the_tap(cx: &mut TestAppContext) {
+        let asked = record_how(cx);
+        let call = id("call");
+        cx.update(|cx| {
+            keep(false, cx).unwrap();
+            set_placing(true, cx);
+            set_call(&call, true, cx);
+            set_call(&call, false, cx);
+            set_placing(true, cx);
+            set_placing(false, cx);
+        });
+        assert_eq!(*asked.borrow(), [None, RECORDING, None, RECORDING, None]);
     }
 }

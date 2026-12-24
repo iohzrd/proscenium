@@ -26,14 +26,15 @@
 //! newest `MAX_SYNC_TOMBSTONES`, whose ids the receiver's vector does not list.
 //!
 //! A vector leaves out the ids of messages whose delivered or read state may have changed
-//! on the other device (`MAX_UNSETTLED_DM_IDS`), so the other device sends its copies
-//! again and the receiver takes their flags (`Storage::merge_synced_dm_flags`).
+//! on the other device (`MAX_UNSETTLED_DM_IDS`, `UNSETTLED_DM_MAX_AGE`), so the other
+//! device sends its copies again and the receiver takes their flags
+//! (`Storage::merge_synced_dm_flags`).
 //!
 //! After the exchange, each side fetches the own posts, interactions and post deletions
 //! of the other side with the sync protocol (`crate::sync::sync_from_own_device`).
 
 use crate::announcement::{build_own_announcement, verify_lists_device};
-use crate::constants::DEVICE_SYNC_INTERVAL;
+use crate::constants::{DEVICE_SYNC_INTERVAL, OUTBOX_MAX_AGE};
 use crate::error::AppError;
 use crate::framing::{read_frame, write_frame};
 use crate::gossip::GossipService;
@@ -76,6 +77,12 @@ const DM_BATCH_SIZE: usize = 100;
 /// usually the few messages still in the outbox and a message per unread conversation,
 /// at most this many when own messages never reach their recipient.
 const MAX_UNSETTLED_DM_IDS: usize = 200;
+/// Age after which a message no longer counts as unsettled: `OUTBOX_MAX_AGE`, after which
+/// the outbox gives an own message up, and a day more, as the other device may have
+/// queued its copy a little later or keep a clock that is a little behind. An own message
+/// the outbox gave up or a conversation never opened would otherwise be sent at every
+/// sync for good.
+const UNSETTLED_DM_MAX_AGE: Duration = Duration::from_secs(OUTBOX_MAX_AGE.as_secs() + 24 * 60 * 60);
 /// Tombstones per frame.
 const TOMBSTONE_BATCH_SIZE: usize = 1_000;
 /// Device lists of followed users per frame. One list is at most
@@ -187,6 +194,12 @@ fn own_dm_peer<'a>(message: &'a StoredMessage, master_pubkey: &Pubkey) -> Option
     .then_some(peer)
 }
 
+/// The earliest message time that still counts as unsettled at `now`
+/// (`UNSETTLED_DM_MAX_AGE`).
+fn unsettled_since(now: u64) -> u64 {
+    now.saturating_sub(u64::try_from(UNSETTLED_DM_MAX_AGE.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// Number of rows, messages or ids in a data frame.
 fn frame_item_count(frame: &DeviceSyncFrame) -> usize {
     match frame {
@@ -252,7 +265,11 @@ impl DeviceSync<'_> {
         let lww = self.storage.load_lww_state(&master_pubkey).await?;
         let unsettled: HashSet<Id> = self
             .storage
-            .get_unsettled_dm_ids(&master_pubkey, MAX_UNSETTLED_DM_IDS)
+            .get_unsettled_dm_ids(
+                &master_pubkey,
+                unsettled_since(now_millis()),
+                MAX_UNSETTLED_DM_IDS,
+            )
             .await?
             .into_iter()
             .collect();

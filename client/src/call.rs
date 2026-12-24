@@ -155,14 +155,22 @@ impl CallView {
             return;
         }
         self.accepting = true;
-        let call_id = self.call_id.clone();
+        // The microphone is asked for once it may be used, while the user is on screen:
+        // the node reports the call under way only once the peer has the answer, which
+        // can be after the user put the phone to their ear and the screen went off.
         self.run(
             tr_key!("Failed to answer: {error}"),
-            |state| async move {
-                microphone::ensure_permission().await?;
-                api::accept_call(&state, call_id).await
+            |_| async { Ok(microphone::ensure_permission().await?) },
+            |this, (), cx| {
+                let call_id = this.call_id.clone();
+                background::set_call(&call_id, true, cx);
+                this.run(
+                    tr_key!("Failed to answer: {error}"),
+                    |state| async move { api::accept_call(&state, call_id).await },
+                    |_, (), _| {},
+                    cx,
+                );
             },
-            |_, (), _| {},
             cx,
         );
     }

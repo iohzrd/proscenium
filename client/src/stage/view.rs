@@ -55,8 +55,9 @@ pub struct StageView {
     pub(super) chat: Entity<InputState>,
     /// The scroll of the chat, which follows new messages while it shows the newest.
     pub(super) chat_scroll: ScrollHandle,
-    /// How many chat messages the model held when it last changed.
-    pub(super) chat_count: usize,
+    /// The id of the newest chat message when the model last changed. The chat keeps
+    /// the newest 200 messages, so their count stops growing.
+    pub(super) chat_newest: Option<u64>,
     /// The ticket of the stage the user created, to share.
     pub(super) created_ticket: Option<String>,
     pub(super) error: Option<SharedString>,
@@ -83,7 +84,7 @@ impl StageView {
         let subscriptions =
             vec![
                 cx.observe(&model, |this, model, cx| {
-                    this.follow_chat(model.read(cx).chat.len());
+                    this.follow_chat(model.read(cx).chat.last().map(|m| m.id));
                     // The actions of a participant who left are closed.
                     let present = this.selected.as_ref().is_none_or(|selected| {
                         model.read(cx).stage.as_ref().is_some_and(|stage| {
@@ -129,7 +130,7 @@ impl StageView {
             ticket,
             chat,
             chat_scroll: ScrollHandle::new(),
-            chat_count: 0,
+            chat_newest: None,
             created_ticket: None,
             error: None,
             busy: false,
@@ -260,17 +261,17 @@ impl StageView {
         );
     }
 
-    /// The chat holds `count` messages: if new ones came while it showed the newest, or
-    /// it showed none yet, keep showing the newest. One who scrolled up to read is left
-    /// where they are.
-    fn follow_chat(&mut self, count: usize) {
-        if count > self.chat_count {
+    /// The chat's newest message is `newest`: if a new one came while it showed the
+    /// newest, or it showed none yet, keep showing the newest. One who scrolled up to read
+    /// is left where they are.
+    fn follow_chat(&mut self, newest: Option<u64>) {
+        if newest.is_some() && newest != self.chat_newest {
             let (offset, max) = (self.chat_scroll.offset(), self.chat_scroll.max_offset());
             if -offset.y >= max.y - px(2.) {
                 self.chat_scroll.scroll_to_bottom();
             }
         }
-        self.chat_count = count;
+        self.chat_newest = newest;
     }
 
     pub(super) fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
