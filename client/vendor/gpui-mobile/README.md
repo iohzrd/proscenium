@@ -91,8 +91,23 @@ permission request that does not block the event loop), so the copy stays.
   app's threads keep running after the activity left the screen. Its ongoing
   notification, on the channel `background` at low importance, carries the texts the
   app passes and reopens the app. The service is not started again after the process
-  died, and stops when the app's task is removed. The app's manifest declares the
-  service with its `foregroundServiceType` and the matching permissions.
+  died, and stops when the app's task is removed. From Android 11 a process off screen
+  records only silence unless a foreground service of the microphone type runs that
+  entered the foreground while the app was on screen, so `start` takes `microphone`:
+  the service enters the foreground again with the microphone type (with special use
+  from Android 14) while the app records, and without it afterwards. Where Android
+  refuses the type (Android 14 without `RECORD_AUDIO` granted, or the app off screen)
+  the service runs without it rather than stop. A change to a running service goes to
+  it directly rather than through `startForegroundService`, which Android 12 refuses an
+  app off screen; a service that cannot enter the foreground again keeps its type and
+  posts the new texts. The app's manifest declares the service with its
+  `foregroundServiceType` (`specialUse|microphone`) and the matching permissions.
+- **Sensitive screens.** `android::sensitive::set` protects a secret on the screen
+  (a recovery phrase): `GpuiInputActivity.gpuiSetSensitive` sets `FLAG_SECURE` on the
+  activity's window, which keeps it out of screenshots, recordings and the thumbnail of
+  Recents, and gives the keyboard `IME_FLAG_NO_PERSONALIZED_LEARNING` and, for text,
+  `TYPE_TEXT_FLAG_NO_SUGGESTIONS`, restarting a shown keyboard's input; `set(false)`
+  undoes both.
 - **Opened URLs.** The data URI of the intent that started the activity, and each one
   `GpuiActivity.onNewIntent` passes to `nativeOnDeepLink` on the UI thread, is queued;
   the event loop hands the queue to GPUI's `on_open_urls` once GPUI registered it.

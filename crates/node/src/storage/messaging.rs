@@ -35,6 +35,16 @@ pub enum ReceivedDm {
     Refused,
 }
 
+/// The flags `Storage::merge_synced_dm_flags` set on a stored message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MergedDmFlags {
+    /// The message became delivered.
+    pub delivered: bool,
+    /// The message became read, with the earlier unread messages of its sender in the
+    /// conversation.
+    pub read: bool,
+}
+
 /// Convert a millisecond timestamp to the SQLite integer type; values above `i64::MAX`
 /// become `i64::MAX`.
 fn to_db_millis(value: u64) -> i64 {
@@ -545,9 +555,9 @@ impl Storage {
     /// local user sent during device sync. `incoming` is true if `peer_pubkey` wrote it;
     /// `unread_count` grows by one only for an incoming message that is not read. An
     /// incoming message is subject to the stranger limits of `receive_dm_message`.
-    /// Returns false, and writes nothing, if a message with the same id is stored, the
-    /// limits refuse it, or the user deleted the conversation after it
-    /// (`delete_conversation`).
+    /// Returns false, and writes nothing, if a message with the same id is stored (whose
+    /// flags `merge_synced_dm_flags` updates), the limits refuse it, or the user deleted
+    /// the conversation after it (`delete_conversation`).
     pub async fn import_synced_dm(
         &self,
         peer_pubkey: &Pubkey,
@@ -568,6 +578,76 @@ impl Storage {
             .insert_dm_message(peer_pubkey, message, &preview, unread, incoming)
             .await?
             == ReceivedDm::Stored)
+    }
+
+    /// Take the delivered and read flags of a copy of a stored message that another device
+    /// of the local user sent during device sync, where the stored message lacks them. The
+    /// stored message must have the id, conversation and sender of `message`.
+    ///
+    /// A message that becomes delivered loses its failed state and its outbox entry, as
+    /// with a delivery receipt (`mark_dm_delivered`). One that becomes read marks the
+    /// earlier messages of its sender in the conversation read too, as a read receipt
+    /// (`mark_dm_read_up_to`) or reading the conversation (`mark_conversation_read`) did on
+    /// the other device, and the conversation's `unread_count` is counted again.
+    pub async fn merge_synced_dm_flags(
+        &self,
+        message: &StoredMessage,
+    ) -> Result<MergedDmFlags, AppError> {
+        let mut merged = MergedDmFlags::default();
+        if !message.delivered && !message.read {
+            return Ok(merged);
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let stored: Option<(bool, bool, i64)> = sqlx::query_as(
+            "SELECT delivered != 0, read != 0, timestamp FROM dm_messages
+             WHERE id=?1 AND conversation_id=?2 AND from_pubkey=?3",
+        )
+        .bind(&message.id)
+        .bind(&message.conversation_id)
+        .bind(&message.from_pubkey)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((delivered, read, timestamp)) = stored else {
+            tx.commit().await?;
+            return Ok(merged);
+        };
+        if message.delivered && !delivered {
+            sqlx::query("UPDATE dm_messages SET delivered = 1, failed = 0 WHERE id=?1")
+                .bind(&message.id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM dm_outbox WHERE message_id=?1")
+                .bind(&message.id)
+                .execute(&mut *tx)
+                .await?;
+            merged.delivered = true;
+        }
+        if message.read && !read {
+            sqlx::query(
+                "UPDATE dm_messages SET read = 1
+                 WHERE conversation_id=?1 AND from_pubkey=?2 AND read = 0
+                   AND (timestamp < ?3 OR (timestamp = ?3 AND id <= ?4))",
+            )
+            .bind(&message.conversation_id)
+            .bind(&message.from_pubkey)
+            .bind(timestamp)
+            .bind(&message.id)
+            .execute(&mut *tx)
+            .await?;
+            // Only messages of the peer count as unread.
+            sqlx::query(
+                "UPDATE dm_conversations SET unread_count = (SELECT COUNT(*) FROM dm_messages
+                     WHERE conversation_id = ?1 AND from_pubkey = ?2 AND read = 0)
+                 WHERE conversation_id = ?1 AND peer_pubkey = ?2",
+            )
+            .bind(&message.conversation_id)
+            .bind(&message.from_pubkey)
+            .execute(&mut *tx)
+            .await?;
+            merged.read = true;
+        }
+        tx.commit().await?;
+        Ok(merged)
     }
 
     /// Insert `message` and create or update its conversation with `peer_pubkey`, in one
@@ -916,6 +996,35 @@ impl Storage {
         Ok(sqlx::query_scalar(
             "SELECT id FROM dm_messages ORDER BY timestamp DESC, id DESC LIMIT ?1",
         )
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Ids of the messages whose delivered or read state another device of `me` may have
+    /// advanced, newest first by `(timestamp, id)`, at most `limit`: the messages of `me`
+    /// that are neither delivered nor read, and in each conversation the newest message of
+    /// the peer that is not read. One message per conversation is enough for the read
+    /// state, as a read message marks the earlier ones of its sender read
+    /// (`merge_synced_dm_flags`).
+    pub async fn get_unsettled_dm_ids(
+        &self,
+        me: &Pubkey,
+        limit: usize,
+    ) -> Result<Vec<Id>, AppError> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM (
+                 SELECT id, timestamp FROM dm_messages
+                 WHERE from_pubkey = ?1 AND delivered = 0 AND read = 0
+                 UNION ALL
+                 SELECT id, timestamp FROM (
+                     SELECT id, timestamp, ROW_NUMBER() OVER (
+                         PARTITION BY conversation_id ORDER BY timestamp DESC, id DESC) AS rank
+                     FROM dm_messages WHERE to_pubkey = ?1 AND read = 0)
+                 WHERE rank = 1)
+             ORDER BY timestamp DESC, id DESC LIMIT ?2",
+        )
+        .bind(me)
         .bind(i64::try_from(limit).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await?)

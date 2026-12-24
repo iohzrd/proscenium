@@ -27,7 +27,8 @@ pub enum ReportOutcome {
     /// Not stored: the report with this id, not resolved yet, names the same user, post
     /// and reason.
     Duplicate(i64),
-    /// Not stored: the hourly limit of all reports is reached.
+    /// Not stored: the hourly limit of reports of its kind is reached (reports about the
+    /// safety of children have their own).
     OverLimit,
     /// Not stored: the server knows nothing of the user reported, who has no active
     /// registration and was not removed by the operator. The post named need not be

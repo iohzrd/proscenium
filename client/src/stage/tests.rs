@@ -95,6 +95,71 @@ fn snapshot(
     }))
 }
 
+/// The microphone keeps recording off screen while the user speaks on a stage or has
+/// raised their hand to, and not while they only listen.
+#[gpui_kit::test]
+fn speaking_on_a_stage_keeps_the_microphone(cx: &mut TestAppContext) {
+    use crate::background::tests::{RECORDING, record_how};
+    cx.update(gpui_kit::init);
+    let mut node = TestNode::start(cx);
+    node.set_profile("Tess");
+    let asked = record_how(cx);
+    let (_window, app) = open(cx, node.take_events());
+    let model = app.read_with(cx, |app, _| app.stage().clone());
+    let (me, host) = (node.pubkey(), pubkey());
+    let role = |cx: &mut TestAppContext| {
+        model.read_with(cx, |model, _| model.stage().map(|stage| stage.my_role))
+    };
+
+    node.emit(snapshot(
+        &id("one"),
+        &me,
+        StageRole::Listener,
+        vec![
+            member(&host, StageRole::Host),
+            member(&me, StageRole::Listener),
+        ],
+    ));
+    wait_until(cx, |cx| role(cx) == Some(StageRole::Listener));
+    assert!(asked.borrow().is_empty());
+
+    node.emit(AppEvent::Stage(StageEvent::HandRaised {
+        pubkey: me.clone(),
+    }));
+    wait_until(cx, |_| !asked.borrow().is_empty());
+    assert_eq!(*asked.borrow(), [RECORDING]);
+    node.emit(AppEvent::Stage(StageEvent::RoleChanged {
+        pubkey: me.clone(),
+        role: StageRole::Speaker,
+    }));
+    node.emit(AppEvent::Stage(StageEvent::HandLowered {
+        pubkey: me.clone(),
+    }));
+    wait_until(cx, |cx| role(cx) == Some(StageRole::Speaker));
+    cx.run_until_parked();
+    assert_eq!(*asked.borrow(), [RECORDING]);
+
+    node.emit(AppEvent::Stage(StageEvent::RoleChanged {
+        pubkey: me.clone(),
+        role: StageRole::Listener,
+    }));
+    wait_until(cx, |cx| role(cx) == Some(StageRole::Listener));
+    cx.run_until_parked();
+    assert_eq!(*asked.borrow(), [RECORDING, None]);
+
+    node.emit(AppEvent::Stage(StageEvent::RoleChanged {
+        pubkey: me.clone(),
+        role: StageRole::CoHost,
+    }));
+    wait_until(cx, |cx| role(cx) == Some(StageRole::CoHost));
+    node.emit(AppEvent::Stage(StageEvent::Ended {
+        stage_id: id("one"),
+    }));
+    wait_until(cx, |cx| role(cx).is_none());
+    cx.run_until_parked();
+    assert_eq!(*asked.borrow(), [RECORDING, None, RECORDING, None]);
+}
+
 /// Stages are not created, joined or spoken in here: that opens audio devices. The
 /// node's stage events are delivered as it would emit them; leaving, ending and
 /// moderating are clicked, and the node, in no stage, refuses them.

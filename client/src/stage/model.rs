@@ -1,10 +1,11 @@
 //! The state of the stage the user is in, and the stages followed users announce.
 
+use crate::background;
 use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::microphone;
 use crate::translate::tr;
-use gpui_kit::{Context, Entity, SharedString, Task};
+use gpui_kit::{Context, Entity, SharedString, Subscription, Task};
 use node::api;
 use node::error::CmdResult;
 use node::types::{StageEvent, StageParticipant, StageState};
@@ -105,6 +106,8 @@ pub struct StageModel {
     pub(super) ended: VecDeque<Id>,
     pub(super) _sweep: Task<()>,
     pub(super) _reaction_timers: Vec<Task<()>>,
+    /// Keeps the microphone recording off screen while the user speaks.
+    _microphone: Subscription,
 }
 
 impl StageModel {
@@ -117,6 +120,7 @@ impl StageModel {
                 }
             }
         });
+        let microphone = cx.observe_self(|this, cx| background::set_stage(this.may_speak(), cx));
         Self {
             cache,
             stage: None,
@@ -130,7 +134,17 @@ impl StageModel {
             ended: VecDeque::new(),
             _sweep: sweep,
             _reaction_timers: Vec::new(),
+            _microphone: microphone,
         }
+    }
+
+    /// The user speaks on the stage, or raised their hand to. A hand is raised on
+    /// screen, so the microphone is asked for then: the user may be promoted, and start
+    /// speaking, while the app is off screen.
+    fn may_speak(&self) -> bool {
+        self.stage
+            .as_ref()
+            .is_some_and(|stage| can_speak(stage.my_role) || stage.hand_raised)
     }
 
     #[cfg(test)]

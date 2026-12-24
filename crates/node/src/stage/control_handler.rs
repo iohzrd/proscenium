@@ -63,6 +63,9 @@ impl ActiveStage {
         }
         let from_host = actor == self.roles.host_pubkey;
         let is_host = self.host.is_some();
+        if from_host {
+            self.host_heard.record(now_millis());
+        }
 
         match signed.control {
             StageControl::Presence { .. } => self.handle_presence(actor).await,

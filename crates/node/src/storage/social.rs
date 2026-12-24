@@ -54,13 +54,17 @@ impl Storage {
     }
 
     // ---- Follows (rows with follower = the local user) ----
+    //
+    // A change sets `last_changed_at` above the stored value, so device sync keeps it even
+    // if the stored value came from a device whose clock is ahead (`stored_timestamp`).
 
     pub async fn follow(&self, me: &Pubkey, entry: &SocialGraphEntry) -> Result<(), AppError> {
         let now = now_millis() as i64;
         sqlx::query(
             "INSERT INTO social_graph (follower, followee, followed_at, state, last_changed_at)
              VALUES (?1, ?2, ?3, 'active', ?4)
-             ON CONFLICT(follower, followee) DO UPDATE SET followed_at=?3, state='active', last_changed_at=?4",
+             ON CONFLICT(follower, followee) DO UPDATE SET followed_at=?3, state='active',
+                last_changed_at=MAX(?4, social_graph.last_changed_at + 1)",
         )
         .bind(me)
         .bind(&entry.pubkey)
@@ -75,7 +79,7 @@ impl Storage {
     pub async fn unfollow(&self, me: &Pubkey, pubkey: &Pubkey) -> Result<bool, AppError> {
         let now = now_millis() as i64;
         let result = sqlx::query(
-            "UPDATE social_graph SET state='removed', last_changed_at=?3
+            "UPDATE social_graph SET state='removed', last_changed_at=MAX(?3, last_changed_at + 1)
              WHERE follower=?1 AND followee=?2 AND state='active' AND followed_at IS NOT NULL",
         )
         .bind(me)

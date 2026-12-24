@@ -1,5 +1,5 @@
 use crate::align::AlignLabel;
-use crate::attachments::{Attachments, take_paste};
+use crate::attachments::{Attachments, Late, take_paste};
 use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::clock::{date_time_tooltip, time_ago};
@@ -23,6 +23,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use node::api;
 use node::types::ConversationMeta;
+use protocol::validation::MAX_MEDIA_COUNT;
 use protocol::{Id, MediaAttachment, Pubkey, StoredMessage, now_millis, short_id};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -66,6 +67,9 @@ pub struct MessagesView {
     /// Unsent text and attachments of the conversations not open, kept for when they
     /// open again, so that what was written to one peer is not sent to another.
     drafts: HashMap<Pubkey, (String, Vec<MediaAttachment>)>,
+    /// The conversation whose draft each `take` of the attachments went to, and how many
+    /// of its files are still being added (`Late`).
+    uploads: HashMap<u64, (Pubkey, usize)>,
     /// Text the input is to show, set when the window is not at hand (`open`) and put
     /// in at the next render.
     input_text: Option<String>,
@@ -112,6 +116,9 @@ impl MessagesView {
             }),
             cx.observe(&cache, |_, _, cx| cx.notify()),
             cx.observe(&attachments, |_, _, cx| cx.notify()),
+            cx.subscribe(&attachments, |this, _, late: &Late, cx| {
+                this.late_attachment(late, cx)
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 this.report_read(cx);
@@ -169,6 +176,7 @@ impl MessagesView {
             attachments,
             peer_input,
             drafts: HashMap::new(),
+            uploads: HashMap::new(),
             input_text: None,
             loading_older: false,
             older_exhausted: true,
@@ -234,9 +242,15 @@ impl MessagesView {
             .input_text
             .take()
             .unwrap_or_else(|| self.input.read(cx).value().to_string());
-        let media = self
+        let taken = self
             .attachments
             .update(cx, |attachments, cx| attachments.take(cx));
+        if let Some(peer) = self.active.clone()
+            && taken.uploading > 0
+        {
+            self.uploads.insert(taken.epoch, (peer, taken.uploading));
+        }
+        let media = taken.media;
         self.input_text = Some(String::new());
         if let Some(peer) = self.active.clone()
             && (!text.trim().is_empty() || !media.is_empty())
@@ -245,6 +259,34 @@ impl MessagesView {
             return;
         }
         crate::attachments::discard_media(media, cx);
+    }
+
+    /// A file still being added when its conversation's draft was stashed was added:
+    /// it joins that draft, or the attachments if the conversation is open again.
+    fn late_attachment(&mut self, late: &Late, cx: &mut Context<Self>) {
+        let Some((peer, left)) = self.uploads.get_mut(&late.epoch) else {
+            crate::attachments::discard_media(late.attachment.iter().cloned().collect(), cx);
+            return;
+        };
+        let peer = peer.clone();
+        *left -= 1;
+        if *left == 0 {
+            self.uploads.remove(&late.epoch);
+        }
+        let Some(attachment) = late.attachment.clone() else {
+            return;
+        };
+        if self.active.as_ref() == Some(&peer) {
+            self.attachments
+                .update(cx, |attachments, cx| attachments.adopt(attachment, cx));
+            return;
+        }
+        let (_, media) = self.drafts.entry(peer).or_default();
+        if media.len() < MAX_MEDIA_COUNT {
+            media.push(attachment);
+        } else {
+            crate::attachments::discard_media(vec![attachment], cx);
+        }
     }
 
     /// Leave the open conversation.
@@ -1498,6 +1540,33 @@ mod tests {
         cx.executor().advance_clock(SEND_TIMEOUT);
         cx.run_until_parked();
         assert!(!shows(window, &retry, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_file_still_being_added_when_the_conversation_is_left_joins_its_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let (_node, peer, _window, view) = conversation(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::test_node::png_file(dir.path());
+        let attachments = view.read_with(cx, |view, _| view.attachments.clone());
+
+        // Another conversation opens before the picture is added.
+        attachments.update(cx, |attachments, cx| attachments.add_paths(vec![path], cx));
+        view.update(cx, |view, cx| view.open(pk("other"), cx));
+        let bea = peer.pubkey();
+        wait_until(cx, |cx| {
+            view.read_with(cx, |view, _| {
+                view.drafts
+                    .get(&bea)
+                    .is_some_and(|(_, media)| media.len() == 1)
+            })
+        });
+        assert!(attachments.read_with(cx, |attachments, _| attachments.media().is_none()));
+
+        view.update(cx, |view, cx| view.open(bea.clone(), cx));
+        let media = attachments.read_with(cx, |attachments, _| attachments.media());
+        assert_eq!(media.map(|media| media.len()), Some(1));
     }
 
     #[gpui_kit::test]

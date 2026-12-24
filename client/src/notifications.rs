@@ -8,6 +8,11 @@
 //! notification opens the conversation or the post it is about (`Subject`). Once the
 //! conversation, or the Activity page, is read in the app, its notifications are dismissed
 //! (`conversation_read`, `mentions_read`).
+//!
+//! Every tag also names the account it was shown for. Android keeps notifications after
+//! the process ended, so one shown before an account switch or a recovery can be tapped
+//! in another account, where opening the conversation would have the user answer from the
+//! wrong identity: such a tap opens nothing.
 
 use crate::app::{open_conversation, open_thread};
 use crate::bridge::Node;
@@ -34,16 +39,19 @@ enum Subject {
 }
 
 impl Subject {
-    fn tag(&self) -> String {
+    /// The tag of its notification in the account `own`.
+    fn tag(&self, own: &Pubkey) -> String {
         match self {
-            Subject::Conversation(peer) => format!("{MESSAGE_TAG}{peer}"),
-            Subject::Post(id) => format!("{MENTION_TAG}{id}"),
-            Subject::Call(id) => format!("{CALL_TAG}{id}"),
-            Subject::FollowRequest(pubkey) => format!("{FOLLOW_REQUEST_TAG}{pubkey}"),
+            Subject::Conversation(peer) => format!("{own}/{MESSAGE_TAG}{peer}"),
+            Subject::Post(id) => format!("{own}/{MENTION_TAG}{id}"),
+            Subject::Call(id) => format!("{own}/{CALL_TAG}{id}"),
+            Subject::FollowRequest(pubkey) => format!("{own}/{FOLLOW_REQUEST_TAG}{pubkey}"),
         }
     }
 
-    fn from_tag(tag: &str) -> Option<Self> {
+    /// The subject of `tag`, if it is a notification of the account `own`.
+    fn from_tag(tag: &str, own: &Pubkey) -> Option<Self> {
+        let tag = tag.strip_prefix(&format!("{own}/"))?;
         if let Some(peer) = tag.strip_prefix(MESSAGE_TAG) {
             return peer.parse().ok().map(Subject::Conversation);
         }
@@ -71,6 +79,11 @@ impl Subject {
     }
 }
 
+/// The account whose notifications are shown: none before the node runs.
+fn own(cx: &App) -> Option<Pubkey> {
+    cx.try_global::<Node>().map(|node| node.pubkey().clone())
+}
+
 /// The tags of the notifications shown and not dismissed yet.
 #[derive(Default)]
 struct Shown(HashSet<String>);
@@ -94,7 +107,15 @@ fn dismiss(cx: &mut App, tags: impl FnOnce(&HashSet<String>) -> Vec<String>) {
 
 /// The conversation with `peer` was read in the app: dismiss its notification.
 pub fn conversation_read(peer: &Pubkey, cx: &mut App) {
-    let tag = Subject::Conversation(peer.clone()).tag();
+    dismiss_subject(Subject::Conversation(peer.clone()), cx);
+}
+
+/// Dismiss the notification of `subject` if it is shown.
+fn dismiss_subject(subject: Subject, cx: &mut App) {
+    let Some(own) = own(cx) else {
+        return;
+    };
+    let tag = subject.tag(&own);
     dismiss(cx, |shown| {
         if shown.contains(&tag) {
             vec![tag]
@@ -104,15 +125,24 @@ pub fn conversation_read(peer: &Pubkey, cx: &mut App) {
     });
 }
 
-/// The Activity page was read in the app: dismiss the notifications of mentions.
-pub fn mentions_read(cx: &mut App) {
+/// Dismiss the shown notifications whose subject's tag starts with `kind`.
+fn dismiss_kind(kind: &str, cx: &mut App) {
+    let Some(own) = own(cx) else {
+        return;
+    };
+    let prefix = format!("{own}/{kind}");
     dismiss(cx, |shown| {
         shown
             .iter()
-            .filter(|tag| tag.starts_with(MENTION_TAG))
+            .filter(|tag| tag.starts_with(&prefix))
             .cloned()
             .collect()
     });
+}
+
+/// The Activity page was read in the app: dismiss the notifications of mentions.
+pub fn mentions_read(cx: &mut App) {
+    dismiss_kind(MENTION_TAG, cx);
 }
 
 const MESSAGE_TAG: &str = "message-";
@@ -124,9 +154,12 @@ const FOLLOW_REQUEST_TAG: &str = "follow-request-";
 /// the permission to post them. A tap on a notification opens what it is about.
 pub fn init(cx: &mut App) {
     cx.set_app_identity(crate::APP_ID, crate::APP_NAME);
-    cx.on_system_notification_response(|response, cx| match Subject::from_tag(&response.tag) {
-        Some(subject) => subject.open(cx),
-        None => log::warn!("a tap on an unknown notification: {}", response.tag),
+    cx.on_system_notification_response(|response, cx| {
+        let subject = own(cx).and_then(|own| Subject::from_tag(&response.tag, &own));
+        match subject {
+            Some(subject) => subject.open(cx),
+            None => log::warn!("a tap on a notification of another account or an unknown one"),
+        }
     });
     #[cfg(target_os = "android")]
     cx.spawn(async move |cx| {
@@ -149,18 +182,18 @@ pub fn message(from: Pubkey, message: &StoredMessage, stranger: bool, cx: &mut A
     } else {
         excerpt(&message.content, &tr!("Sent a message"))
     };
-    let tag = Subject::Conversation(from.clone()).tag();
-    show(from, |name| name, tag, body, cx);
+    let subject = Subject::Conversation(from.clone());
+    show(from, |name| name, subject, body, cx);
 }
 
 /// Notify of `post`, which mentions the user.
 pub fn mention(post: &Post, cx: &mut App) {
     let body = excerpt(&post.content, &tr!("Mentioned you in a post"));
-    let tag = Subject::Post(post.id.clone()).tag();
+    let subject = Subject::Post(post.id.clone());
     show(
         post.author.clone(),
         |name| tr!("{name} mentioned you", name = name).to_string(),
-        tag,
+        subject,
         body,
         cx,
     );
@@ -168,12 +201,12 @@ pub fn mention(post: &Post, cx: &mut App) {
 
 /// Notify of the call `call_id` coming in from `from`.
 pub fn incoming_call(from: Pubkey, call_id: &Id, cx: &mut App) {
-    let tag = Subject::Call(call_id.clone()).tag();
+    let subject = Subject::Call(call_id.clone());
     let body = tr!("Incoming call").to_string();
     show(
         from,
         |name| tr!("{name} is calling", name = name).to_string(),
-        tag,
+        subject,
         body,
         cx,
     );
@@ -181,32 +214,19 @@ pub fn incoming_call(from: Pubkey, call_id: &Id, cx: &mut App) {
 
 /// The call `call_id` is no longer coming in: answered, declined or over.
 pub fn call_ended(call_id: &Id, cx: &mut App) {
-    let tag = Subject::Call(call_id.clone()).tag();
-    dismiss(cx, |shown| {
-        if shown.contains(&tag) {
-            vec![tag]
-        } else {
-            Vec::new()
-        }
-    });
+    dismiss_subject(Subject::Call(call_id.clone()), cx);
 }
 
 /// The follow requests were shown in the app: their notifications are dismissed.
 pub fn follow_requests_read(cx: &mut App) {
-    dismiss(cx, |shown| {
-        shown
-            .iter()
-            .filter(|tag| tag.starts_with(FOLLOW_REQUEST_TAG))
-            .cloned()
-            .collect()
-    });
+    dismiss_kind(FOLLOW_REQUEST_TAG, cx);
 }
 
 /// Notify of the follow request of `from`.
 pub fn follow_request(from: Pubkey, cx: &mut App) {
-    let tag = Subject::FollowRequest(from.clone()).tag();
+    let subject = Subject::FollowRequest(from.clone());
     let body = tr!("Wants to follow you").to_string();
-    show(from, |name| name, tag, body, cx);
+    show(from, |name| name, subject, body, cx);
 }
 
 /// The first `BODY_CHARS` characters of `text`, or `fallback` when it is empty.
@@ -221,12 +241,13 @@ fn excerpt(text: &str, fallback: &str) -> String {
 fn show(
     pubkey: Pubkey,
     title: impl FnOnce(String) -> String + 'static,
-    tag: String,
+    subject: Subject,
     body: String,
     cx: &mut App,
 ) {
     let node = Node::global(cx);
     let own = node.pubkey().clone();
+    let tag = subject.tag(&own);
     let short = short_id(&pubkey).to_string();
     let you = tr!("You");
     // "You", the stored profile's name, or the short id.
@@ -362,7 +383,8 @@ mod tests {
         VisualTestContext::from_window(window, cx).deactivate_window();
         let second = Id::random();
         node.emit(call(CallState::Incoming, &second));
-        let tag = format!("call-{second}");
+        let own = node.pubkey();
+        let tag = format!("{own}/call-{second}");
         wait_until(cx, |cx| shown(cx).len() == 1);
         assert_eq!(shown(cx)[0].0, tag);
         node.emit(call(CallState::Ended, &second));
@@ -372,7 +394,7 @@ mod tests {
 
         // A follow request notifies too, and a tap opens the requests.
         node.emit(AppEvent::FollowRequestReceived(bea.clone()));
-        let tag = format!("follow-request-{bea}");
+        let tag = format!("{own}/follow-request-{bea}");
         wait_until(cx, |cx| shown(cx).len() == 2);
         assert_eq!(shown(cx)[1].0, tag);
         cx.simulate_system_notification_response(gpui_kit::SystemNotificationResponse {
@@ -398,7 +420,7 @@ mod tests {
                 move |state| async move { api::send_dm(&state, to, content, None, None).await },
             );
         };
-        let tag = format!("message-{bea}");
+        let tag = format!("{tess}/message-{bea}");
 
         // The Feed page is shown.
         send("Hi Tess");
@@ -437,7 +459,8 @@ mod tests {
         let window = active_app(cx, &mut node);
         let stranger = pk("stranger");
         let short = short_id(&stranger).to_string();
-        let tag = format!("message-{stranger}");
+        let own = node.pubkey();
+        let tag = format!("{own}/message-{stranger}");
 
         // A stranger's text stays out of the notification.
         node.emit(received(&stranger, "Buy now", true, true));
@@ -466,7 +489,7 @@ mod tests {
         assert_eq!(
             shown(cx)[3],
             (
-                format!("mention-{}", id("p1")),
+                format!("{own}/mention-{}", id("p1")),
                 format!("{short} mentioned you"),
                 "Hello @Tess".into()
             )
@@ -481,13 +504,16 @@ mod tests {
         // Read there, the mentions' notifications are dismissed.
         wait_until(cx, |cx| {
             let dismissed = cx.dismissed_system_notifications();
-            dismissed.len() == 2 && dismissed.iter().all(|tag| tag.starts_with(MENTION_TAG))
+            dismissed.len() == 2
+                && dismissed
+                    .iter()
+                    .all(|tag| tag.starts_with(&format!("{own}/{MENTION_TAG}")))
         });
         node.emit(mentioned(&stranger, &id("p3"), "Seen"));
         node.emit(received(&stranger, "After", false, true));
         wait_until(cx, |cx| shown(cx).len() == 6);
         assert_eq!(shown(cx)[5].2, "After");
-        let seen = format!("mention-{}", id("p3"));
+        let seen = format!("{own}/mention-{}", id("p3"));
         assert!(!shown(cx).iter().any(|(tag, ..)| *tag == seen));
     }
 
@@ -513,18 +539,32 @@ mod tests {
         tap(shown(cx)[0].0.clone(), cx);
         wait_until(cx, |cx| shows(window, "dm-peer", cx));
 
-        tap(Subject::Post(post.id.clone()).tag(), cx);
+        tap(Subject::Post(post.id.clone()).tag(&node.pubkey()), cx);
         wait_until(cx, |cx| shows(window, &format!("text-{}", post.id), cx));
-        // An unknown tag opens nothing.
+        // An unknown tag opens nothing, nor does one of another account.
         tap("other".into(), cx);
+        click(window, "nav-feed", cx);
+        tap(
+            Subject::Conversation(stranger.clone()).tag(&pk("other account")),
+            cx,
+        );
+        assert!(!shows(window, "dm-peer", cx));
     }
 
     #[test]
-    fn tags_name_their_subject() {
+    fn tags_name_their_subject_and_account() {
+        let own = pk("own");
         for subject in [Subject::Conversation(pk("peer")), Subject::Post(id("p1"))] {
-            assert_eq!(Subject::from_tag(&subject.tag()), Some(subject));
+            assert_eq!(
+                Subject::from_tag(&subject.tag(&own), &own),
+                Some(subject.clone())
+            );
+            assert_eq!(Subject::from_tag(&subject.tag(&pk("other")), &own), None);
         }
-        assert_eq!(Subject::from_tag("message-nonsense"), None);
-        assert_eq!(Subject::from_tag("other"), None);
+        assert_eq!(
+            Subject::from_tag(&format!("{own}/message-nonsense"), &own),
+            None
+        );
+        assert_eq!(Subject::from_tag("other", &own), None);
     }
 }

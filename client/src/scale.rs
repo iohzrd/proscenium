@@ -59,11 +59,14 @@ pub fn apply(percent: u32, cx: &mut App) -> u32 {
 }
 
 /// Size the interface at `percent` and store it; storing is best effort, as for the
-/// accent color.
+/// accent color. Before the node runs (the outdated database screen) the size is only
+/// applied.
 pub fn choose(percent: u32, cx: &mut App) {
     let percent = apply(percent, cx);
-    let store =
-        Node::global(cx).call(move |state| async move { api::set_ui_scale(&state, percent).await });
+    let Some(node) = cx.try_global::<Node>() else {
+        return;
+    };
+    let store = node.call(move |state| async move { api::set_ui_scale(&state, percent).await });
     cx.background_spawn(async move {
         if let Err(e) = store.await {
             log::warn!("storing the interface scale: {e}");
@@ -334,6 +337,15 @@ mod tests {
             .expect("test window");
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |view, _| view.clicks), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_size_chosen_before_the_node_runs_is_applied(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            choose(125, cx);
+            assert_eq!(current(cx), 125);
+        });
     }
 
     #[test]

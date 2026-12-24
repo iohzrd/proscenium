@@ -68,9 +68,12 @@ impl PreferencesView {
     fn open_phrase(&mut self, words: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let words = Rc::new(words);
         let offer_verification = self.backed_up == Some(false);
+        self.phrase_shown = true;
+        self.protect(cx);
         let view = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, window, cx| {
             let view = view.clone();
+            let closed = view.clone();
             dialog
                 .title(tr!("Recovery phrase"))
                 .w(rems(28.75).to_pixels(window.rem_size()))
@@ -90,7 +93,16 @@ impl PreferencesView {
                             Button::new("phrase-close")
                                 .label(tr!("Close"))
                                 .outline()
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                                .on_click({
+                                    let view = view.clone();
+                                    move |_, window, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.phrase_shown = false;
+                                            this.protect(cx);
+                                        });
+                                        window.close_dialog(cx);
+                                    }
+                                }),
                         )
                         .when(offer_verification, |footer| {
                             footer.child(
@@ -105,12 +117,29 @@ impl PreferencesView {
                             )
                         }),
                 )
+                .on_close(move |_, _, cx| {
+                    let _ = closed.update(cx, |this, cx| {
+                        this.phrase_shown = false;
+                        this.protect(cx);
+                    });
+                })
         });
+    }
+
+    /// Protect the screen while the phrase or its check is shown, and only then
+    /// (`sensitive`). The dialogs close in either order, so this follows both.
+    fn protect(&mut self, cx: &mut Context<Self>) {
+        let on = self.phrase_shown || self.verification.is_some();
+        if on != self.protected {
+            self.protected = on;
+            crate::sensitive::set(on, cx);
+        }
     }
 
     /// Replace the phrase's dialog with the check of three of its words.
     fn start_verification(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.close_dialog(cx);
+        self.phrase_shown = false;
         let verification = cx.new(|cx| Verification::new(window, cx));
         let subscription = cx.subscribe_in(
             &verification,
@@ -120,11 +149,13 @@ impl PreferencesView {
                     this.backed_up = Some(true);
                 }
                 this.verification = None;
+                this.protect(cx);
                 window.close_dialog(cx);
                 cx.notify();
             },
         );
         self.verification = Some((verification.clone(), subscription));
+        self.protect(cx);
         let view = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, window, _| {
             let view = view.clone();
@@ -133,7 +164,10 @@ impl PreferencesView {
                 .w(rems(28.75).to_pixels(window.rem_size()))
                 .child(verification.clone())
                 .on_close(move |_, _, cx| {
-                    let _ = view.update(cx, |this, _| this.verification = None);
+                    let _ = view.update(cx, |this, cx| {
+                        this.verification = None;
+                        this.protect(cx);
+                    });
                 })
         });
     }

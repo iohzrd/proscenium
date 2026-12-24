@@ -17,9 +17,10 @@ const MAX_REQUEST_BYTES: usize = 16 * 1024;
 /// Why a report was not stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportError {
-    /// `limits.max_reports_per_hour` reports were stored within the last hour (not
-    /// applied to reports about the safety of children, unless it is 0), or
-    /// `limits.reports_per_address_per_hour` came from the client's address.
+    /// `limits.max_reports_per_hour` reports were stored within the last hour (ten
+    /// times as many for reports about the safety of children, which are counted on
+    /// their own; 0 closes both), or `limits.reports_per_address_per_hour` came from the
+    /// client's address.
     TooMany,
     Internal,
 }
@@ -41,8 +42,8 @@ impl ReportError {
 }
 
 /// Store `report`, which came in through `source` (`web` or `api`) from `address`.
-/// A report that repeats an open report, and one of a user or post the server knows
-/// nothing of, is answered as received and not stored (`Storage::insert_report`); it
+/// A report that repeats an open report, and one of a user the server knows nothing
+/// of, is answered as received and not stored (`Storage::insert_report`); it
 /// counts against the limit of the address all the same.
 pub async fn store(
     state: &AppState,

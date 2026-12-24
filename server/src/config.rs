@@ -79,7 +79,9 @@ pub struct LimitsConfig {
     #[serde(default = "default_max_connections")]
     pub max_connections: usize,
     /// Maximum number of reports stored within an hour, from the report form and the
-    /// reports API together. 0 closes both.
+    /// reports API together. Reports about the safety of children are counted on their
+    /// own, with ten times this limit, so a flood of other reports cannot crowd them
+    /// out. 0 closes both.
     #[serde(default = "default_max_reports")]
     pub max_reports_per_hour: u32,
     /// Requests to `/api/v1/register` (all three methods) accepted from one client

@@ -39,11 +39,14 @@ impl Storage {
         Ok(exists)
     }
 
+    /// Mute `pubkey`. As for every change of a mute or block, `last_changed_at` is set
+    /// above the stored value, like `toggle_bookmark` does.
     pub async fn mute_user(&self, pubkey: &Pubkey) -> Result<(), AppError> {
         let now = now_millis() as i64;
         sqlx::query(
             "INSERT INTO moderation (pubkey, kind, created_at, state, last_changed_at) VALUES (?1, 'mute', ?2, 'active', ?2)
-             ON CONFLICT(pubkey, kind) DO UPDATE SET state='active', last_changed_at=?2",
+             ON CONFLICT(pubkey, kind) DO UPDATE SET
+                state='active', last_changed_at=MAX(?2, moderation.last_changed_at + 1)",
         )
         .bind(pubkey)
         .bind(now)
@@ -55,7 +58,8 @@ impl Storage {
     pub async fn unmute_user(&self, pubkey: &Pubkey) -> Result<(), AppError> {
         let now = now_millis() as i64;
         sqlx::query(
-            "UPDATE moderation SET state='removed', last_changed_at=?2 WHERE pubkey=?1 AND kind='mute'",
+            "UPDATE moderation SET state='removed', last_changed_at=MAX(?2, last_changed_at + 1)
+             WHERE pubkey=?1 AND kind='mute'",
         )
         .bind(pubkey)
         .bind(now)
@@ -87,7 +91,8 @@ impl Storage {
         let now = now_millis() as i64;
         sqlx::query(
             "INSERT INTO moderation (pubkey, kind, created_at, state, last_changed_at) VALUES (?1, 'block', ?2, 'active', ?2)
-             ON CONFLICT(pubkey, kind) DO UPDATE SET state='active', last_changed_at=?2",
+             ON CONFLICT(pubkey, kind) DO UPDATE SET
+                state='active', last_changed_at=MAX(?2, moderation.last_changed_at + 1)",
         )
         .bind(pubkey)
         .bind(now)
@@ -122,7 +127,8 @@ impl Storage {
         let now = now_millis() as i64;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
-            "UPDATE moderation SET state='removed', last_changed_at=?2 WHERE pubkey=?1 AND kind='block'",
+            "UPDATE moderation SET state='removed', last_changed_at=MAX(?2, last_changed_at + 1)
+             WHERE pubkey=?1 AND kind='block'",
         )
         .bind(pubkey)
         .bind(now)

@@ -1,4 +1,4 @@
-use super::state::{ActiveStage, Moderation};
+use super::state::{ActiveStage, HOST_SILENCE_LIMIT, Moderation};
 use super::{CLOSE_BANNED, CLOSE_NORMAL, Outcome};
 use crate::error::AppError;
 use crate::types::StageEvent;
@@ -295,8 +295,19 @@ impl ActiveStage {
     /// Remove participants whose last `Presence` is older than `PRESENCE_EXPIRY`.
     /// The local user is never removed. The host keeps a participant that has an audio
     /// connection to it, and takes the speaking role from one it removes.
-    pub(super) async fn sweep_presence(&mut self) {
+    ///
+    /// On a node other than the host, returns `Outcome::Ended` once there was no sign of
+    /// the host for `HOST_SILENCE_LIMIT` (`HostHeard`): neither its control messages nor
+    /// its audio arrive, so its device is gone without having ended the stage.
+    pub(super) async fn sweep_presence(&mut self) -> Outcome {
         let now = now_millis();
+        if self.host.is_none() && self.host_heard.is_silent(now) {
+            log::info!(
+                "[stage] no sign of the host {} for {HOST_SILENCE_LIMIT:?}, ending the stage",
+                short_id(&self.roles.host_pubkey)
+            );
+            return Outcome::Ended;
+        }
         let expiry_ms = u64::try_from(super::control::PRESENCE_EXPIRY.as_millis()).unwrap_or(0);
         let cutoff = now.saturating_sub(expiry_ms);
         let expired: Vec<Pubkey> = self
@@ -324,6 +335,7 @@ impl ActiveStage {
         self.senders.prune(now, |sender| {
             *sender == *host_pubkey || participants.contains_key(sender)
         });
+        Outcome::Continue
     }
 }
 

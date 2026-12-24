@@ -8,7 +8,7 @@ use crate::stage::mixer::spawn_mixer;
 use crate::stage::pipeline::{self, ListenerConfig, SpeakerConfig};
 use crate::stage::speaker_mixer::spawn_speaker_mixer;
 use crate::stage::state::{
-    ActiveStage, HostState, KickList, LISTENER_CAPACITY, LISTENER_CAPACITY_RESERVE,
+    ActiveStage, HostHeard, HostState, KickList, LISTENER_CAPACITY, LISTENER_CAPACITY_RESERVE,
     MixedStreamServer, Participant, RoomRoles, SenderTable, SpeakerSession, StageRuntime,
 };
 use crate::stage::topology::TopologyManager;
@@ -221,6 +221,7 @@ impl StageActor {
             listener_pipeline_cancel: None,
             failed_upstreams: HashSet::new(),
             checkpoint_floor: Arc::new(AtomicU64::new(0)),
+            host_heard: HostHeard::new(now),
         });
         let _ = setup_guard.disarm();
 
@@ -375,6 +376,7 @@ impl StageActor {
             listener_pipeline_cancel: None,
             failed_upstreams: HashSet::new(),
             checkpoint_floor: Arc::new(AtomicU64::new(0)),
+            host_heard: HostHeard::new(now),
         };
         // Start the listener audio pipeline (connect to host, receive mixed stream).
         stage.start_listener(ticket.host_node_id.clone());
@@ -455,6 +457,7 @@ impl ActiveStage {
             host_key: self.host_key,
             signer: self.signer.clone(),
             checkpoint_floor: self.checkpoint_floor.clone(),
+            host_heard: self.host_heard.clone(),
             host: self.rt.host.clone(),
             cmd_tx: self.rt.cmd_tx.clone(),
             cancel,
@@ -484,6 +487,7 @@ impl ActiveStage {
             signer: self.signer.clone(),
             speaker_mixer: mixer,
             muted: self.self_muted.clone(),
+            host_heard: self.host_heard.clone(),
             cmd_tx: self.rt.cmd_tx.clone(),
             cancel: cancel.clone(),
         }));

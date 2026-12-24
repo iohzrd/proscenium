@@ -230,7 +230,7 @@ impl Storage {
             .execute(&mut **tx)
             .await?;
         sqlx::query(
-            "UPDATE bookmarks SET state='removed', last_changed_at=?2
+            "UPDATE bookmarks SET state='removed', last_changed_at=MAX(?2, last_changed_at + 1)
              WHERE post_id=?1 AND state='active'",
         )
         .bind(id)

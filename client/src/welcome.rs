@@ -13,8 +13,8 @@ use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FontWeight, Global,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, TestSupportExt,
-    Window, div, prelude::*, rems,
+    IntoElement, ParentElement, PromptLevel, Render, SharedString, Styled, Subscription, Task,
+    TestSupportExt, Window, div, prelude::*, rems,
 };
 use node::api;
 use protocol::Pubkey;
@@ -62,6 +62,9 @@ pub struct WelcomeView {
     phrase_input: Entity<TextareaState>,
     recovering: bool,
     recovery_error: Option<SharedString>,
+    /// The screen is protected (`sensitive`): while a step shows the phrase or has it
+    /// typed.
+    protected: bool,
     _subscription: Subscription,
 }
 
@@ -121,6 +124,7 @@ impl WelcomeView {
             phrase_input,
             recovering: false,
             recovery_error: None,
+            protected: false,
             _subscription: subscription,
         }
     }
@@ -134,11 +138,50 @@ impl WelcomeView {
                 self.show_phrase(window, cx);
                 true
             }
-            Step::Recovery | Step::Phrase { .. } | Step::Profile { .. } => {
+            Step::Recovery | Step::Phrase { .. } => {
                 self.go(Step::Intro, cx);
                 true
             }
+            Step::Profile { .. } => {
+                self.leave_profile(window, cx);
+                true
+            }
         }
+    }
+
+    /// From the profile setup back to the intro, once the user agrees to discard what
+    /// they entered. Not while the profile saves: the node would save and register it,
+    /// but the setup would never finish, leaving the user on the intro with a blank form.
+    fn leave_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Step::Profile { editor, .. } = &self.step else {
+            return;
+        };
+        let editor = editor.read(cx);
+        if editor.busy() {
+            return;
+        }
+        if !editor.dirty(cx) {
+            self.go(Step::Intro, cx);
+            return;
+        }
+        let (discard, keep) = (tr!("Discard"), tr!("Keep editing"));
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &tr!("Discard the changes to your profile?"),
+            None,
+            &[discard.as_ref(), keep.as_ref()],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |this, cx| {
+                    if matches!(this.step, Step::Profile { .. }) {
+                        this.go(Step::Intro, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// Show `step`. No step entered through here holds the phrase.
@@ -228,10 +271,14 @@ impl WelcomeView {
             });
         let (pubkey, cache) = (Node::global(cx).pubkey().clone(), self.cache.clone());
         let editor = cx.new(|cx| ProfileEditor::setup(pubkey, cache, server, window, cx));
-        let subscription = cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| match event {
-            EditorEvent::Saved => cx.emit(Finished),
-            EditorEvent::Cancelled => this.go(Step::Intro, cx),
-        });
+        let subscription = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, event: &EditorEvent, window, cx| match event {
+                EditorEvent::Saved => cx.emit(Finished),
+                EditorEvent::Cancelled => this.leave_profile(window, cx),
+            },
+        );
         self.go(
             Step::Profile {
                 editor,
@@ -590,6 +637,14 @@ impl WelcomeView {
 
 impl Render for WelcomeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let protect = matches!(
+            self.step,
+            Step::Recovery | Step::Phrase { .. } | Step::Verification { .. }
+        );
+        if protect != self.protected {
+            self.protected = protect;
+            crate::sensitive::set(protect, cx);
+        }
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
         let step = match &self.step {
@@ -817,6 +872,13 @@ mod tests {
         click(window, "seed-skip", cx);
 
         name_profile(window, &welcome, "Tess", cx);
+        // Back asks before throwing away what was entered.
+        cx.simulate_keystrokes(window, "escape");
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Keep editing");
+        cx.run_until_parked();
+        assert!(shows(window, "get-started", cx));
         assert!(!disabled(window, "register-server", cx));
         click(window, "visibility-private", cx);
         assert!(disabled(window, "register-server", cx));

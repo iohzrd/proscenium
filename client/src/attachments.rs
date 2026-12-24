@@ -6,9 +6,9 @@ use crate::util::is_image;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    App, BackgroundExecutor, ClipboardEntry, ClipboardItem, Context, Entity, Image, ImageFormat,
-    IntoElement, ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription,
-    Window, div, prelude::*,
+    App, BackgroundExecutor, ClipboardEntry, ClipboardItem, Context, Entity, EventEmitter, Image,
+    ImageFormat, IntoElement, ParentElement, PathPromptOptions, Render, SharedString, Styled,
+    Subscription, Window, div, prelude::*,
 };
 use node::api;
 use node::error::AppError;
@@ -24,12 +24,30 @@ pub struct Attachments {
     /// Files being added to the blob store.
     uploading: usize,
     /// Counts `take`s: an upload started before the last one belongs to the draft taken
-    /// then, and is discarded when it finishes rather than added to the next one.
+    /// then, and is handed over with `Late` when it finishes rather than added here.
     epoch: u64,
     error: Option<SharedString>,
     /// Discards the attachments left when the composer goes away unsent.
     _release: Subscription,
 }
+
+/// The attachments `take` handed over, and how many of theirs were still being added:
+/// each of those ends in a `Late` of `epoch`.
+pub struct Taken {
+    pub media: Vec<MediaAttachment>,
+    pub epoch: u64,
+    pub uploading: usize,
+}
+
+/// A file added after the attachments it went with were taken: `attachment`, or `None`
+/// when adding it failed. Whoever took them adds it to the draft they went to, or
+/// discards it.
+pub struct Late {
+    pub epoch: u64,
+    pub attachment: Option<MediaAttachment>,
+}
+
+impl EventEmitter<Late> for Attachments {}
 
 /// A file to add: one dropped or pasted, one the user picked, or pasted image bytes.
 enum Source {
@@ -140,13 +158,43 @@ impl Attachments {
         }
     }
 
-    /// Leave out the attachments and hand them over, to keep with a draft.
-    pub fn take(&mut self, cx: &mut Context<Self>) -> Vec<MediaAttachment> {
+    /// Leave out the attachments and hand them over, to keep with a draft. Files still
+    /// being added follow with `Late`.
+    pub fn take(&mut self, cx: &mut Context<Self>) -> Taken {
+        let taken = Taken {
+            media: std::mem::take(&mut self.media),
+            epoch: self.epoch,
+            uploading: self.uploading,
+        };
         self.epoch += 1;
         self.uploading = 0;
-        let media = std::mem::take(&mut self.media);
         self.clear(cx);
-        media
+        taken
+    }
+
+    /// Add `attachment`, a `Late` one, if the limit leaves room for it; else it is
+    /// discarded.
+    pub fn adopt(&mut self, attachment: MediaAttachment, cx: &mut Context<Self>) {
+        if self.media.len() + self.uploading >= MAX_MEDIA_COUNT {
+            discard(vec![attachment], cx);
+            self.error = Some(tr!(
+                "The limit is {count} attachments.",
+                count = MAX_MEDIA_COUNT
+            ));
+        } else {
+            self.show(attachment, cx);
+        }
+        cx.notify();
+    }
+
+    /// Show `attachment`, loading its picture.
+    fn show(&mut self, attachment: MediaAttachment, cx: &mut Context<Self>) {
+        if is_image(&attachment.mime_type) {
+            let ticket = attachment.ticket.clone();
+            self.cache
+                .update(cx, |cache, cx| cache.load_image(ticket, None, cx));
+        }
+        self.media.push(attachment);
     }
 
     /// Leave out the attachments and remove them from the blob store: they will not be
@@ -246,21 +294,15 @@ impl Attachments {
                 let _ = this.update(cx, |this, cx| {
                     if this.epoch != epoch {
                         // Started for a draft taken since (another conversation opened).
-                        if let Ok(attachment) = added {
-                            discard(vec![attachment], cx);
-                        }
+                        let attachment = added
+                            .inspect_err(|e| log::warn!("adding an attachment: {e}"))
+                            .ok();
+                        cx.emit(Late { epoch, attachment });
                         return;
                     }
                     this.uploading -= 1;
                     match added {
-                        Ok(attachment) => {
-                            if is_image(&attachment.mime_type) {
-                                let ticket = attachment.ticket.clone();
-                                this.cache
-                                    .update(cx, |cache, cx| cache.load_image(ticket, None, cx));
-                            }
-                            this.media.push(attachment);
-                        }
+                        Ok(attachment) => this.show(attachment, cx),
                         Err(e) => this.error = Some(e.to_string().into()),
                     }
                     cx.notify();

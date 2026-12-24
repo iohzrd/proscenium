@@ -49,6 +49,7 @@ mod scanner;
 #[cfg(target_os = "linux")]
 mod scheme;
 mod search;
+mod sensitive;
 mod servers;
 #[cfg(target_os = "linux")]
 mod single_instance;

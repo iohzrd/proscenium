@@ -12,9 +12,12 @@
     <!-- Asked for at startup (notifications.rs), from Android 13. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Receiving while the app is not on screen (background.rs): a foreground service,
-         which has to name its type from Android 14. -->
+         which has to name its type from Android 14. Of the microphone type too during a
+         call or while speaking on a stage, without which Android 11 and later give a
+         process off screen only silence from the microphone. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- The QR code scanner: asked for when it opens (scanner.rs). -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Haptic feedback (haptics.rs); granted at install. -->
@@ -85,11 +88,12 @@
 
         <!-- Keeps the process, and the node in it, running while the app is not on screen
              (background.rs). No other type fits: dataSync ends after six hours a day, and
-             remoteMessaging is for passing a user's messages on to their other device. -->
+             remoteMessaging is for passing a user's messages on to their other device.
+             The microphone type is added only during a call or while speaking on a stage. -->
         <service
             android:name="dev.gpui.mobile.GpuiBackgroundService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Receives the messages and posts that other people's devices send directly to this device. No server stores them or could send a push notification for them." />

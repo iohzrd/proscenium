@@ -3,6 +3,7 @@ use super::command::ActorSender;
 use super::control::{ControlSigner, verify_hello};
 use super::fanout::Fanout;
 use super::speaker_mixer::SpeakerMixerHandle;
+use super::state::HostHeard;
 use super::{
     CLOSE_BANNED, CLOSE_ENDED, CLOSE_NORMAL, CONN_TYPE_LISTENER, CONN_TYPE_SPEAKER, StageCommand,
 };
@@ -317,6 +318,9 @@ pub(super) struct ListenerConfig {
     pub(super) signer: Arc<ControlSigner>,
     /// Highest checkpoint sequence number verified in this stage session.
     pub(super) checkpoint_floor: Arc<AtomicU64>,
+    /// Records the verified audio of the host's mixed stream, which proves the host
+    /// alive also when it arrives through a relay.
+    pub(super) host_heard: HostHeard,
     pub(super) host: Host,
     pub(super) cmd_tx: ActorSender,
     pub(super) cancel: CancellationToken,
@@ -581,6 +585,7 @@ async fn run_listener_once(config: &ListenerConfig, upstream_node_id: &Pubkey) -
             AuthResult::Release => {
                 held.push(opus.to_vec());
                 verified_audio = true;
+                config.host_heard.record(protocol::now_millis());
             }
         }
 
@@ -744,6 +749,8 @@ pub(super) struct SpeakerConfig {
     pub(super) signer: Arc<ControlSigner>,
     pub(super) speaker_mixer: SpeakerMixerHandle,
     pub(super) muted: Arc<AtomicBool>,
+    /// Records the time while a connection to the host is open.
+    pub(super) host_heard: HostHeard,
     /// Receives `HostEnded`.
     pub(super) cmd_tx: ActorSender,
     pub(super) cancel: CancellationToken,
@@ -891,10 +898,14 @@ async fn run_speaker_once(config: &SpeakerConfig, host_id: EndpointId) -> Sessio
         }
     };
 
+    // An open connection is a sign of the host: QUIC closes it once the host stops
+    // answering.
+    let mut heard = tokio::time::interval(STREAM_IDLE_TIMEOUT);
     let mut next_stream_id: u32 = 0;
     loop {
         tokio::select! {
             _ = session_cancel.cancelled() => break,
+            _ = heard.tick() => config.host_heard.record(protocol::now_millis()),
             result = conn.accept_uni() => {
                 match result {
                     Ok(uni_recv) => {

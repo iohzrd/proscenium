@@ -358,7 +358,10 @@ plays through a fakesink.
   opens the requests, dismissed once the requests are shown. A newer message from the
   same peer replaces the older one's notification where the platform can (Android). The
   tag names what the notification is about, so a tap (`on_system_notification_response`)
-  opens the conversation or the post. A conversation read in the app, or the Activity page
+  opens the conversation or the post. It also names the account: Android keeps
+  notifications after the process ended, so one shown before an account switch or a
+  recovery opens nothing when tapped in another account, where an answer would come from
+  the wrong identity. A conversation read in the app, or the Activity page
   read, dismisses the notifications shown for it. On
   Android it asks for `POST_NOTIFICATIONS` at startup, and once that is answered has the
   background service show its notification again, which Android dropped if it was posted
@@ -373,6 +376,16 @@ plays through a fakesink.
   recent apps or the phone restarted, until the app is opened again. The CPU still
   sleeps while the screen is off, until data arrives from the network. How to keep
   running is a `Global` that only the Android app sets; elsewhere there is no setting.
+  From Android 11 a process off screen records only silence unless such a service has
+  the `microphone` type, which it can take only while the app is on screen: during a
+  call (from Ringing until it ends) and while the user may speak on a stage (a speaking
+  role or a raised hand) the service runs with that type, and is started just for that
+  when "Keep running in the background" is off.
+- `sensitive.rs`: while a screen shows the recovery phrase or has it typed (the welcome
+  page's phrase, recovery and check steps, the phrase and check dialogs of Preferences),
+  the Android window is kept out of screenshots, recordings and the thumbnail of Recents,
+  and the keyboard is asked not to suggest or learn words (the fork's
+  `android::sensitive`). Elsewhere it does nothing.
 - `links.rs`: `proscenium://` links: a link to a profile (`profile/<pubkey>` or
   `user/<pubkey>`) opens it, and its `transport` node ID is what the profile follows
   through when the node knows no device of the user. A link to a post

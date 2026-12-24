@@ -256,6 +256,11 @@ impl ProfileEditor {
         this
     }
 
+    /// Whether it saves the profile or adds an avatar picked.
+    pub fn busy(&self) -> bool {
+        self.saving || self.uploading
+    }
+
     pub fn dirty(&self, cx: &App) -> bool {
         self.name.read(cx).value() != self.stored.display_name.as_str()
             || self.bio.read(cx).value() != self.stored.bio.as_str()
@@ -566,6 +571,7 @@ impl Render for ProfileEditor {
                     Button::new("setup-back")
                         .label(tr!("Back"))
                         .outline()
+                        .disabled(busy)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancelled))),
                 )
                 .child(

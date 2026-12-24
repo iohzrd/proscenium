@@ -15,6 +15,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -33,6 +34,8 @@ public class GpuiInputActivity extends NativeActivity {
     private int keyboardType;
     /** The enter key's action: {@link #gpuiSetImeAction}. */
     private int imeAction = EditorInfo.IME_ACTION_UNSPECIFIED;
+    /** Whether the screen shows a secret: {@link #gpuiSetSensitive}. */
+    private boolean sensitive;
 
     /**
      * Tells Rust whether an accessibility client (a screen reader, or UiAutomation, which
@@ -168,8 +171,30 @@ public class GpuiInputActivity extends NativeActivity {
     }
 
     /**
+     * Whether the screen shows a secret, such as a recovery phrase. While it does, the
+     * window is secure, which keeps it out of screenshots, screen recordings, casting and
+     * the thumbnail of Recents, and the keyboard is asked to neither suggest words nor
+     * learn the ones typed (keyboards that sync what they learn would otherwise store the
+     * secret). A keyboard that is shown starts over with that at once.
+     */
+    public void gpuiSetSensitive(boolean on) {
+        runOnUiThread(() -> {
+            if (sensitive == on) return;
+            sensitive = on;
+            if (on) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+            if (input == null || !input.hasFocus()) return;
+            applyInputType();
+            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).restartInput(input);
+        });
+    }
+
+    /**
      * Gives the proxy the input type of {@code keyboardType} and the enter key of
-     * {@code imeAction}. A text field whose enter key does something other than break the
+     * {@code imeAction}, without suggestions or learning while {@link #sensitive}. A text field whose enter key does something other than break the
      * line is not marked multi-line, as keyboards show a line break on the enter key of
      * one whatever action it asks for; the text can still hold line breaks.
      */
@@ -190,6 +215,13 @@ public class GpuiInputActivity extends NativeActivity {
             options |= imeAction;
         } else if (imeAction == LINE_BREAK) {
             options |= EditorInfo.IME_FLAG_NO_ENTER_ACTION;
+        }
+        if (sensitive) {
+            // The flag of the text class; other classes give its bit other meanings.
+            if ((type & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT) {
+                type |= InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            }
+            options |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
         }
         input.setInputType(type);
         input.setImeOptions(options);

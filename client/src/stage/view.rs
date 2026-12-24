@@ -14,8 +14,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement,
-    Rems, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div,
-    prelude::*, relative, rems,
+    Rems, Render, ScrollHandle, SharedString, Styled, Subscription, Task, TestSupportExt, Window,
+    div, prelude::*, px, relative, rems,
 };
 use node::api;
 use node::error::CmdResult;
@@ -53,6 +53,10 @@ pub struct StageView {
     pub(super) title: Entity<InputState>,
     pub(super) ticket: Entity<InputState>,
     pub(super) chat: Entity<InputState>,
+    /// The scroll of the chat, which follows new messages while it shows the newest.
+    pub(super) chat_scroll: ScrollHandle,
+    /// How many chat messages the model held when it last changed.
+    pub(super) chat_count: usize,
     /// The ticket of the stage the user created, to share.
     pub(super) created_ticket: Option<String>,
     pub(super) error: Option<SharedString>,
@@ -79,6 +83,7 @@ impl StageView {
         let subscriptions =
             vec![
                 cx.observe(&model, |this, model, cx| {
+                    this.follow_chat(model.read(cx).chat.len());
                     // The actions of a participant who left are closed.
                     let present = this.selected.as_ref().is_none_or(|selected| {
                         model.read(cx).stage.as_ref().is_some_and(|stage| {
@@ -123,6 +128,8 @@ impl StageView {
             title,
             ticket,
             chat,
+            chat_scroll: ScrollHandle::new(),
+            chat_count: 0,
             created_ticket: None,
             error: None,
             busy: false,
@@ -251,6 +258,19 @@ impl StageView {
             },
             cx,
         );
+    }
+
+    /// The chat holds `count` messages: if new ones came while it showed the newest, or
+    /// it showed none yet, keep showing the newest. One who scrolled up to read is left
+    /// where they are.
+    fn follow_chat(&mut self, count: usize) {
+        if count > self.chat_count {
+            let (offset, max) = (self.chat_scroll.offset(), self.chat_scroll.max_offset());
+            if -offset.y >= max.y - px(2.) {
+                self.chat_scroll.scroll_to_bottom();
+            }
+        }
+        self.chat_count = count;
     }
 
     pub(super) fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -816,6 +836,7 @@ impl StageView {
                     })
                     .gap_1()
                     .overflow_y_scroll()
+                    .track_scroll(&self.chat_scroll)
                     .children(messages),
             )
             .child(

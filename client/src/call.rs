@@ -2,6 +2,7 @@
 //! Mute, the audio devices and Hang up.
 
 use crate::audio_route::AudioRoute;
+use crate::background;
 use crate::bridge::Node;
 use crate::cache::Cache;
 use crate::microphone;
@@ -83,6 +84,14 @@ impl CallView {
 
     pub fn set_state(&mut self, state: CallState, cx: &mut Context<Self>) {
         self.accepting = false;
+        // The microphone keeps recording off screen from the moment the call is placed
+        // (on screen, in time for a peer who answers while the app is off screen) or
+        // under way, until it ends.
+        match state {
+            CallState::Ringing | CallState::Active => background::set_call(&self.call_id, true, cx),
+            CallState::Ended | CallState::Failed => background::set_call(&self.call_id, false, cx),
+            CallState::Incoming => {}
+        }
         if state == CallState::Active && (self.state != CallState::Active || self._timer.is_none())
         {
             self.duration = 0;
@@ -498,5 +507,48 @@ mod tests {
         wait_until(cx, |cx| status(cx).as_deref() == Some("Incoming call"));
         cx.executor().advance_clock(END_DISPLAY);
         assert!(shows(window, "call-overlay", cx));
+    }
+
+    /// A call keeps the microphone recording off screen from its start (placed, or
+    /// answered) until it ends; an incoming call does not until it is answered.
+    #[gpui_kit::test]
+    fn a_call_keeps_the_microphone_until_it_ends(cx: &mut TestAppContext) {
+        use crate::background::tests::{RECORDING, record_how};
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let asked = record_how(cx);
+        let (_window, app) = open(cx, node.take_events());
+        let peer = pk("peer");
+        let emit = |call_id: &Id, state: CallState| {
+            node.emit(AppEvent::CallState(CallEvent {
+                call_id: call_id.clone(),
+                peer_pubkey: peer.clone(),
+                state,
+            }))
+        };
+        let shown = |state: CallState, cx: &mut TestAppContext| {
+            app.read_with(cx, |app, _| app.call())
+                .is_some_and(|call| call.read_with(cx, |call, _| call.state == state))
+        };
+
+        emit(&id("answered"), CallState::Incoming);
+        wait_until(cx, |cx| shown(CallState::Incoming, cx));
+        assert!(asked.borrow().is_empty());
+        emit(&id("answered"), CallState::Active);
+        wait_until(cx, |cx| shown(CallState::Active, cx));
+        assert_eq!(*asked.borrow(), [RECORDING]);
+        emit(&id("answered"), CallState::Ended);
+        wait_until(cx, |cx| shown(CallState::Ended, cx));
+        assert_eq!(*asked.borrow(), [RECORDING, None]);
+
+        asked.borrow_mut().clear();
+        emit(&id("placed"), CallState::Ringing);
+        wait_until(cx, |cx| shown(CallState::Ringing, cx));
+        emit(&id("placed"), CallState::Active);
+        wait_until(cx, |cx| shown(CallState::Active, cx));
+        emit(&id("placed"), CallState::Failed);
+        wait_until(cx, |cx| shown(CallState::Failed, cx));
+        assert_eq!(*asked.borrow(), [RECORDING, None]);
     }
 }

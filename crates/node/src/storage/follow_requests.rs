@@ -154,7 +154,7 @@ impl Storage {
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let result = sqlx::query(
-            "UPDATE follow_requests SET status='approved', decided_at=?2
+            "UPDATE follow_requests SET status='approved', decided_at=MAX(?2, decided_at + 1)
              WHERE pubkey=?1 AND status='pending' AND expires_at > ?2",
         )
         .bind(pubkey)
@@ -182,7 +182,7 @@ impl Storage {
     ) -> Result<Vec<Pubkey>, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let approved: Vec<Pubkey> = sqlx::query_scalar(
-            "UPDATE follow_requests SET status='approved', decided_at=?2
+            "UPDATE follow_requests SET status='approved', decided_at=MAX(?2, decided_at + 1)
              WHERE status='pending' AND expires_at > ?2
                AND pubkey IN (SELECT followee FROM social_graph
                    WHERE follower=?1 AND state='active' AND followed_at IS NOT NULL)
@@ -232,7 +232,7 @@ impl Storage {
                 (pubkey, timestamp, status, created_at, expires_at, decided_at)
              VALUES (?1, ?2, 'approved', ?3, ?4, ?3)
              ON CONFLICT(pubkey) DO UPDATE SET status='approved', timestamp=?2,
-                decided_at=MAX(decided_at, ?3)",
+                decided_at=MAX(?3, decided_at + 1)",
         )
         .bind(pubkey)
         .bind(timestamp as i64)
@@ -248,7 +248,7 @@ impl Storage {
     /// Deny the pending, unexpired request of `pubkey`.
     pub async fn deny_follow_request(&self, pubkey: &Pubkey, now: u64) -> Result<bool, AppError> {
         let result = sqlx::query(
-            "UPDATE follow_requests SET status='denied', decided_at=?2
+            "UPDATE follow_requests SET status='denied', decided_at=MAX(?2, decided_at + 1)
              WHERE pubkey=?1 AND status='pending' AND expires_at > ?2",
         )
         .bind(pubkey)
@@ -271,7 +271,8 @@ impl Storage {
     ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let revoked = sqlx::query(
-            "UPDATE follow_requests SET status='denied', decided_at=?2, expires_at=?3
+            "UPDATE follow_requests
+             SET status='denied', decided_at=MAX(?2, decided_at + 1), expires_at=?3
              WHERE pubkey=?1 AND status IN ('approved', 'pending')",
         )
         .bind(pubkey)
@@ -327,7 +328,7 @@ impl Storage {
         entries: &[FollowRequestEntry],
     ) -> Result<u32, AppError> {
         let now = protocol::now_millis();
-        let clamp = |t: u64| i64::try_from(t.min(now)).unwrap_or(i64::MAX);
+        let clamp = |t: u64| super::device_sync::stored_timestamp(t, now);
         let mut merged = 0u32;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         for entry in entries {

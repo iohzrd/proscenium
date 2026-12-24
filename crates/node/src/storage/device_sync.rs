@@ -1,7 +1,8 @@
 use crate::device_sync::LwwState;
 use crate::error::AppError;
 use protocol::{
-    BookmarkEntry, FollowEntry, FollowRequestEntry, Id, ModerationEntry, Pubkey, now_millis,
+    BookmarkEntry, FollowEntry, FollowRequestEntry, Id, MAX_TIMESTAMP_DRIFT_MS, ModerationEntry,
+    Pubkey, now_millis,
 };
 
 use super::Storage;
@@ -22,10 +23,16 @@ fn is_valid_bookmark_entry(entry: &BookmarkEntry) -> bool {
     is_lww_state(&entry.state)
 }
 
-/// Convert a remote timestamp for storage. A value later than `now` is replaced by `now`,
-/// so a device with a fast clock cannot store a row that outranks every later local change.
-fn stored_timestamp(remote: u64, now: u64) -> i64 {
-    i64::try_from(remote.min(now)).unwrap_or(i64::MAX)
+/// Convert a remote timestamp for storage. A value up to `MAX_TIMESTAMP_DRIFT_MS` after
+/// `now` is kept as it is: lowering it to `now` would let an older change on the receiver,
+/// sent back to the device with the fast clock, replace the newer change there, as when a
+/// follow made on a device a few minutes fast undid an unfollow made since on another. A
+/// later value is lowered to that limit, so a device with a clock far ahead cannot store a
+/// row that outranks every later change. A local change is stamped
+/// `MAX(now, last_changed_at + 1)`, above the stored value, so it replaces such a row all
+/// the same.
+pub(super) fn stored_timestamp(remote: u64, now: u64) -> i64 {
+    i64::try_from(remote.min(now.saturating_add(MAX_TIMESTAMP_DRIFT_MS))).unwrap_or(i64::MAX)
 }
 
 impl Storage {

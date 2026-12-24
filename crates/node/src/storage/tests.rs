@@ -2489,6 +2489,86 @@ async fn synced_messages_count_as_unread_only_if_incoming_and_unread() {
 }
 
 #[tokio::test]
+async fn synced_copies_bring_delivery_and_read_state_to_stored_messages() {
+    let s = test_storage().await;
+    let (me, bob, carol) = (pk("me"), pk("bob"), pk("carol"));
+    let conv = Storage::conversation_id(&me, &bob);
+    let copy = |message: &str, from: &Pubkey, to: &Pubkey, ts: u64| {
+        make_stored_message(&id(message), &conv, from, to, "x", ts)
+    };
+    // Own messages: m1 given up here, m2 still queued, m3 a copy another device sent
+    // before its delivery. Two unread messages of bob, and a read one of carol.
+    send_message(&s, &id("m1"), &bob, "one", 1000, 0).await;
+    s.fail_queued_dm(&id("m1"), &me).await.unwrap();
+    send_message(&s, &id("m2"), &bob, "two", 1100, 0).await;
+    assert!(
+        s.import_synced_dm(&bob, &copy("m3", &me, &bob, 2000), false)
+            .await
+            .unwrap()
+    );
+    assert!(receive_message(&s, &id("b1"), &bob, "hi", 1500).await);
+    assert!(receive_message(&s, &id("b2"), &bob, "there", 2500).await);
+    assert!(receive_message(&s, &id("c1"), &carol, "read", 3000).await);
+    s.mark_conversation_read(&carol, &me).await.unwrap();
+
+    // The undelivered own messages and the newest unread message of each conversation.
+    assert_eq!(
+        s.get_unsettled_dm_ids(&me, 10).await.unwrap(),
+        vec![id("b2"), id("m3"), id("m2"), id("m1")]
+    );
+    assert_eq!(
+        s.get_unsettled_dm_ids(&me, 1).await.unwrap(),
+        vec![id("b2")]
+    );
+
+    // Copies delivered on the other device clear the failed state and the queue entry.
+    for message in ["m1", "m2"] {
+        let mut delivered = copy(message, &me, &bob, 1000);
+        delivered.delivered = true;
+        let merged = s.merge_synced_dm_flags(&delivered).await.unwrap();
+        assert!(merged.delivered && !merged.read);
+        assert!(s.get_outbox_payload(&id(message)).await.unwrap().is_none());
+        // The same copy again changes nothing.
+        assert_eq!(
+            s.merge_synced_dm_flags(&delivered).await.unwrap(),
+            Default::default()
+        );
+    }
+    assert!(s.get_failed_dm_ids(&conv).await.unwrap().is_empty());
+
+    // A copy that names another sender changes nothing.
+    let mut forged = copy("m3", &bob, &me, 2000);
+    (forged.delivered, forged.read) = (true, true);
+    assert_eq!(
+        s.merge_synced_dm_flags(&forged).await.unwrap(),
+        Default::default()
+    );
+
+    // Bob's newest message read on the other device: the earlier one is read too, and
+    // the conversation has no unread message left.
+    let mut read = copy("b2", &bob, &me, 2500);
+    read.read = true;
+    let merged = s.merge_synced_dm_flags(&read).await.unwrap();
+    assert!(merged.read && !merged.delivered);
+    let unread = |convos: Vec<crate::types::ConversationMeta>| {
+        convos
+            .into_iter()
+            .find(|c| c.peer_pubkey == bob)
+            .map(|c| c.unread_count)
+    };
+    assert_eq!(unread(s.get_conversations().await.unwrap()), Some(0));
+
+    // Own m3 read by bob, as a read receipt on the other device told: m3 and the own
+    // messages before it are read.
+    let mut read = copy("m3", &me, &bob, 2000);
+    read.read = true;
+    assert!(s.merge_synced_dm_flags(&read).await.unwrap().read);
+    let messages = s.get_dm_messages(&conv, 10, None, None).await.unwrap();
+    assert!(messages.iter().all(|m| m.read));
+    assert!(s.get_unsettled_dm_ids(&me, 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_deleted_conversation_is_gone_and_its_messages_are_not_imported_again() {
     let s = test_storage().await;
     let me = pk("me");
@@ -4572,18 +4652,98 @@ async fn merge_follows_lww_skips_invalid_entries_and_limits_timestamps() {
     assert!(merged.is_empty());
     assert!(s.load_lww_state(&me).await.unwrap().follows.is_empty());
 
-    // A timestamp later than the local clock is stored as the local time, so a local
-    // change made afterwards has a greater `last_changed_at`.
+    // A timestamp further ahead of the local clock than `MAX_TIMESTAMP_DRIFT_MS` is
+    // stored as that limit, and a local change made afterwards is stamped above it.
     s.merge_follows_lww(&me, &[follow_entry(&followee, "active", u64::MAX)])
         .await
         .unwrap();
     let stored = s.load_lww_state(&me).await.unwrap().follows[0].last_changed_at;
-    assert!(stored <= now_millis());
-    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    assert!(stored <= now_millis() + protocol::MAX_TIMESTAMP_DRIFT_MS);
     s.unfollow(&me, &followee).await.unwrap();
     let lww = s.load_lww_state(&me).await.unwrap();
     assert_eq!(lww.follows[0].state, "removed");
     assert!(lww.follows[0].last_changed_at > stored);
+}
+
+#[tokio::test]
+async fn a_device_with_a_fast_clock_does_not_undo_a_later_change() {
+    let (a, b) = (test_storage().await, test_storage().await);
+    let (me, followee, requester) = (seeded_pk(1), seeded_pk(2), seeded_pk(3));
+    let post_id = Id::from([0xcd; 16]);
+    // Device B's clock is three minutes ahead: its changes carry stamps in A's future.
+    let ahead = now_millis() + 3 * 60 * 1000;
+    b.merge_follows_lww(&me, &[follow_entry(&followee, "active", ahead)])
+        .await
+        .unwrap();
+    b.merge_moderation_lww(&[moderation_entry(&followee, "mute", "active", ahead)])
+        .await
+        .unwrap();
+    b.merge_bookmarks_lww(&[bookmark_entry(&post_id, "active", ahead)])
+        .await
+        .unwrap();
+    b.merge_follow_requests(&me, &[request_entry(&requester, "approved", ahead)])
+        .await
+        .unwrap();
+
+    // A stores B's rows with their stamps, then reverses each of them.
+    let from_b = b.load_lww_state(&me).await.unwrap();
+    a.merge_follows_lww(&me, &from_b.follows).await.unwrap();
+    a.merge_moderation_lww(&from_b.moderation).await.unwrap();
+    a.merge_bookmarks_lww(&from_b.bookmarks).await.unwrap();
+    a.merge_follow_requests(&me, &from_b.follow_requests)
+        .await
+        .unwrap();
+    assert_eq!(
+        a.load_lww_state(&me).await.unwrap().follows[0].last_changed_at,
+        ahead
+    );
+    assert!(a.unfollow(&me, &followee).await.unwrap());
+    a.unmute_user(&followee).await.unwrap();
+    assert!(!a.toggle_bookmark(&post_id).await.unwrap());
+    assert!(
+        a.revoke_follower(&me, &requester, now_millis(), u64::MAX)
+            .await
+            .unwrap()
+    );
+
+    // B takes every change of A, and B's rows sent back do not undo them on A.
+    let from_a = a.load_lww_state(&me).await.unwrap();
+    assert_eq!(
+        b.merge_follows_lww(&me, &from_a.follows)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(b.merge_moderation_lww(&from_a.moderation).await.unwrap(), 1);
+    assert_eq!(b.merge_bookmarks_lww(&from_a.bookmarks).await.unwrap(), 1);
+    assert_eq!(
+        b.merge_follow_requests(&me, &from_a.follow_requests)
+            .await
+            .unwrap(),
+        1
+    );
+    let from_b = b.load_lww_state(&me).await.unwrap();
+    assert!(
+        a.merge_follows_lww(&me, &from_b.follows)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(a.merge_moderation_lww(&from_b.moderation).await.unwrap(), 0);
+    for storage in [&a, &b] {
+        assert!(!storage.is_following(&me, &followee).await.unwrap());
+        assert!(!storage.is_muted(&followee).await.unwrap());
+        assert!(!storage.is_bookmarked(&post_id).await.unwrap());
+        assert_eq!(
+            request_status(storage, &requester).await,
+            Some("denied".to_string())
+        );
+    }
+    assert_eq!(
+        from_b.digest(),
+        a.load_lww_state(&me).await.unwrap().digest()
+    );
 }
 
 #[tokio::test]

@@ -14,8 +14,9 @@ use protocol::{
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// Listener connections one node serves. The topology manager assigns at most this many
@@ -262,6 +263,37 @@ impl SenderTable {
     }
 }
 
+// ---- Host liveness ------------------------------------------------------
+
+/// Time without a sign of the host after which a node other than the host ends the stage:
+/// ten of the host's Presence heartbeats. A host whose device vanished, by a crash, a lost
+/// network or a closed app, sends no `End`, and its connections cannot close with
+/// `CLOSE_ENDED`; the audio pipelines would dial it forever.
+pub(super) const HOST_SILENCE_LIMIT: Duration = Duration::from_secs(150);
+
+/// When a node other than the host last had a sign of the host: an accepted control
+/// message whose actor is the host, verified audio of the host's mixed stream, received
+/// from the host or a relay, or an open speaker connection to the host. Shared with the
+/// audio pipelines, which record the latter two.
+#[derive(Clone)]
+pub(super) struct HostHeard(Arc<AtomicU64>);
+
+impl HostHeard {
+    pub(super) fn new(now_ms: u64) -> Self {
+        Self(Arc::new(AtomicU64::new(now_ms)))
+    }
+
+    pub(super) fn record(&self, now_ms: u64) {
+        self.0.fetch_max(now_ms, Ordering::Relaxed);
+    }
+
+    /// True if there was no sign of the host for `HOST_SILENCE_LIMIT` before `now_ms`.
+    pub(super) fn is_silent(&self, now_ms: u64) -> bool {
+        let limit = u64::try_from(HOST_SILENCE_LIMIT.as_millis()).unwrap_or(u64::MAX);
+        now_ms.saturating_sub(self.0.load(Ordering::Relaxed)) >= limit
+    }
+}
+
 // ---- Participant tracking -----------------------------------------------
 
 /// Live participant entry, created by a verified `Presence` and keyed by master pubkey.
@@ -493,6 +525,8 @@ pub(crate) struct ActiveStage {
     /// Highest checkpoint sequence number verified in this session. A stream whose
     /// checkpoints are not above it is rejected as a replay.
     pub(super) checkpoint_floor: Arc<AtomicU64>,
+    /// When this node last had a sign of the host. Not read on the host.
+    pub(super) host_heard: HostHeard,
 }
 
 #[cfg(test)]
@@ -512,6 +546,21 @@ mod tests {
         // The next window shows as many again.
         let later = start + CHAT_WINDOW;
         assert_eq!(shown(&mut participant.chats, later), MAX_CHATS);
+    }
+
+    #[test]
+    fn the_host_is_silent_only_after_the_limit_without_any_sign() {
+        let limit = u64::try_from(HOST_SILENCE_LIMIT.as_millis()).unwrap();
+        let heard = HostHeard::new(1_000);
+        assert!(!heard.is_silent(1_000 + limit - 1));
+        assert!(heard.is_silent(1_000 + limit));
+        // A sign recorded by a pipeline, through a clone, counts for the actor.
+        heard.clone().record(5_000);
+        assert!(!heard.is_silent(1_000 + limit));
+        assert!(heard.is_silent(5_000 + limit));
+        // An earlier time recorded late does not move it back.
+        heard.record(2_000);
+        assert!(!heard.is_silent(5_000 + limit - 1));
     }
 
     fn roles() -> RoomRoles {

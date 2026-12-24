@@ -166,6 +166,7 @@ pub mod notifications;
 pub mod permissions;
 pub mod platform;
 pub mod platform_view;
+pub mod sensitive;
 mod text_input;
 pub mod text_system;
 pub mod window;

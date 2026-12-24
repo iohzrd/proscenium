@@ -25,6 +25,10 @@
 //! `MAX_DEVICE_SYNC_DM_IDS`, and the deletions of own interactions among the sender's
 //! newest `MAX_SYNC_TOMBSTONES`, whose ids the receiver's vector does not list.
 //!
+//! A vector leaves out the ids of messages whose delivered or read state may have changed
+//! on the other device (`MAX_UNSETTLED_DM_IDS`), so the other device sends its copies
+//! again and the receiver takes their flags (`Storage::merge_synced_dm_flags`).
+//!
 //! After the exchange, each side fetches the own posts, interactions and post deletions
 //! of the other side with the sync protocol (`crate::sync::sync_from_own_device`).
 
@@ -63,6 +67,15 @@ const MAX_SYNC_ITEMS: usize = 200_000;
 const LWW_BATCH_SIZE: usize = 500;
 /// Direct messages per frame. One message is at most about 64 KiB.
 const DM_BATCH_SIZE: usize = 100;
+/// Messages a vector leaves out of `dm_ids` although they are stored, newest first:
+/// those whose delivered or read state the other device may have advanced
+/// (`Storage::get_unsettled_dm_ids`). A message is copied to another device with the state
+/// it has then, and an id the receiver lists is never sent again, so without this an own
+/// message copied before its delivery would stay undelivered there. The other device sends
+/// each of them it holds at every sync while it stays unsettled, which bounds the cost:
+/// usually the few messages still in the outbox and a message per unread conversation,
+/// at most this many when own messages never reach their recipient.
+const MAX_UNSETTLED_DM_IDS: usize = 200;
 /// Tombstones per frame.
 const TOMBSTONE_BATCH_SIZE: usize = 1_000;
 /// Device lists of followed users per frame. One list is at most
@@ -134,6 +147,14 @@ pub struct DeviceSyncStats {
     pub local_removed_by: Option<String>,
     /// Direct messages stored for the first time, by the other user of the conversation.
     pub dms_imported: BTreeMap<Pubkey, Vec<StoredMessage>>,
+    /// Own messages that the other device's copies marked delivered.
+    pub dms_delivered: Vec<Id>,
+    /// Own messages that the other device's copies marked read, each with the earlier
+    /// own messages of its conversation.
+    pub dms_read: Vec<Id>,
+    /// The other users of the conversations whose messages the other device's copies
+    /// marked read.
+    pub conversations_read: BTreeSet<Pubkey>,
     /// Own interactions deleted by tombstones from the other device.
     pub interactions_removed: u32,
     /// The other users of the conversations that the other device's deletions deleted
@@ -229,12 +250,20 @@ impl DeviceSync<'_> {
     async fn local_state(&self) -> Result<(Pubkey, LwwState, DeviceSyncVector), AppError> {
         let master_pubkey = self.identity.read().await.master_pubkey.clone();
         let lww = self.storage.load_lww_state(&master_pubkey).await?;
+        let unsettled: HashSet<Id> = self
+            .storage
+            .get_unsettled_dm_ids(&master_pubkey, MAX_UNSETTLED_DM_IDS)
+            .await?
+            .into_iter()
+            .collect();
+        let mut dm_ids = self
+            .storage
+            .get_newest_dm_ids(MAX_DEVICE_SYNC_DM_IDS)
+            .await?;
+        dm_ids.retain(|id| !unsettled.contains(id));
         let vector = DeviceSyncVector {
             lww_digest: lww.digest(),
-            dm_ids: self
-                .storage
-                .get_newest_dm_ids(MAX_DEVICE_SYNC_DM_IDS)
-                .await?,
+            dm_ids,
             interaction_tombstone_ids: self
                 .storage
                 .get_interaction_tombstone_ids(&master_pubkey, MAX_SYNC_TOMBSTONES)
@@ -384,7 +413,8 @@ impl DeviceSync<'_> {
 
     /// Read data frames until the zero-length frame and store their content.
     ///
-    /// A direct message is stored only if `own_dm_peer` accepts it; an interaction
+    /// A direct message is stored only if `own_dm_peer` accepts it; of a message that is
+    /// stored already, the delivered and read flags are taken; an interaction
     /// tombstone only if its id is valid; a device list only if it verifies and its user is
     /// followed (it is cached as received from no device, so it maps no NodeId). At most
     /// `MAX_SYNC_FRAMES` frames and `MAX_SYNC_ITEMS` items are accepted.
@@ -475,6 +505,16 @@ impl DeviceSync<'_> {
                         {
                             let peer = peer.clone();
                             stats.dms_imported.entry(peer).or_default().push(message);
+                            continue;
+                        }
+                        let merged = self.storage.merge_synced_dm_flags(&message).await?;
+                        if merged.delivered {
+                            stats.dms_delivered.push(message.id.clone());
+                        }
+                        if merged.read && incoming {
+                            stats.conversations_read.insert(peer.clone());
+                        } else if merged.read {
+                            stats.dms_read.push(message.id.clone());
                         }
                     }
                 }
@@ -612,13 +652,19 @@ impl DeviceSync<'_> {
 /// requests were merged, a Private user's pending requests of followed users are approved
 /// (`approve_followed_requests`). Emits `AppEvent::FeedUpdated` if interactions or posts
 /// were removed, `AppEvent::DmSynced` for each conversation with imported or deleted
-/// direct messages (without messages for a deletion), and `AppEvent::LinkedDevicesChanged` and broadcasts the device announcement
-/// if devices were added or removed.
+/// direct messages or with messages marked read (without messages for a deletion or a
+/// read), `AppEvent::DmDelivered` and `AppEvent::DmRead` for own messages marked
+/// delivered or read, as their receipts do, and `AppEvent::LinkedDevicesChanged` and
+/// broadcasts the device announcement if devices were added or removed.
+///
+/// If devices were added, a device sync with every other device but `remote`, the device
+/// of this exchange, starts at once (`sync_other_devices`).
 async fn after_sync(
     storage: &Storage,
     identity: &SharedIdentity,
     gossip: &GossipService,
     host: &Host,
+    remote: &Pubkey,
     stats: &DeviceSyncStats,
 ) {
     if !stats.followed.is_empty() || stats.follow_requests_merged > 0 {
@@ -649,14 +695,27 @@ async fn after_sync(
             messages: messages.clone(),
         });
     }
-    for peer in &stats.dms_deleted {
+    for peer in stats.dms_deleted.union(&stats.conversations_read) {
         host.emit(AppEvent::DmSynced {
             peer: peer.clone(),
             messages: Vec::new(),
         });
     }
+    for message_id in &stats.dms_delivered {
+        host.emit(AppEvent::DmDelivered {
+            message_id: message_id.clone(),
+        });
+    }
+    for message_id in &stats.dms_read {
+        host.emit(AppEvent::DmRead {
+            message_id: message_id.clone(),
+        });
+    }
     if stats.devices_added == 0 && stats.devices_removed == 0 {
         return;
+    }
+    if stats.devices_added > 0 {
+        sync_other_devices(host, remote);
     }
     host.emit(AppEvent::LinkedDevicesChanged);
     match build_own_announcement(storage, identity).await {
@@ -700,9 +759,12 @@ async fn approve_followed_requests(storage: &Storage, identity: &SharedIdentity)
 
 fn log_stats(role: &str, node_id: &Pubkey, stats: &DeviceSyncStats) {
     log::info!(
-        "[device-sync] {role} sync with {}: dms={}, interactions removed={}, rejected={}, followed={}, unfollowed={}, moderation={}, bookmarks={}, follow requests={}, devices added={}, devices removed={}",
+        "[device-sync] {role} sync with {}: dms={}, dms delivered={}, dms read={}, conversations read={}, interactions removed={}, rejected={}, followed={}, unfollowed={}, moderation={}, bookmarks={}, follow requests={}, devices added={}, devices removed={}",
         short_id(node_id),
         stats.dms_imported.values().map(Vec::len).sum::<usize>(),
+        stats.dms_delivered.len(),
+        stats.dms_read.len(),
+        stats.conversations_read.len(),
         stats.interactions_removed,
         stats.rejected,
         stats.followed.len(),
@@ -791,7 +853,7 @@ pub async fn handle_device_sync(
         Ok(stats) => {
             log_stats("served", &remote, &stats);
             record_synced(storage, &remote).await;
-            after_sync(storage, identity, gossip, host, &stats).await;
+            after_sync(storage, identity, gossip, host, &remote, &stats).await;
             // The requester closes the connection after its last frame was acknowledged.
             let _ = tokio::time::timeout(STEP_TIMEOUT, conn.closed()).await;
             fetch_own_content(gossip, storage, identity, host, conn.remote_id()).await;
@@ -863,6 +925,33 @@ pub async fn sync_devices_due(state: &AppState) {
     }
 }
 
+/// Start a device sync with every other device but `except`, on its own task.
+///
+/// A device refuses a device of the own identity that it does not store until a list from
+/// a stored device names it, and the device that linked it may be gone before the
+/// periodic sync would pass it on, so a sync that stores new devices passes them on at
+/// once. A sync of this round that stores still other devices starts the next round;
+/// once every reachable device stores them, none does.
+fn sync_other_devices(host: &Host, except: &Pubkey) {
+    let Some(state) = host.state() else {
+        return;
+    };
+    let except = except.clone();
+    tokio::spawn(async move {
+        match other_devices_except(&state.storage, &except).await {
+            Ok(ids) => sync_devices(&state, &ids).await,
+            Err(e) => log::error!("[device-sync] failed to get device list: {e}"),
+        }
+    });
+}
+
+/// The NodeIds of the other devices in the `linked_devices` table, without `except`.
+async fn other_devices_except(storage: &Storage, except: &Pubkey) -> Result<Vec<Pubkey>, AppError> {
+    let mut ids = storage.get_other_device_node_ids().await?;
+    ids.retain(|id| id != except);
+    Ok(ids)
+}
+
 async fn sync_devices(state: &AppState, device_ids: &[Pubkey]) {
     if device_ids.is_empty() {
         return;
@@ -900,6 +989,7 @@ async fn sync_devices(state: &AppState, device_ids: &[Pubkey]) {
                     &state.identity,
                     &gossip,
                     &state.host,
+                    node_id,
                     &stats,
                 )
                 .await;
@@ -1276,6 +1366,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delivery_and_read_state_reach_the_other_device() {
+        let master = [1u8; 32];
+        let (seed_a, seed_b) = (51u8, 52u8);
+        let id_a = shared_identity(master, seed_a);
+        let id_b = shared_identity(master, seed_b);
+        let me = id_a.read().await.master_pubkey.clone();
+        let peer = Pubkey::from(SecretKey::from_bytes(&[2u8; 32]).public());
+        let conversation = Storage::conversation_id(&me, &peer);
+        let a = device_storage(seed_a, &[seed_b]).await;
+        let b = device_storage(seed_b, &[seed_a]).await;
+
+        // B queued a message while the peer was offline, and received one; A copies both
+        // as they are.
+        let mut sent = dm(&me, &peer, &me, &peer, "sent while offline");
+        sent.delivered = false;
+        b.insert_outgoing_dm(&sent, "sent", "{}", 0).await.unwrap();
+        let received = dm(&me, &peer, &peer, &me, "hello");
+        assert_eq!(
+            b.receive_dm_message(&peer, &received, "hello")
+                .await
+                .unwrap(),
+            crate::storage::ReceivedDm::Stored
+        );
+        let sync = || {
+            run_sync(
+                (seed_a, a.clone(), id_a.clone()),
+                (seed_b, b.clone(), id_b.clone()),
+            )
+        };
+        let (stats_b, stats_a) = sync().await;
+        let (stats_b, stats_a) = (stats_b.expect("requester"), stats_a.expect("responder"));
+        assert_eq!(stats_a.dms_imported[&peer].len(), 2);
+        assert!(stats_b.dms_imported.is_empty());
+
+        // B delivers its message later; the user reads the conversation on A.
+        assert!(
+            b.mark_dm_delivered(&conversation, &me, &sent.id)
+                .await
+                .unwrap()
+        );
+        a.mark_conversation_read(&peer, &me).await.unwrap();
+
+        // Each device takes the state the other one advanced.
+        let (stats_b, stats_a) = sync().await;
+        let (stats_b, stats_a) = (stats_b.expect("requester"), stats_a.expect("responder"));
+        assert_eq!(stats_a.dms_delivered, vec![sent.id.clone()]);
+        assert!(stats_b.conversations_read.contains(&peer));
+        assert!(stats_a.dms_imported.is_empty() && stats_b.dms_imported.is_empty());
+        for storage in [&a, &b] {
+            let messages = storage
+                .get_dm_messages(&conversation, 10, None, None)
+                .await
+                .unwrap();
+            let state = |id: &Id| {
+                let m = messages.iter().find(|m| m.id == *id).unwrap();
+                (m.delivered, m.read)
+            };
+            assert_eq!(state(&sent.id), (true, false));
+            assert_eq!(state(&received.id), (true, true));
+            assert_eq!(
+                storage.get_conversations().await.unwrap()[0].unread_count,
+                0
+            );
+        }
+
+        // Settled messages are listed in the vectors again, so none is sent.
+        let (master_pubkey, _, vector) = DeviceSync {
+            storage: &a,
+            identity: &id_a,
+        }
+        .local_state()
+        .await
+        .unwrap();
+        assert_eq!(master_pubkey, me);
+        assert_eq!(vector.dm_ids.len(), 2);
+        let (stats_b, stats_a) = sync().await;
+        let (stats_b, stats_a) = (stats_b.expect("requester"), stats_a.expect("responder"));
+        for stats in [&stats_a, &stats_b] {
+            assert!(stats.dms_delivered.is_empty() && stats.dms_read.is_empty());
+            assert!(stats.conversations_read.is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn removal_reaches_other_devices_and_the_removed_device() {
         let master = [1u8; 32];
         let (seed_a, seed_b, seed_c) = (31u8, 32u8, 33u8);
@@ -1328,6 +1502,57 @@ mod tests {
         assert!(stats_c.expect("responder").local_removed_by.is_some());
         // C stored nothing of the lists that removed it.
         assert!(c.get_removed_device_ids().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_newly_linked_device_is_passed_on_to_the_other_devices() {
+        let master = [1u8; 32];
+        let (seed_a, seed_b, seed_n) = (61u8, 62u8, 63u8);
+        let (id_a, id_b, id_n) = (
+            shared_identity(master, seed_a),
+            shared_identity(master, seed_b),
+            shared_identity(master, seed_n),
+        );
+        // A linked N while B was away; N holds the devices A listed.
+        let a = device_storage(seed_a, &[seed_b]).await;
+        let b = device_storage(seed_b, &[seed_a]).await;
+        let n = device_storage(seed_n, &[seed_a, seed_b]).await;
+        a.record_pending_link(&node_id(seed_n), now_millis())
+            .await
+            .unwrap();
+
+        // B refuses N, which no device it stores has listed yet.
+        let (stats_n, stats_b) = run_sync(
+            (seed_b, b.clone(), id_b.clone()),
+            (seed_n, n.clone(), id_n.clone()),
+        )
+        .await;
+        assert!(stats_n.is_err() && stats_b.is_err());
+
+        // N's first sync stores it on A, which then syncs with its other devices but N.
+        let (stats_n, stats_a) = run_sync(
+            (seed_a, a.clone(), id_a.clone()),
+            (seed_n, n.clone(), id_n.clone()),
+        )
+        .await;
+        stats_n.expect("requester");
+        assert_eq!(stats_a.expect("responder").devices_added, 1);
+        assert_eq!(
+            other_devices_except(&a, &node_id(seed_n)).await.unwrap(),
+            vec![node_id(seed_b)]
+        );
+        let (stats_a, stats_b) = run_sync(
+            (seed_b, b.clone(), id_b.clone()),
+            (seed_a, a.clone(), id_a.clone()),
+        )
+        .await;
+        stats_a.expect("requester");
+        assert_eq!(stats_b.expect("responder").devices_added, 1);
+
+        // B now accepts N, whatever becomes of A.
+        let (stats_n, stats_b) = run_sync((seed_b, b, id_b), (seed_n, n, id_n)).await;
+        stats_n.expect("requester");
+        assert_eq!(stats_b.expect("responder").devices_added, 0);
     }
 
     /// A list of the identity `master` with the devices `devices` and the removed NodeIds

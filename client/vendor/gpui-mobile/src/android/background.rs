@@ -9,8 +9,16 @@
 //! shows an ongoing notification for it, and lets the CPU sleep while the screen is off,
 //! which data arriving from the network ends.
 //!
-//! The app's manifest has to declare the service with a `foregroundServiceType` and hold
-//! the matching `FOREGROUND_SERVICE` permissions.
+//! From Android 11 a process off screen records only silence, unless a foreground service
+//! of the microphone type runs that entered the foreground while the app was on screen.
+//! `start` with `microphone` adds that type for as long as the app records off screen (a
+//! call), and `start` without it removes it again. Where Android refuses the type (from
+//! Android 14 without the `RECORD_AUDIO` permission, or while the app is off screen) the
+//! service runs without it.
+//!
+//! The app's manifest has to declare the service with a `foregroundServiceType` that
+//! includes `microphone`, and hold the matching `FOREGROUND_SERVICE` permissions
+//! (`FOREGROUND_SERVICE_MICROPHONE` among them).
 
 use super::jni::{self as jni_helpers, JniExt};
 use jni::objects::JValue;
@@ -18,9 +26,11 @@ use jni::objects::JValue;
 const SERVICE_CLASS: &str = "dev.gpui.mobile.GpuiBackgroundService";
 
 /// Start the service, or change the texts of its notification if it runs: `title` and
-/// `text`, in the notification channel the system settings list as `channel`. Android
-/// allows the start only while the app is on screen.
-pub fn start(channel: &str, title: &str, text: &str) -> Result<(), String> {
+/// `text`, in the notification channel the system settings list as `channel`. With
+/// `microphone` the service also keeps the microphone recording while the app is off
+/// screen. Android allows the start, and adding the microphone, only while the app is on
+/// screen; a running service changes off screen too, as far as Android allows.
+pub fn start(channel: &str, title: &str, text: &str, microphone: bool) -> Result<(), String> {
     jni_helpers::with_env(|env| {
         let activity = jni_helpers::activity(env)?;
         let class = jni_helpers::find_app_class(env, SERVICE_CLASS)?;
@@ -31,13 +41,14 @@ pub fn start(channel: &str, title: &str, text: &str) -> Result<(), String> {
             &class,
             jni::jni_str!("start"),
             jni::jni_sig!(
-                "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
+                "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V"
             ),
             &[
                 JValue::Object(&activity),
                 JValue::Object(&channel),
                 JValue::Object(&title),
                 JValue::Object(&text),
+                JValue::Bool(microphone),
             ],
         )
         .map_err(|e| {

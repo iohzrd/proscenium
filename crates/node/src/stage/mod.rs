@@ -159,9 +159,11 @@ impl StageActor {
                 self.finish(outcome);
             }
             StageCommand::SweepPresence => {
-                if let Some(stage) = self.active.as_mut() {
-                    stage.sweep_presence().await;
-                }
+                let outcome = match self.active.as_mut() {
+                    Some(stage) => stage.sweep_presence().await,
+                    None => Outcome::Continue,
+                };
+                self.finish(outcome);
             }
             StageCommand::HostTick => {
                 if let Some(stage) = self.active.as_mut() {
