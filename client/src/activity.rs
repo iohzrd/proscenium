@@ -853,9 +853,14 @@ mod tests {
             &format!("unread-{}", mentioned.id),
             cx
         ));
-        // The card shows no Reply or Quote.
+        // The card shows no Reply, and its menu no Quote.
         assert!(!row_shows(window, &like, &format!("reply-{}", post.id), cx));
-        assert!(!row_shows(window, &like, &format!("quote-{}", post.id), cx));
+        click(window, &format!("more-{}", post.id), cx);
+        cx.run_until_parked();
+        assert!(shows(window, &format!("link-{}", post.id), cx));
+        assert!(!shows(window, &format!("quote-{}", post.id), cx));
+        click(window, &format!("more-{}", post.id), cx);
+        cx.run_until_parked();
 
         // The window is not active, so nothing is read yet.
         cx.run_until_parked();

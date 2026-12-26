@@ -471,7 +471,13 @@ mod tests {
         });
         assert!(shows(window, &part("text"), cx));
         assert!(shows(window, &part("bookmark"), cx));
-        for gone in ["like", "reply", "repost", "quote"] {
+        for gone in ["like", "reply", "repost"] {
+            assert!(!shows(window, &part(gone), cx), "{gone}");
+        }
+        // Its menu has only Remove.
+        click(window, &part("more"), cx);
+        cx.run_until_parked();
+        for gone in ["quote", "link", "report"] {
             assert!(!shows(window, &part(gone), cx), "{gone}");
         }
 

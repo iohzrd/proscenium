@@ -1631,6 +1631,12 @@ pub mod tests {
             .expect("app window");
     }
 
+    /// Open the menu of the other actions of the post `card`.
+    pub fn open_menu(window: AnyWindowHandle, card: &Id, cx: &mut TestAppContext) {
+        click(window, &format!("more-{card}"), cx);
+        cx.run_until_parked();
+    }
+
     /// A status with or without a relay connection.
     fn status(has_relay: bool) -> NodeStatus {
         NodeStatus {
@@ -1970,7 +1976,12 @@ pub mod tests {
         );
         wait_until(cx, |cx| shows(window, &like, cx));
         assert_eq!(state(cx), Some((0, 0, false, false)));
+        // The menu of someone else's post has Copy link, not Delete.
+        open_menu(window, &post.id, cx);
+        assert!(shows(window, &format!("link-{}", post.id), cx));
         assert!(!shows(window, &format!("delete-{}", post.id), cx));
+        open_menu(window, &post.id, cx);
+        assert!(!shows(window, &format!("link-{}", post.id), cx));
 
         click(window, &like, cx);
         wait_until(cx, |cx| state(cx) == Some((1, 0, false, false)));
@@ -2085,6 +2096,7 @@ pub mod tests {
         });
 
         // A quote shows the quoted post below its text.
+        open_menu(window, &post.id, cx);
         click(window, &quote, cx);
         cx.run_until_parked();
         assert!(matches!(composer(cx), Some(ComposeTarget::Quote { .. })));
@@ -2101,6 +2113,7 @@ pub mod tests {
         });
 
         // A quote without text is a repost, which shows the post reposted.
+        open_menu(window, &post.id, cx);
         click(window, &quote, cx);
         cx.run_until_parked();
         act(cx, &|window, cx| window.press("enter", cx));
@@ -2122,8 +2135,9 @@ pub mod tests {
             .run(|state| async move { api::create_post(&state, api::NewPost::text("Oops")).await });
         let (window, _app) = open(cx, node.take_events());
         let (author, delete) = (format!("author-{}", post.id), format!("delete-{}", post.id));
-        wait_until(cx, |cx| shows(window, &delete, cx));
+        wait_until(cx, |cx| shows(window, &format!("more-{}", post.id), cx));
 
+        open_menu(window, &post.id, cx);
         click(window, &delete, cx);
         cx.run_until_parked();
         assert!(cx.has_pending_prompt());
@@ -2131,6 +2145,7 @@ pub mod tests {
         cx.run_until_parked();
         assert!(shows(window, &author, cx));
 
+        open_menu(window, &post.id, cx);
         click(window, &delete, cx);
         cx.run_until_parked();
         cx.simulate_prompt_answer("Delete");
@@ -2140,8 +2155,59 @@ pub mod tests {
         assert!(stored.is_none());
     }
 
-    /// In a phone-width window, every action of an own post, the longest action row,
-    /// ends inside the card's padding, and no two actions overlap.
+    /// A tap on a post opens its thread. A tap on one of its actions does not, nor does a
+    /// press that moves, as one selecting its text does.
+    #[gpui_kit::test]
+    fn a_tap_on_a_post_opens_its_thread(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let post =
+            node.run(
+                |state| async move { api::create_post(&state, api::NewPost::text("Hello")).await },
+            );
+        let (window, app) = open(cx, node.take_events());
+        let opened = |cx: &mut TestAppContext| {
+            app.read_with(cx, |app, cx| app.thread().map(|t| t.read(cx).id().clone()))
+        };
+        let (text, like) = (format!("text-{}", post.id), format!("like-{}", post.id));
+        wait_until(cx, |cx| shows(window, &like, cx));
+
+        click(window, &like, cx);
+        open_menu(window, &post.id, cx);
+        open_menu(window, &post.id, cx);
+        assert_eq!(opened(cx), None);
+        // A tap on the post while its menu is open only closes the menu.
+        open_menu(window, &post.id, cx);
+        assert!(shows(window, &format!("link-{}", post.id), cx));
+        click(window, &text, cx);
+        cx.run_until_parked();
+        assert!(!shows(window, &format!("link-{}", post.id), cx));
+        assert_eq!(opened(cx), None);
+
+        let center = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .find(SharedString::from(text.clone()))
+                    .bounds()
+                    .center()
+            })
+            .expect("app window");
+        cx.update_window(window, |_, window, cx| {
+            window.drag(center, center + point(px(40.), px(0.)), cx)
+        })
+        .expect("app window");
+        cx.run_until_parked();
+        assert_eq!(opened(cx), None);
+
+        click(window, &text, cx);
+        cx.run_until_parked();
+        assert_eq!(opened(cx), Some(post.id.clone()));
+    }
+
+    /// In a phone-width window, every action of an own post ends inside the card's
+    /// padding, no two overlap, and each is tall enough for a finger.
     #[gpui_kit::test]
     fn a_narrow_window_shows_every_post_action(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -2151,9 +2217,9 @@ pub mod tests {
             .run(|state| async move { api::create_post(&state, api::NewPost::text("Mine")).await });
         let width = px(360.);
         let (window, _app) = open_sized(cx, node.take_events(), size(width, px(700.)));
-        let ids = ["like", "reply", "repost", "quote", "bookmark", "delete"]
+        let ids = ["reply", "repost", "like", "bookmark", "more"]
             .map(|action| SharedString::from(format!("{action}-{}", post.id)));
-        wait_until(cx, |cx| shows(window, &ids[5], cx));
+        wait_until(cx, |cx| shows(window, &ids[4], cx));
         let bounds = cx
             .update_window(window, |_, window, cx| {
                 window.render_frame(cx);
@@ -2166,6 +2232,7 @@ pub mod tests {
                 bounds.right() <= right,
                 "{id}: {bounds:?}, right edge {right:?}"
             );
+            assert!(bounds.size.height >= px(32.), "{id}: {bounds:?}");
         }
         for pair in bounds.windows(2) {
             assert!(!pair[0].intersects(&pair[1]), "{pair:?}");

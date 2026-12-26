@@ -499,6 +499,8 @@ impl PostList {
                         .text_sm()
                         .cursor_pointer()
                         .hover(|style| style.bg(theme.secondary_hover))
+                        // Over the posts, which open their thread when pressed.
+                        .occlude()
                         .child(tr!("Top"))
                         .on_click(cx.listener(|this: &mut V, _, _, cx| {
                             this.posts_mut().scroll_to_top();

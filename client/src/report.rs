@@ -475,15 +475,23 @@ mod tests {
         let profile = bea.clone();
         cx.update(|cx| crate::app::open_profile(profile, cx));
         let report_post = format!("report-{}", post.id);
-        wait_until(cx, |cx| shows(window, &format!("link-{}", post.id), cx));
+        let more = format!("more-{}", post.id);
+        wait_until(cx, |cx| shows(window, &more, cx));
         assert!(!shows(window, "report-user", cx));
+        click(window, &more, cx);
+        cx.run_until_parked();
+        assert!(shows(window, &format!("link-{}", post.id), cx));
         assert!(!shows(window, &report_post, cx));
+        click(window, &more, cx);
+        cx.run_until_parked();
 
         // With a server, both are.
         let url = server.url().to_string();
         node.run(move |state| async move { api::add_server(&state, url).await });
         cache.update(cx, |cache, cx| cache.reload_reporting(cx));
         wait_until(cx, |cx| shows(window, "report-user", cx));
+        click(window, &more, cx);
+        cx.run_until_parked();
         assert!(shows(window, &report_post, cx));
 
         // A report needs a reason, and says where it goes.

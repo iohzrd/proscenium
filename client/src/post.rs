@@ -11,16 +11,19 @@ use crate::util::{
 };
 use gpui_kit::assets;
 use gpui_kit::component::avatar::Avatar;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, PromptLevel, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt, Window, div, hsla, img, prelude::*, rems, size,
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, PromptLevel, SharedString, StatefulInteractiveElement, Styled, TestSupportExt,
+    Window, div, hsla, img, prelude::*, px, rems, size,
 };
 use node::api;
 use protocol::{BlobHash, Id, MediaAttachment, Post, Poster, Pubkey, short_id};
+use std::rc::Rc;
 
 /// Characters of a replied-to post shown above the reply.
 const REPLY_PREVIEW_CHARS: usize = 100;
@@ -46,7 +49,10 @@ pub fn author(id: impl Into<ElementId>, pubkey: &Pubkey, cache: &Cache) -> impl 
         .items_center()
         .min_w_0()
         .cursor_pointer()
-        .on_click(move |_, _, cx| open_profile(target.clone(), cx))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            open_profile(target.clone(), cx)
+        })
         .child(avatar(cache, pubkey).scaled(Size::Small).flex_shrink_0())
         .child(
             div()
@@ -64,6 +70,8 @@ pub fn body(id: impl Into<ElementId>, text: &str, cache: &Cache) -> TextView {
     TextView::markdown(id, markdown)
         .selectable(true)
         .on_link_click(|url, _, _, cx| {
+            // Not a press on the post around the text, which opens its thread.
+            cx.stop_propagation();
             if let Some(pubkey) = mention_link_pubkey(url) {
                 open_profile(pubkey, cx);
             } else if url.starts_with("https://") || url.starts_with("http://") {
@@ -101,7 +109,7 @@ pub fn post_card(
     reply_context: bool,
     show_author: bool,
     cx: &App,
-) -> Div {
+) -> impl IntoElement {
     let theme = cx.theme();
     let data = cache.read(cx);
     let repost = is_repost(post);
@@ -146,7 +154,10 @@ pub fn post_card(
                 .hover(|style| style.underline())
                 .tooltip(date_time_tooltip(shown.timestamp))
                 .child(time_ago(shown.timestamp, cx))
-                .on_click(move |_, _, cx| open_thread(id.clone(), cx))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    open_thread(id.clone(), cx)
+                })
         });
 
     let mut card = v_flex()
@@ -208,12 +219,20 @@ pub fn post_card(
     }
     if !shown.media.is_empty() {
         card = card.child(
-            h_flex().flex_wrap().gap_2().children(
-                shown
-                    .media
-                    .iter()
-                    .map(|attachment| attachment_view(attachment, cache, cx)),
-            ),
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                // A press on the attachments, which have their own buttons, is not one
+                // on the post.
+                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation()
+                })
+                .children(
+                    shown
+                        .media
+                        .iter()
+                        .map(|attachment| attachment_view(attachment, cache, cx)),
+                ),
         );
     }
     if let Some(quoted) = quoted.filter(|_| !repost) {
@@ -237,11 +256,35 @@ pub fn post_card(
                 .child(tr!("Quoted post unavailable"))
                 .on_click({
                     let id = id.clone();
-                    move |_, _, cx| open_thread(id.clone(), cx)
+                    move |_, _, cx| {
+                        cx.stop_propagation();
+                        open_thread(id.clone(), cx)
+                    }
                 }),
         );
     }
-    card.children(post_actions(post, shown, cache, actions, cx))
+    // A tap anywhere else on the post opens it with its replies; a press that moved,
+    // selecting text or scrolling the list, does not.
+    let open = shown.id.clone();
+    card.id(SharedString::from(format!("card-{}", post.id)))
+        .hover(|card| card.bg(theme.secondary.opacity(0.4)))
+        .on_click(move |event, _, cx| {
+            if let ClickEvent::Mouse(click) = event {
+                let moved = click.up.position - click.down.position;
+                if moved.x.abs() > px(8.) || moved.y.abs() > px(8.) {
+                    return;
+                }
+                // A press outside a post's open menu only closes it.
+                if cx.try_global::<MenuClosedAt>().and_then(|at| at.0) == Some(click.down.position)
+                {
+                    cx.set_global(MenuClosedAt(None));
+                    return;
+                }
+            }
+            open_thread(open.clone(), cx)
+        })
+        .children(post_actions(post, shown, cache, actions, cx))
+        .test_support()
 }
 
 /// Delete the user's post `id` once the user confirms, or with `kept` remove from this
@@ -335,7 +378,10 @@ fn reply_context_line(card: &Id, parent: &Id, cache: &Cache, cx: &App) -> impl I
         .cursor_pointer()
         .hover(|style| style.text_color(theme.foreground))
         .child(line)
-        .on_click(move |_, _, cx| open_thread(parent.clone(), cx))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            open_thread(parent.clone(), cx)
+        })
 }
 
 /// The post quoted by the list entry `card`: its author and the start of its text.
@@ -346,7 +392,10 @@ fn quoted_post(card: &Id, post: &Post, cache: &Cache, cx: &App) -> impl IntoElem
         .id(SharedString::from(format!("quoted-{card}")))
         .test_support()
         .cursor_pointer()
-        .on_click(move |_, _, cx| open_thread(id.clone(), cx))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            open_thread(id.clone(), cx)
+        })
         .gap_1()
         .p_2()
         .rounded_md()
@@ -386,15 +435,15 @@ fn quoted_post(card: &Id, post: &Post, cache: &Cache, cx: &App) -> impl IntoElem
         }))
 }
 
-/// Like, Reply with the reply count, Repost, Quote, Bookmark and Copy link for `post`, once
-/// its counts are loaded, and Delete for the list entry `entry` if it is the user's own.
-/// Like, Repost and Bookmark do the opposite of the current state (Like or Unlike); Reply
-/// and Quote run `composing`; Copy link copies the address of the post's page on a
-/// discovery server that shows it, or else the link that opens the post in the app; Report,
-/// on the posts of others while `Cache::can_report`, opens the report dialog. A post
-/// kept after its author deleted it has only the number of replies, Bookmark and Remove:
-/// nobody else has it to like, answer, repost or open. Actions
-/// that do not fit on one line continue on the next.
+/// The actions of `post`, once its counts are loaded: Reply with the number of replies,
+/// Repost, Like and Bookmark as icons, each showing the opposite of the current state when
+/// pressed (Like or Unlike), and a menu of the rest: Quote, Copy link, Report (on the
+/// posts of others while `Cache::can_report`), and Delete for the list entry `entry` if it
+/// is the user's own. Reply and Quote run `composing`; Copy link copies the address of the
+/// post's page on a discovery server that shows it, or else the link that opens the post
+/// in the app, and says so beside the menu for a while. A post kept after its author
+/// deleted it has only the number of replies, Bookmark and Remove: nobody else has it to
+/// like, answer, repost or open.
 fn post_actions(
     entry: &Post,
     post: &Post,
@@ -408,177 +457,275 @@ fn post_actions(
     let counts = &engagement.counts;
     let deleted = engagement.deleted;
     let card = &entry.id;
-    let action = |action: PostAction, label: SharedString, active: bool| {
+    let (muted, foreground) = (theme.muted_foreground, theme.foreground);
+    let hover = theme.secondary_hover;
+    // An icon with its count, as large as a finger needs; `active` colors a state the
+    // user set (liked, reposted, bookmarked).
+    let button = move |id: String,
+                       icon: assets::IconName,
+                       count: u32,
+                       active: Option<gpui_kit::Hsla>,
+                       tip: SharedString| {
+        h_flex()
+            .id(SharedString::from(id))
+            .test_support()
+            .min_h(rems(2.25))
+            .min_w(rems(2.25))
+            .px_2()
+            .gap_1()
+            .justify_center()
+            .rounded_md()
+            .cursor_pointer()
+            .text_color(active.unwrap_or(muted))
+            .hover(move |this| this.bg(hover).text_color(active.unwrap_or(foreground)))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(Icon::new(icon).size_4())
+            .when(count > 0, |this| {
+                this.child(div().text_sm().child(count.to_string()))
+            })
+    };
+    let action = |action: PostAction, icon, count, active: bool, tip: SharedString| {
         let name = match action {
             PostAction::Like => "like",
             PostAction::Repost => "repost",
             PostAction::Bookmark => "bookmark",
         };
         let (cache, id, author) = (cache.clone(), post.id.clone(), post.author.clone());
-        div()
-            .id(SharedString::from(format!("{name}-{card}")))
-            .test_support()
-            .cursor_pointer()
-            .when(active, |this| this.text_color(theme.primary))
-            .hover(|this| this.text_color(theme.foreground))
-            .child(label)
-            .on_click(move |_, _, cx| {
-                cache.update(cx, |cache, cx| cache.act(&id, &author, action, cx));
-            })
+        button(
+            format!("{name}-{card}"),
+            icon,
+            count,
+            active.then_some(theme.primary),
+            tip,
+        )
+        .on_click(move |_, _, cx| {
+            cache.update(cx, |cache, cx| cache.act(&id, &author, action, cx));
+        })
     };
+    let reply = match composing.reply.filter(|_| !deleted) {
+        Some(reply) => button(
+            format!("reply-{card}"),
+            assets::IconName::MessageCircle,
+            counts.replies,
+            None,
+            tr!("Reply"),
+        )
+        .on_click(reply)
+        .into_any_element(),
+        // The number of replies, which cannot be answered here.
+        None => h_flex()
+            .id(SharedString::from(format!("replies-{card}")))
+            .test_support()
+            .min_h(rems(2.25))
+            .px_2()
+            .gap_1()
+            .items_center()
+            .when(counts.replies == 0, |this| this.invisible())
+            .child(Icon::new(assets::IconName::MessageCircle).size_4())
+            .child(div().text_sm().child(counts.replies.to_string()))
+            .into_any_element(),
+    };
+    let menu = more_menu(entry, post, cache, composing.quote, deleted, cx);
+    let copied = data.link_copy(&post.id).map(|state| match state {
+        LinkCopy::Looking => tr!("Copying..."),
+        LinkCopy::Web => tr!("Link copied"),
+        LinkCopy::App => tr!("App link copied"),
+    });
     let row = h_flex()
-        .flex_wrap()
-        .gap_x_4()
-        .gap_y_1()
-        .text_sm()
-        .text_color(theme.muted_foreground)
+        .ml(rems(-0.5))
+        .gap_1()
+        .items_center()
+        .text_color(muted)
+        // A press on the actions is not one on the post, which opens its thread.
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation()
+        })
         .when(data.is_acting(&post.id), |row| row.opacity(0.5))
-        .when(!deleted, |row| {
-            row.child(action(
-                PostAction::Like,
-                match (counts.liked_by_me, counts.likes) {
-                    (true, 0) => tr!("Liked"),
-                    (true, count) => tr!("Liked {count}", count = count),
-                    (false, 0) => tr!("Like"),
-                    (false, count) => tr!("Like {count}", count = count),
-                },
-                counts.liked_by_me,
-            ))
-        })
-        .map(|row| match composing.reply.filter(|_| !deleted) {
-            Some(reply) => row.child(
-                div()
-                    .id(SharedString::from(format!("reply-{card}")))
-                    .test_support()
-                    .cursor_pointer()
-                    .hover(|this| this.text_color(theme.foreground))
-                    .child(if counts.replies > 0 {
-                        tr!("Reply {count}", count = counts.replies)
-                    } else {
-                        tr!("Reply")
-                    })
-                    .on_click(reply),
-            ),
-            None => row.when(counts.replies > 0, |row| {
-                row.child(
-                    div()
-                        .id(SharedString::from(format!("replies-{card}")))
-                        .test_support()
-                        .child(tr!("Replies {count}", count = counts.replies)),
-                )
-            }),
-        })
+        .child(reply)
         .when(!deleted, |row| {
             row.child(action(
                 PostAction::Repost,
-                match (counts.reposted_by_me, counts.reposts) {
-                    (true, 0) => tr!("Reposted"),
-                    (true, count) => tr!("Reposted {count}", count = count),
-                    (false, 0) => tr!("Repost"),
-                    (false, count) => tr!("Repost {count}", count = count),
-                },
+                assets::IconName::Repeat2,
+                counts.reposts,
                 counts.reposted_by_me,
+                if counts.reposted_by_me {
+                    tr!("Undo repost")
+                } else {
+                    tr!("Repost")
+                },
             ))
-        })
-        .when_some(composing.quote.filter(|_| !deleted), |row, quote| {
-            row.child(
-                div()
-                    .id(SharedString::from(format!("quote-{card}")))
-                    .test_support()
-                    .cursor_pointer()
-                    .hover(|this| this.text_color(theme.foreground))
-                    .child(tr!("Quote"))
-                    .on_click(quote),
-            )
+            .child(action(
+                PostAction::Like,
+                assets::IconName::Heart,
+                counts.likes,
+                counts.liked_by_me,
+                if counts.liked_by_me {
+                    tr!("Unlike")
+                } else {
+                    tr!("Like")
+                },
+            ))
         })
         .child(action(
             PostAction::Bookmark,
             if engagement.bookmarked {
-                tr!("Bookmarked")
+                assets::IconName::BookmarkCheck
+            } else {
+                assets::IconName::Bookmark
+            },
+            0,
+            engagement.bookmarked,
+            if engagement.bookmarked {
+                tr!("Remove bookmark")
             } else {
                 tr!("Bookmark")
             },
-            engagement.bookmarked,
         ))
-        .when(!deleted, |row| {
-            let (id, author, cache) = (post.id.clone(), post.author.clone(), cache.clone());
-            let state = data.link_copy(&post.id);
+        .child(div().flex_1())
+        .when_some(copied, |row, copied| {
             row.child(
                 div()
-                    .id(SharedString::from(format!("link-{card}")))
+                    .id(SharedString::from(format!("link-copied-{card}")))
                     .test_support()
-                    .cursor_pointer()
-                    .when(state.is_some(), |this| this.text_color(theme.primary))
-                    .hover(|this| this.text_color(theme.foreground))
-                    .child(match state {
-                        None => tr!("Copy link"),
-                        Some(LinkCopy::Looking) => tr!("Copying..."),
-                        Some(LinkCopy::Web) => tr!("Link copied"),
-                        Some(LinkCopy::App) => tr!("App link copied"),
-                    })
-                    .on_click(move |_, _, cx| {
-                        cache.update(cx, |cache, cx| cache.copy_link(&id, &author, cx));
-                    }),
+                    .text_xs()
+                    .text_color(theme.primary)
+                    .child(copied),
             )
         })
-        .when(
-            !deleted && data.can_report() && post.author != *Node::global(cx).pubkey(),
-            |row| {
-                let (id, author, cache) = (post.id.clone(), post.author.clone(), cache.clone());
-                row.child(
-                    div()
-                        .id(SharedString::from(format!("report-{card}")))
-                        .test_support()
-                        .cursor_pointer()
-                        .hover(|this| this.text_color(theme.danger))
-                        .child(tr!("Report"))
-                        .on_click(move |_, window, cx| {
-                            crate::report::open(
-                                author.clone(),
-                                Some(id.clone()),
-                                cache.clone(),
-                                |_| {},
-                                window,
-                                cx,
-                            )
-                        }),
-                )
-            },
-        )
-        .when(deleted, |row| {
-            let (id, cache) = (post.id.clone(), cache.clone());
-            row.child(
-                div()
-                    .id(SharedString::from(format!("remove-{card}")))
-                    .test_support()
-                    .cursor_pointer()
-                    .hover(|this| this.text_color(theme.danger))
-                    .child(tr!("Remove"))
-                    .on_click(move |_, window, cx| {
-                        delete(id.clone(), true, cache.clone(), window, cx)
-                    }),
-            )
-        })
-        .when(entry.author == Node::global(cx).pubkey(), |row| {
-            let (id, cache) = (entry.id.clone(), cache.clone());
-            row.child(
-                div()
-                    .id(SharedString::from(format!("delete-{card}")))
-                    .test_support()
-                    .cursor_pointer()
-                    .hover(|this| this.text_color(theme.danger))
-                    .child(tr!("Delete"))
-                    .on_click(move |_, window, cx| {
-                        delete(id.clone(), false, cache.clone(), window, cx)
-                    }),
-            )
-        });
+        .children(menu);
     Some(
         v_flex()
-            .gap_1()
             .child(row)
             .when_some(engagement.error.clone(), |this, error| {
                 this.child(div().text_xs().text_color(theme.danger).child(error))
+            }),
+    )
+}
+
+/// Where the pointer was when a post's menu last closed. A press outside the menu closes
+/// it as the press starts, and the post under the press then takes it for a tap.
+#[derive(Default)]
+struct MenuClosedAt(Option<gpui_kit::Point<gpui_kit::Pixels>>);
+
+impl gpui_kit::Global for MenuClosedAt {}
+
+/// The menu of a post's other actions: Quote and Copy link, Report on the posts of others
+/// while `Cache::can_report`, Remove for a post kept after its author deleted it, and
+/// Delete for the list entry `entry` if it is the user's own. `None` without any.
+fn more_menu(
+    entry: &Post,
+    post: &Post,
+    cache: &Entity<Cache>,
+    quote: Option<ClickHandler>,
+    deleted: bool,
+    cx: &App,
+) -> Option<impl IntoElement> {
+    type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+    let card = entry.id.clone();
+    let own = Node::global(cx).pubkey().clone();
+    let mut items: Vec<(&'static str, assets::IconName, SharedString, bool, Handler)> = Vec::new();
+    if let Some(quote) = quote.filter(|_| !deleted) {
+        items.push((
+            "quote",
+            assets::IconName::Quote,
+            tr!("Quote"),
+            false,
+            Rc::from(quote),
+        ));
+    }
+    if !deleted {
+        let (id, author, cache) = (post.id.clone(), post.author.clone(), cache.clone());
+        items.push((
+            "link",
+            assets::IconName::Link,
+            tr!("Copy link"),
+            false,
+            Rc::new(move |_, _, cx| {
+                cache.update(cx, |cache, cx| cache.copy_link(&id, &author, cx));
+            }),
+        ));
+    }
+    if !deleted && cache.read(cx).can_report() && post.author != own {
+        let (id, author, cache) = (post.id.clone(), post.author.clone(), cache.clone());
+        items.push((
+            "report",
+            assets::IconName::Flag,
+            tr!("Report"),
+            true,
+            Rc::new(move |_, window, cx| {
+                crate::report::open(
+                    author.clone(),
+                    Some(id.clone()),
+                    cache.clone(),
+                    |_| {},
+                    window,
+                    cx,
+                )
+            }),
+        ));
+    }
+    if deleted {
+        let (id, cache) = (post.id.clone(), cache.clone());
+        items.push((
+            "remove",
+            assets::IconName::Trash,
+            tr!("Remove"),
+            true,
+            Rc::new(move |_, window, cx| delete(id.clone(), true, cache.clone(), window, cx)),
+        ));
+    }
+    if entry.author == own {
+        let (id, cache) = (entry.id.clone(), cache.clone());
+        items.push((
+            "delete",
+            assets::IconName::Trash,
+            tr!("Delete"),
+            true,
+            Rc::new(move |_, window, cx| delete(id.clone(), false, cache.clone(), window, cx)),
+        ));
+    }
+    if items.is_empty() {
+        return None;
+    }
+    Some(
+        Popover::new(SharedString::from(format!("more-menu-{card}")))
+            .anchor(gpui_kit::Anchor::TopRight)
+            .on_open_change(|open, window, cx| {
+                let at = (!open).then(|| window.mouse_position());
+                cx.set_global(MenuClosedAt(at));
+            })
+            .trigger(
+                Button::new(SharedString::from(format!("more-{card}")))
+                    .icon(IconName::Ellipsis)
+                    .ghost()
+                    .tooltip(tr!("More")),
+            )
+            .content(move |_, _, cx| {
+                let theme = cx.theme();
+                let popover = cx.entity();
+                v_flex().min_w(rems(11.25)).children(items.iter().map(
+                    |(name, icon, label, danger, handler)| {
+                        let (handler, popover) = (handler.clone(), popover.clone());
+                        h_flex()
+                            .id(SharedString::from(format!("{name}-{card}")))
+                            .test_support()
+                            .min_h(rems(2.5))
+                            .px_3()
+                            .gap_3()
+                            .items_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_sm()
+                            .when(*danger, |this| this.text_color(theme.danger))
+                            .hover(|this| this.bg(theme.secondary_hover))
+                            .child(Icon::new(*icon).size_4())
+                            .child(label.clone())
+                            .on_click(move |event, window, cx| {
+                                popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                handler(event, window, cx);
+                            })
+                    },
+                ))
             }),
     )
 }

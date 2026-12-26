@@ -1,7 +1,7 @@
 //! The icons the app draws: gpui-component's default bundle, which its checkboxes,
 //! dialogs, selects and inputs use, and the Lucide icons of the bottom navigation bar, of
-//! the feed's pull-to-refresh indicator, of a video's poster and of the keys and links of
-//! a profile.
+//! the feed's pull-to-refresh indicator, of a video's poster, of the keys and links of a
+//! profile and of a post's actions.
 
 use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::{AssetSource, Result, SharedString};
@@ -19,7 +19,14 @@ icon_assets!(
         Play,
         Copy,
         QrCode,
-        Link
+        Link,
+        Repeat2,
+        Heart,
+        Bookmark,
+        BookmarkCheck,
+        Quote,
+        Flag,
+        Trash
     ]
 );
 
@@ -64,6 +71,13 @@ mod tests {
             IconName::Copy,
             IconName::QrCode,
             IconName::Link,
+            IconName::Repeat2,
+            IconName::Heart,
+            IconName::Bookmark,
+            IconName::BookmarkCheck,
+            IconName::Quote,
+            IconName::Flag,
+            IconName::Trash,
             // gpui-component's own.
             IconName::Check,
             IconName::Close,

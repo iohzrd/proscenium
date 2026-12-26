@@ -161,19 +161,29 @@ plays through a fakesink.
   GPUI delivers a pan as touch `ScrollEvent`s that the list passes up to the feed, which
   shows an arrow that turns with the pull (half the finger's travel, at most 120 px) and
   refreshes, with a haptic impact, when released past 80 px. Clicking an author opens
-  their profile; clicking a post's age or a quoted post opens its thread. Below each post:
-  Like, Reply with the reply count, Repost, Quote, Bookmark and Copy link, Report on the
-  posts of others (`report.rs`, Android and iOS only), and Delete on the user's own posts. Copy link (`Cache::copy_link`) copies the address of the post's
-  page on a discovery server that shows it ("Link copied"), which anyone can open, or
+  their profile. A tap anywhere else on a post opens its thread with its replies, as does
+  clicking its age, a quoted post or the post a reply answers; a press that moves more
+  than 8 px (selecting text, scrolling) does not, and its author, links, attachments and
+  actions stop the press before it reaches the card. The Top button occludes the posts
+  under it. Below each post are icon buttons with their counts, each at least 2.25 rem
+  square for a finger and named by a tooltip: Reply with the reply count, Repost, Like
+  and Bookmark, colored when set. A "..." button opens a gpui-component `Popover` with
+  the rest: Quote, Copy link, Report on the posts of others (`report.rs`, Android and iOS
+  only, `Cache::can_report`), and Delete on the user's own posts. A press outside the open menu closes
+  it, and the post under that press does not open: the menu's `on_open_change` keeps where
+  the pointer was when it closed (`MenuClosedAt`), and the card ignores a tap that began
+  there. Copy link (`Cache::copy_link`) copies the address of the post's
+  page on a discovery server that shows it ("Link copied", beside the menu button), which
+  anyone can open, or
   else the `proscenium://post` link ("App link copied"): for the user's own post a server
   they are registered with as Public is named without asking, for another author the
   server chosen for links on the Servers page is asked for the page first and alone, then
   the next stored servers at once, at most three in all (`api::web_link_to_post`).
   Delete is confirmed with `Window::prompt`, which says that a device may keep its
   copy; a post kept after its author deleted it reads "Deleted by its author" and has
-  only its reply count, Bookmark and Remove, which deletes it from this device. The
-  actions are text labels (symbols may have no glyph
-  in GPUI's fonts) that continue on a second line when the card is too narrow for one,
+  only its reply count, Bookmark and, in its menu, Remove, which deletes it from this
+  device. The icons are Lucide SVGs bundled by `assets.rs`; an action's error shows
+  under the row,
   with counts read from storage again after each action and interaction event. Reply and
   Quote open a composer inside the post's list row; `ListState::remeasure_items` makes the
   list measure that row again. A quote without text is a repost. Views that own a list

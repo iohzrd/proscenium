@@ -1845,6 +1845,7 @@ mod tests {
             // "Copied" of an earlier click leaves after its time.
             cx.executor().advance_clock(Duration::from_secs(3));
             wait_until(cx, |cx| state(cx).is_none());
+            click(cx, window, &format!("more-{id}"));
             click(cx, window, &format!("link-{id}"));
             wait_until(cx, |cx| {
                 matches!(state(cx), Some(LinkCopy::Web | LinkCopy::App))

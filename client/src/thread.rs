@@ -364,7 +364,7 @@ impl Render for ThreadView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::{click, open, shows};
+    use crate::app::tests::{click, open, reveal, shows};
     use crate::app::{go_back, open_post_link, open_thread};
     use crate::post_list::PostListOwner;
     use crate::test_node::{TestNode, wait_until};
@@ -523,6 +523,7 @@ mod tests {
         // In the feed a reply starts with the post it replies to, which opens its thread.
         let context = format!("context-{}", second.id);
         wait_until(cx, |cx| shows(window, &context, cx));
+        reveal(window, "posts", &context, cx);
         click(window, &context, cx);
         cx.run_until_parked();
         assert_eq!(opened(cx), Some(post.id.clone()));
