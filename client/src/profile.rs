@@ -1076,7 +1076,7 @@ impl PostListOwner for ProfileView {
 }
 
 impl Render for ProfileView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let social = (self.follows.is_some() || self.followers.is_some()).then(|| {
             let follows = self
                 .follows
@@ -1274,40 +1274,61 @@ impl Render for ProfileView {
             ids.push((format!("node-{ix}"), label, id.to_string()));
         }
         let qr_target = (self.pubkey.clone(), self.node_ids.first().cloned());
+        // Buttons rather than links of the rows' small text, too small to tap on a phone;
+        // in a narrow window (a phone's) they are as tall as a finger needs, and those of
+        // the public key go on a line of their own.
+        let narrow =
+            window.viewport_size().width < crate::app::NARROW_WIDTH.to_pixels(window.rem_size());
+        let sized = move |button: Button| {
+            let button = button.ghost().flex_none();
+            if narrow {
+                button.h(rems(2.75)).min_w(rems(3.5))
+            } else {
+                button.small()
+            }
+        };
         let ids = v_flex()
             .gap_1()
             .children(ids.into_iter().map(|(key, label, id)| {
                 let copied = self.copied.as_deref() == Some(key.as_str());
-                // Buttons rather than links of the row's small text, which are too
-                // small to tap on a phone.
+                let own_line = narrow && key == "pubkey";
                 let qr = (key == "pubkey").then(|| {
                     let (pubkey, node_id) = qr_target.clone();
-                    Button::new("show-qr")
-                        .label(tr!("QR"))
-                        .ghost()
-                        .small()
-                        .flex_none()
-                        .on_click(move |_, window, cx| {
-                            crate::qr::open_profile_qr(&pubkey, node_id.as_ref(), window, cx)
-                        })
+                    sized(Button::new("show-qr").label(tr!("QR"))).on_click(move |_, window, cx| {
+                        crate::qr::open_profile_qr(&pubkey, node_id.as_ref(), window, cx)
+                    })
                 });
                 let link = (key == "pubkey").then(|| {
-                    Button::new("copy-link")
-                        .label(match self.copied.as_deref() {
+                    sized(
+                        Button::new("copy-link").label(match self.copied.as_deref() {
                             _ if self.linking => tr!("Copying..."),
                             Some("link") => tr!("Link copied"),
                             Some("app-link") => tr!("App link copied"),
                             _ => tr!("Link"),
-                        })
-                        .ghost()
-                        .small()
-                        .flex_none()
-                        .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
+                        }),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
                 });
-                h_flex()
+                let copy = sized(
+                    Button::new(SharedString::from(format!("copy-{key}"))).label(if copied {
+                        tr!("Copied")
+                    } else {
+                        tr!("Copy")
+                    }),
+                )
+                .on_click({
+                    let (key, id) = (key.clone(), id.clone());
+                    cx.listener(move |this, _, _, cx| this.copy(key.clone(), id.clone(), cx))
+                });
+                let buttons = h_flex()
+                    .gap_1()
+                    .flex_none()
+                    .child(copy)
+                    .children(qr)
+                    .children(link);
+                let line = h_flex()
                     .gap_1()
                     .items_center()
-                    .text_xs()
                     .child(
                         div()
                             .w(rems(5.))
@@ -1315,19 +1336,20 @@ impl Render for ProfileView {
                             .text_color(theme.muted_foreground)
                             .child(label),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(id.clone()))
                     .child(
-                        Button::new(SharedString::from(format!("copy-{key}")))
-                            .label(if copied { tr!("Copied") } else { tr!("Copy") })
-                            .ghost()
-                            .small()
-                            .flex_none()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.copy(key.clone(), id.clone(), cx)
-                            })),
-                    )
-                    .children(qr)
-                    .children(link)
+                        div()
+                            .id(SharedString::from(format!("key-{key}")))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(id),
+                    );
+                if own_line {
+                    v_flex().text_xs().child(line).child(buttons.pl(rems(5.25)))
+                } else {
+                    line.text_xs().child(buttons)
+                }
             }));
         let header = header.child(ids);
 
@@ -1623,6 +1645,18 @@ mod tests {
             assert!(button.top() >= name.bottom(), "{id}: {button:?} {name:?}");
             assert!(button.right() <= px(360.), "{id}: {button:?}");
         }
+        // The public key's buttons are on a line of their own, tall enough to tap.
+        let rem = cx
+            .update_window(window, |_, window, _| window.rem_size())
+            .expect("profile window");
+        let copy = bounds("copy-pubkey", cx);
+        for id in ["copy-pubkey", "show-qr", "copy-link"] {
+            let button = bounds(id, cx);
+            assert!(button.size.height >= rem * 2.75, "{id}: {button:?}");
+            assert!(button.right() <= px(360.), "{id}: {button:?}");
+            assert_eq!(button.top(), copy.top(), "{id}: {button:?}");
+        }
+        assert!(copy.top() >= bounds("key-pubkey", cx).bottom());
         // A wide window keeps them on one line.
         let (window, view) = open_sized(other.clone(), size(px(900.), px(800.)), cx);
         wait_until(cx, |cx| view.read_with(cx, |view, _| settled(view)));
@@ -1638,6 +1672,14 @@ mod tests {
             .expect("profile window");
         assert!(follow.top() < name.bottom(), "{follow:?} {name:?}");
         assert_eq!(block.top(), follow.top(), "{block:?} {follow:?}");
+        // And the key's buttons small, beside it.
+        let qr = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("show-qr").bounds()
+            })
+            .expect("profile window");
+        assert!(qr.size.height < px(32.), "{qr:?}");
     }
 
     #[gpui_kit::test]

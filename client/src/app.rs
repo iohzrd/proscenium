@@ -42,7 +42,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// Below this window width the navigation is a bar below the page instead of a sidebar.
-const NARROW_WIDTH: Rems = rems(37.5);
+pub(crate) const NARROW_WIDTH: Rems = rems(37.5);
 
 /// From this window width the live stages are also shown in a panel beside the page.
 const WIDE_WIDTH: Rems = rems(71.875);
