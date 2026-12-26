@@ -1,15 +1,19 @@
 //! The profile QR code: a `proscenium://` link to the profile, encoded with error
-//! correction level H.
+//! correction level H, and the dialog that shows it with the user's keys and a link to
+//! copy.
 
+use crate::bridge::Node;
 use crate::scale;
 use crate::translate::tr;
+use gpui_kit::assets;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext, Bounds, ClipboardItem, Context, IntoElement, ParentElement, Pixels, Render,
     SharedString, Styled, Task, TestSupportExt, Window, canvas, div, fill, point, prelude::*, px,
     rems, size,
 };
+use node::api;
 use protocol::Pubkey;
 use qrcode::{Color, EcLevel, QrCode};
 use std::sync::Arc;
@@ -116,34 +120,97 @@ pub fn code_element(matrix: Arc<QrMatrix>, cx: &App) -> impl IntoElement {
         )
 }
 
-/// The dialog's content: the code, the link and a Copy button.
+/// The code drawn black on white, filling the element it is drawn in: its modules a whole
+/// number of device pixels, so that none blur, and centered in what that leaves over.
+pub fn fitted_code(matrix: Arc<QrMatrix>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            window.paint_quad(fill(bounds, gpui_kit::white()));
+            let device = window.scale_factor();
+            let room = bounds.size.width.min(bounds.size.height).as_f32() * device;
+            let side = matrix.side() as f32;
+            let module = px((room / side).floor().max(1.) / device);
+            let drawn = module * side;
+            let origin = bounds.origin
+                + point(
+                    (bounds.size.width - drawn) / 2. + module * QUIET_ZONE as f32,
+                    (bounds.size.height - drawn) / 2. + module * QUIET_ZONE as f32,
+                );
+            for (row, column, length) in matrix.runs() {
+                let start = origin + point(module * column as f32, module * row as f32);
+                let run = Bounds::new(start, size(module * length as f32, module));
+                window.paint_quad(fill(run, gpui_kit::black()));
+            }
+        },
+    )
+    .size_full()
+}
+
+/// The dialog's content: the code, the user's keys, each row copying its key, and Copy
+/// link.
 pub struct ProfileQr {
-    link: SharedString,
+    pubkey: Pubkey,
+    node_ids: Vec<Pubkey>,
     matrix: Option<Arc<QrMatrix>>,
-    copied: bool,
+    /// What was copied last, for a while: a key's row (`pubkey`, `node-<index>`), `link`
+    /// or `app-link`.
+    copied: Option<String>,
+    /// The link to copy is being looked up.
+    linking: bool,
     _copied_reset: Option<Task<()>>,
 }
 
 impl ProfileQr {
-    fn new(link: String) -> Self {
+    fn new(pubkey: Pubkey, node_ids: Vec<Pubkey>) -> Self {
+        let link = profile_link(&pubkey, node_ids.first());
         Self {
             matrix: QrMatrix::new(&link).map(Arc::new),
-            link: link.into(),
-            copied: false,
+            pubkey,
+            node_ids,
+            copied: None,
+            linking: false,
             _copied_reset: None,
         }
     }
 
-    fn copy(&mut self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(self.link.to_string()));
-        self.copied = true;
+    fn copy(&mut self, key: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied = Some(key);
         self._copied_reset = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(2)).await;
             let _ = this.update(cx, |this, cx| {
-                this.copied = false;
+                this.copied = None;
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    /// Copy a link to the profile: the address of its page on a discovery server that
+    /// shows it (`api::web_link_to_profile`), which anyone can open, or else the link of
+    /// the code, which the app opens.
+    fn copy_link(&mut self, cx: &mut Context<Self>) {
+        if self.linking {
+            return;
+        }
+        self.linking = true;
+        let app_link = profile_link(&self.pubkey, self.node_ids.first());
+        let pubkey = self.pubkey.clone();
+        let lookup = Node::global(cx)
+            .call(move |state| async move { api::web_link_to_profile(&state, pubkey).await });
+        cx.spawn(async move |this, cx| {
+            let web = lookup.await.unwrap_or_else(|e| {
+                log::warn!("looking for a profile's page: {e}");
+                None
+            });
+            let _ = this.update(cx, |this, cx| {
+                this.linking = false;
+                let key = if web.is_some() { "link" } else { "app-link" };
+                this.copy(key.to_string(), web.unwrap_or(app_link), cx);
+            });
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -159,6 +226,70 @@ impl Render for ProfileQr {
                 .child(tr!("The link is too long for a QR code."))
                 .into_any_element(),
         };
+        let mut keys = vec![(
+            "pubkey".to_string(),
+            tr!("Public key"),
+            self.pubkey.to_string(),
+        )];
+        for (ix, id) in self.node_ids.iter().enumerate() {
+            let label = if self.node_ids.len() > 1 {
+                tr!("Node ID {number}", number = ix + 1)
+            } else {
+                tr!("Node ID")
+            };
+            keys.push((format!("node-{ix}"), label, id.to_string()));
+        }
+        // A key's whole row copies it, so it is easy to tap on a phone; the icon at its
+        // end says so, and says when it was copied.
+        let keys = v_flex()
+            .w_full()
+            .children(keys.into_iter().map(|(key, label, id)| {
+                let copied = self.copied.as_deref() == Some(key.as_str());
+                h_flex()
+                    .id(SharedString::from(format!("copy-{key}")))
+                    .test_support()
+                    .min_h(rems(2.25))
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|row| row.bg(theme.secondary_hover))
+                    .text_xs()
+                    .child(
+                        div()
+                            .w(rems(5.))
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("key-{key}")))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(id.clone()),
+                    )
+                    .child(if copied {
+                        div()
+                            .flex_none()
+                            .text_color(theme.success)
+                            .child(tr!("Copied"))
+                            .into_any_element()
+                    } else {
+                        Icon::new(assets::IconName::Copy)
+                            .small()
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .into_any_element()
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.copy(key.clone(), id.clone(), cx)),
+                    )
+            }));
         v_flex()
             .gap_3()
             .items_center()
@@ -169,48 +300,27 @@ impl Render for ProfileQr {
                     .child(tr!("Scan to follow")),
             )
             .child(code)
+            .child(keys)
             .child(
-                h_flex()
+                Button::new("copy-link")
+                    .icon(Icon::new(assets::IconName::Link))
+                    .label(match self.copied.as_deref() {
+                        _ if self.linking => tr!("Copying..."),
+                        Some("link") => tr!("Link copied"),
+                        Some("app-link") => tr!("App link copied"),
+                        _ => tr!("Copy link"),
+                    })
+                    .outline()
+                    .small()
                     .w_full()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .id("qr-link")
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .font_family(theme.mono_font_family.clone())
-                            .child(self.link.clone()),
-                    )
-                    .child(
-                        div()
-                            .id("copy-qr-link")
-                            .test_support()
-                            .flex_none()
-                            .text_xs()
-                            .cursor_pointer()
-                            .text_color(theme.link)
-                            .child(if self.copied {
-                                tr!("Copied")
-                            } else {
-                                tr!("Copy")
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
-                    ),
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx))),
             )
     }
 }
 
-/// Open the QR dialog of the profile `pubkey`, whose first device is `node_id`.
-pub fn open_profile_qr(
-    pubkey: &Pubkey,
-    node_id: Option<&Pubkey>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let content = cx.new(|_| ProfileQr::new(profile_link(pubkey, node_id)));
+/// Open the QR dialog of the profile `pubkey`, whose devices are `node_ids`.
+pub fn open_profile_qr(pubkey: &Pubkey, node_ids: &[Pubkey], window: &mut Window, cx: &mut App) {
+    let content = cx.new(|_| ProfileQr::new(pubkey.clone(), node_ids.to_vec()));
     window.open_dialog(cx, move |dialog, window, _| {
         dialog
             .title(tr!("Profile QR code"))

@@ -489,11 +489,8 @@ plays through a fakesink.
   key is truncated before the author's name (`post::SHORT_ID_SHRINK`), and a device's key
   and age are placed on two lines when one line beside the Remove button is too narrow.
 - `profile.rs`: a user's avatar, name and bio (in a narrow window Message, Call and
-  Follow, or Edit profile, wrap under the name), their public key and node IDs with Copy
-  buttons (`App::write_to_clipboard`), a QR button (`qr.rs`) and Link, which copies the
-  address of the profile's page on a discovery server that shows it or else the
-  `proscenium://profile` link with the user's first device (`api::web_link_to_profile`,
-  as Copy link on a post), a Message button that
+  Follow, or Edit profile, wrap under the name), the profile's QR code beside the avatar,
+  which opens the QR dialog (`qr.rs`) when tapped, with the keys and the link to copy, a Message button that
   opens the conversation (`app::open_conversation`), follow and unfollow (confirmed with
   `Window::prompt`; while the user follows them and their device does not serve the
   user, a line says why: the request is pending, was denied, or their Private profile
@@ -519,9 +516,14 @@ plays through a fakesink.
   rendering, the first place it has a `Window` once the post is loaded. A post that is not
   in storage, or was deleted while shown, says so; one that storage could not be read for
   shows the error with Retry.
-- `qr.rs`: the profile QR dialog, a gpui-component `Dialog` (`WindowExt::open_dialog`):
+- `qr.rs`: the profile QR code, drawn small to fill the profile's thumbnail
+  (`fitted_code`, modules of whole device pixels) and in the profile QR dialog, a
+  gpui-component `Dialog` (`WindowExt::open_dialog`):
   "Scan to follow", the code of `proscenium://profile/<pubkey>?transport=<first node ID>`,
-  the link and Copy. Each part is escaped as ECMA-262's `encodeURIComponent` (§19.2.6.4
+  the public key and node IDs, each row copying its key when tapped
+  (`App::write_to_clipboard`), and Copy link, which copies the address of the profile's
+  page on a discovery server that shows it or else the code's link
+  (`api::web_link_to_profile`, as Copy link on a post). Each part is escaped as ECMA-262's `encodeURIComponent` (§19.2.6.4
   and §19.2.6.5). The `qrcode` crate encodes it with error correction level H, and a
   `canvas` paints each row's runs of dark modules as quads, whole pixels each, inside a
   four-module quiet zone. A test draws the runs into a bitmap and reads the link back with

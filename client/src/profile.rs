@@ -7,20 +7,21 @@ use crate::microphone;
 use crate::post::{author, avatar, body};
 use crate::post_list::{PostList, PostListOwner, load_related};
 use crate::profile_editor::{EditorEvent, ProfileEditor};
+use crate::qr::QrMatrix;
 use crate::scale::ScaledAvatar;
 use crate::translate::{tr, tr_key};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Entity, FontWeight, IntoElement, ListSizingBehavior,
-    ParentElement, PromptLevel, Rems, Render, SharedString, Styled, Subscription, Task,
-    TestSupportExt, Window, div, prelude::*, rems, uniform_list,
+    AnyElement, Context, Entity, FontWeight, IntoElement, ListSizingBehavior, ParentElement,
+    PromptLevel, Rems, Render, SharedString, Styled, Subscription, TestSupportExt, Window, div,
+    prelude::*, rems, uniform_list,
 };
 use node::api::{self, FollowAccess, FollowOutcome};
 use node::error::{AppError, CmdResult};
 use protocol::{Id, Post, Profile, Pubkey, Signature, Visibility, short_id};
 use std::ops::Range;
-use std::time::Duration;
+use std::sync::Arc;
 
 const PAGE_SIZE: usize = 30;
 /// Most posts one refresh reads again.
@@ -60,14 +61,11 @@ pub struct ProfileView {
     remote_total: Option<u64>,
     /// The user's transport node IDs.
     node_ids: Vec<Pubkey>,
+    /// The profile link with the first node ID, and its QR code (`refresh_qr`).
+    qr: Option<(String, Arc<QrMatrix>)>,
     /// A node ID of the user's device from the link that opened the profile, to follow
     /// them through when the node knows none.
     transport_hint: Option<Pubkey>,
-    /// The ID copied last, to show "Copied" beside it for a while.
-    copied: Option<String>,
-    _copied_reset: Option<Task<()>>,
-    /// Whether the discovery servers are being asked for the profile's page, for Link.
-    linking: bool,
     /// Whom the user follows and who follows them, as their device or a server told.
     follows: Option<SocialList>,
     followers: Option<SocialList>,
@@ -152,6 +150,16 @@ struct Moderation {
 }
 
 impl ProfileView {
+    /// Make the QR code of the profile link again if the link changed, as it does once
+    /// the user's devices are known. A link too long for a code has none.
+    fn refresh_qr(&mut self) {
+        let link = crate::qr::profile_link(&self.pubkey, self.node_ids.first());
+        if self.qr.as_ref().is_some_and(|(shown, _)| *shown == link) {
+            return;
+        }
+        self.qr = QrMatrix::new(&link).map(|matrix| (link, Arc::new(matrix)));
+    }
+
     pub fn new(pubkey: Pubkey, cache: Entity<Cache>, cx: &mut Context<Self>) -> Self {
         let own = pubkey == Node::global(cx).pubkey();
         cache.update(cx, |cache, cx| cache.reload_profile(pubkey.clone(), cx));
@@ -177,10 +185,8 @@ impl ProfileView {
             stored: None,
             remote_total: None,
             node_ids: Vec::new(),
+            qr: None,
             transport_hint: None,
-            copied: None,
-            _copied_reset: None,
-            linking: false,
             follows: None,
             followers: None,
             social_open: None,
@@ -440,46 +446,6 @@ impl ProfileView {
     }
 
     /// Copy `text` and show "Copied" beside the button `key` for two seconds.
-    fn copy(&mut self, key: String, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.copied = Some(key);
-        self._copied_reset = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-            let _ = this.update(cx, |this, cx| {
-                this.copied = None;
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    /// Copy a link to the profile: the address of its page on a discovery server that
-    /// shows it (`api::web_link_to_profile`), which anyone can open, or else the
-    /// `proscenium://` link with the user's first device, which the app opens.
-    fn copy_link(&mut self, cx: &mut Context<Self>) {
-        if self.linking {
-            return;
-        }
-        self.linking = true;
-        let app_link = protocol::links::profile_link(&self.pubkey, self.node_ids.first());
-        let pubkey = self.pubkey.clone();
-        let lookup = Node::global(cx)
-            .call(move |state| async move { api::web_link_to_profile(&state, pubkey).await });
-        cx.spawn(async move |this, cx| {
-            let web = lookup.await.unwrap_or_else(|e| {
-                log::warn!("looking for a profile's page: {e}");
-                None
-            });
-            let _ = this.update(cx, |this, cx| {
-                this.linking = false;
-                let key = if web.is_some() { "link" } else { "app-link" };
-                this.copy(key.to_string(), web.unwrap_or(app_link), cx);
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     /// List only the posts that `filter` selects.
     pub fn set_filter(&mut self, filter: MediaFilter, cx: &mut Context<Self>) {
         if filter == self.filter {
@@ -1076,7 +1042,8 @@ impl PostListOwner for ProfileView {
 }
 
 impl Render for ProfileView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_qr();
         let social = (self.follows.is_some() || self.followers.is_some()).then(|| {
             let follows = self
                 .follows
@@ -1181,6 +1148,24 @@ impl Render for ProfileView {
                     )
                 })
         });
+        // The profile's QR code beside the avatar, which opens it large to scan, with the
+        // user's keys and a link to copy.
+        let qr = self.qr.as_ref().map(|(_, matrix)| {
+            let (pubkey, node_ids) = (self.pubkey.clone(), self.node_ids.clone());
+            div()
+                .id("show-qr")
+                .test_support()
+                .size(rems(4.))
+                .flex_shrink_0()
+                .p(rems(0.25))
+                .rounded_md()
+                .bg(gpui_kit::white())
+                .cursor_pointer()
+                .child(crate::qr::fitted_code(matrix.clone()))
+                .on_click(move |_, window, cx| {
+                    crate::qr::open_profile_qr(&pubkey, &node_ids, window, cx)
+                })
+        });
         let header = v_flex()
             .gap_3()
             .p_4()
@@ -1212,6 +1197,7 @@ impl Render for ProfileView {
                                     .scaled(Size::Large)
                                     .flex_shrink_0(),
                             )
+                            .children(qr)
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -1260,98 +1246,6 @@ impl Render for ProfileView {
                         .child(notice),
                 )
             });
-        let mut ids = vec![(
-            "pubkey".to_string(),
-            tr!("Public key"),
-            self.pubkey.to_string(),
-        )];
-        for (ix, id) in self.node_ids.iter().enumerate() {
-            let label = if self.node_ids.len() > 1 {
-                tr!("Node ID {number}", number = ix + 1)
-            } else {
-                tr!("Node ID")
-            };
-            ids.push((format!("node-{ix}"), label, id.to_string()));
-        }
-        let qr_target = (self.pubkey.clone(), self.node_ids.first().cloned());
-        // Buttons rather than links of the rows' small text, too small to tap on a phone;
-        // in a narrow window (a phone's) they are as tall as a finger needs, and those of
-        // the public key go on a line of their own.
-        let narrow =
-            window.viewport_size().width < crate::app::NARROW_WIDTH.to_pixels(window.rem_size());
-        let sized = move |button: Button| {
-            let button = button.ghost().flex_none();
-            if narrow {
-                button.h(rems(2.75)).min_w(rems(3.5))
-            } else {
-                button.small()
-            }
-        };
-        let ids = v_flex()
-            .gap_1()
-            .children(ids.into_iter().map(|(key, label, id)| {
-                let copied = self.copied.as_deref() == Some(key.as_str());
-                let own_line = narrow && key == "pubkey";
-                let qr = (key == "pubkey").then(|| {
-                    let (pubkey, node_id) = qr_target.clone();
-                    sized(Button::new("show-qr").label(tr!("QR"))).on_click(move |_, window, cx| {
-                        crate::qr::open_profile_qr(&pubkey, node_id.as_ref(), window, cx)
-                    })
-                });
-                let link = (key == "pubkey").then(|| {
-                    sized(
-                        Button::new("copy-link").label(match self.copied.as_deref() {
-                            _ if self.linking => tr!("Copying..."),
-                            Some("link") => tr!("Link copied"),
-                            Some("app-link") => tr!("App link copied"),
-                            _ => tr!("Link"),
-                        }),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
-                });
-                let copy = sized(
-                    Button::new(SharedString::from(format!("copy-{key}"))).label(if copied {
-                        tr!("Copied")
-                    } else {
-                        tr!("Copy")
-                    }),
-                )
-                .on_click({
-                    let (key, id) = (key.clone(), id.clone());
-                    cx.listener(move |this, _, _, cx| this.copy(key.clone(), id.clone(), cx))
-                });
-                let buttons = h_flex()
-                    .gap_1()
-                    .flex_none()
-                    .child(copy)
-                    .children(qr)
-                    .children(link);
-                let line = h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(rems(5.))
-                            .flex_none()
-                            .text_color(theme.muted_foreground)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("key-{key}")))
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(id),
-                    );
-                if own_line {
-                    v_flex().text_xs().child(line).child(buttons.pl(rems(5.25)))
-                } else {
-                    line.text_xs().child(buttons)
-                }
-            }));
-        let header = header.child(ids);
 
         let mut heading = if self.posts.is_empty() {
             tr!("Posts")
@@ -1432,10 +1326,11 @@ mod tests {
     use crate::test_node::{TestNode, wait_until};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AnyWindowHandle, AppContext, Bounds, Point, TestAppContext, WindowBounds, WindowOptions,
-        px, size,
+        AnyWindowHandle, AppContext, Bounds, ClipboardItem, Point, TestAppContext, WindowBounds,
+        WindowOptions, px, size,
     };
     use protocol::test_util::*;
+    use std::time::Duration;
 
     fn open(pubkey: Pubkey, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<ProfileView>) {
         open_sized(pubkey, size(px(600.), px(800.)), cx)
@@ -1645,18 +1540,12 @@ mod tests {
             assert!(button.top() >= name.bottom(), "{id}: {button:?} {name:?}");
             assert!(button.right() <= px(360.), "{id}: {button:?}");
         }
-        // The public key's buttons are on a line of their own, tall enough to tap.
-        let rem = cx
-            .update_window(window, |_, window, _| window.rem_size())
-            .expect("profile window");
-        let copy = bounds("copy-pubkey", cx);
-        for id in ["copy-pubkey", "show-qr", "copy-link"] {
-            let button = bounds(id, cx);
-            assert!(button.size.height >= rem * 2.75, "{id}: {button:?}");
-            assert!(button.right() <= px(360.), "{id}: {button:?}");
-            assert_eq!(button.top(), copy.top(), "{id}: {button:?}");
-        }
-        assert!(copy.top() >= bounds("key-pubkey", cx).bottom());
+        // The QR code sits beside the avatar.
+        let qr = bounds("show-qr", cx);
+        assert!(
+            qr.top() < name.bottom() && qr.right() < name.left(),
+            "{qr:?} {name:?}"
+        );
         // A wide window keeps them on one line.
         let (window, view) = open_sized(other.clone(), size(px(900.), px(800.)), cx);
         wait_until(cx, |cx| view.read_with(cx, |view, _| settled(view)));
@@ -1672,14 +1561,6 @@ mod tests {
             .expect("profile window");
         assert!(follow.top() < name.bottom(), "{follow:?} {name:?}");
         assert_eq!(block.top(), follow.top(), "{block:?} {follow:?}");
-        // And the key's buttons small, beside it.
-        let qr = cx
-            .update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                window.find("show-qr").bounds()
-            })
-            .expect("profile window");
-        assert!(qr.size.height < px(32.), "{qr:?}");
     }
 
     #[gpui_kit::test]
@@ -1943,15 +1824,16 @@ mod tests {
         };
         let clipboard =
             |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text());
-        // Click Link on the profile and return what was copied, of which kind.
-        let copy_profile_link =
-            |cx: &mut TestAppContext, window: AnyWindowHandle, view: &Entity<ProfileView>| {
-                view.update(cx, |view, _| view.copied = None);
-                click(cx, window, "copy-link");
-                wait_until(cx, |cx| view.read_with(cx, |view, _| view.copied.is_some()));
-                let kind = view.read_with(cx, |view, _| view.copied.clone());
-                (kind.unwrap_or_default(), clipboard(cx).unwrap_or_default())
-            };
+        // Click Copy link in the profile's QR dialog and return what was copied.
+        let copy_profile_link = |cx: &mut TestAppContext, window: AnyWindowHandle| {
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            click(cx, window, "show-qr");
+            click(cx, window, "copy-link");
+            wait_until(cx, |cx| clipboard(cx).is_some_and(|text| !text.is_empty()));
+            click(cx, window, "qr-close");
+            cx.run_until_parked();
+            clipboard(cx).unwrap_or_default()
+        };
         // Click Copy link on the post `id` and return what was copied, of which kind.
         let copy_post_link = |cx: &mut TestAppContext,
                               window: AnyWindowHandle,
@@ -1977,8 +1859,8 @@ mod tests {
         });
         let device = their_profile.read_with(cx, |view, _| view.node_ids[0].clone());
         assert_eq!(
-            copy_profile_link(cx, theirs_window, &their_profile),
-            ("app-link".to_string(), profile_link(&bea, Some(&device)))
+            copy_profile_link(cx, theirs_window),
+            profile_link(&bea, Some(&device))
         );
         assert_eq!(
             copy_post_link(cx, theirs_window, &their_profile, &theirs.id),
@@ -1989,8 +1871,8 @@ mod tests {
         let add = url.clone();
         node.run(move |state| async move { api::add_server(&state, add).await });
         assert_eq!(
-            copy_profile_link(cx, theirs_window, &their_profile),
-            ("link".to_string(), format!("{url}/user/{bea}"))
+            copy_profile_link(cx, theirs_window),
+            format!("{url}/user/{bea}")
         );
         assert_eq!(
             copy_post_link(cx, theirs_window, &their_profile, &theirs.id),
@@ -2016,8 +1898,8 @@ mod tests {
             (Some(LinkCopy::Web), format!("{url}/post/{tess}/{}", own.id))
         );
         assert_eq!(
-            copy_profile_link(cx, own_window, &own_profile),
-            ("link".to_string(), format!("{url}/user/{tess}"))
+            copy_profile_link(cx, own_window),
+            format!("{url}/user/{tess}")
         );
         let asked: Vec<String> = server
             .requests()
@@ -2089,21 +1971,12 @@ mod tests {
         pick(cx, "All");
         expect(cx, &["A picture", "Words"]);
 
-        cx.update_window(window, |_, window, cx| window.click("copy-pubkey", cx))
-            .expect("profile window");
-        let copied = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied, Some(node.pubkey().to_string()));
+        // The QR dialog shows the profile link with the first device, and copies the
+        // keys.
         wait_until(cx, |cx| {
             view.read_with(cx, |view, _| !view.node_ids.is_empty())
         });
-        cx.update_window(window, |_, window, cx| window.click("copy-node-0", cx))
-            .expect("profile window");
         let node_id = view.read_with(cx, |view, _| view.node_ids[0].clone());
-        let copied = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied, Some(node_id.to_string()));
-
-        // QR shows the profile link with the first device, and copies it.
-        let link = crate::qr::profile_link(&node.pubkey(), Some(&node_id));
         let shows = |cx: &mut TestAppContext, id: &str| {
             let id = SharedString::from(id.to_string());
             cx.update_window(window, |_, window, cx| {
@@ -2116,10 +1989,17 @@ mod tests {
             .expect("profile window");
         cx.run_until_parked();
         assert!(shows(cx, "qr-code"));
-        cx.update_window(window, |_, window, cx| window.click("copy-qr-link", cx))
+        let link = crate::qr::profile_link(&node.pubkey(), Some(&node_id));
+        let shown = view.read_with(cx, |view, _| view.qr.as_ref().map(|(link, _)| link.clone()));
+        assert_eq!(shown, Some(link));
+        cx.update_window(window, |_, window, cx| window.click("copy-pubkey", cx))
             .expect("profile window");
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
-        assert_eq!(copied, Some(link));
+        assert_eq!(copied, Some(node.pubkey().to_string()));
+        cx.update_window(window, |_, window, cx| window.click("copy-node-0", cx))
+            .expect("profile window");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, Some(node_id.to_string()));
         cx.update_window(window, |_, window, cx| window.click("qr-close", cx))
             .expect("profile window");
         cx.run_until_parked();
