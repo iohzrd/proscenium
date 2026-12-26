@@ -17,6 +17,10 @@ use std::sync::LazyLock;
 const TERMS_SOURCE: &str = include_str!("../../docs/terms-of-use.md");
 const PRIVACY_SOURCE: &str = include_str!("../../docs/privacy-policy.md");
 const LAST_UPDATED: &str = "Last updated: ";
+/// What the documents hold where the contact address belongs. A discovery server puts its
+/// own `server.contact` there; the app names its developer.
+const CONTACT_PLACEHOLDER: &str = "[CONTACT EMAIL]";
+const CONTACT: &str = "iohzrd@gmail.com";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Document {
@@ -26,8 +30,11 @@ pub enum Document {
 
 impl Document {
     fn blocks(self) -> &'static [Block] {
-        static TERMS: LazyLock<Vec<Block>> = LazyLock::new(|| parse(TERMS_SOURCE));
-        static PRIVACY: LazyLock<Vec<Block>> = LazyLock::new(|| parse(PRIVACY_SOURCE));
+        fn read(source: &str) -> Vec<Block> {
+            parse(&source.replace(CONTACT_PLACEHOLDER, CONTACT))
+        }
+        static TERMS: LazyLock<Vec<Block>> = LazyLock::new(|| read(TERMS_SOURCE));
+        static PRIVACY: LazyLock<Vec<Block>> = LazyLock::new(|| read(PRIVACY_SOURCE));
         match self {
             Document::Terms => &TERMS,
             Document::Privacy => &PRIVACY,
@@ -282,5 +289,15 @@ mod tests {
         assert!(!terms_version().is_empty());
         assert_eq!(Document::Terms.title(), "Terms of Use");
         assert_eq!(Document::Privacy.title(), "Privacy Policy");
+    }
+
+    /// Both documents name the contact address, and neither shows the placeholder.
+    #[test]
+    fn documents_name_the_contact_address() {
+        for document in [Document::Terms, Document::Privacy] {
+            let text = format!("{:?}", document.blocks());
+            assert!(text.contains(CONTACT), "{document:?}");
+            assert!(!text.contains(CONTACT_PLACEHOLDER), "{document:?}");
+        }
     }
 }
