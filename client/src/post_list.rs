@@ -470,7 +470,10 @@ impl PostList {
                         if composer.is_none() && heading.is_none() {
                             return card.into_any_element();
                         }
+                        // As wide as the list: a row is laid out at the width of its
+                        // content unless it sets one.
                         v_flex()
+                            .w_full()
                             .child(card)
                             .children(composer)
                             .children(heading)

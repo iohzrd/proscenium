@@ -2204,6 +2204,23 @@ pub mod tests {
         click(window, &text, cx);
         cx.run_until_parked();
         assert_eq!(opened(cx), Some(post.id.clone()));
+
+        // In its thread the post, with the replies heading under it, spans the list.
+        let (card, list) = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    window
+                        .find(SharedString::from(format!("card-{}", post.id)))
+                        .bounds(),
+                    window.find("posts").bounds(),
+                )
+            })
+            .expect("app window");
+        assert!(
+            card.size.width >= list.size.width - px(16.),
+            "{card:?} in {list:?}"
+        );
     }
 
     /// In a phone-width window, every action of an own post ends inside the card's
