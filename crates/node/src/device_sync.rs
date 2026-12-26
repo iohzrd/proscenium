@@ -665,7 +665,8 @@ impl DeviceSync<'_> {
 ///
 /// A user followed by a merged row is queued for a gossip subscription; for a user that
 /// was followed before a merged row removed the follow, the subscription is closed and
-/// the user's posts and interactions are deleted, as `api::unfollow_user` does. If follows or follow
+/// the user's posts and interactions are deleted, as `api::unfollow_user` does, unless
+/// the user is blocked. If follows or follow
 /// requests were merged, a Private user's pending requests of followed users are approved
 /// (`approve_followed_requests`). Emits `AppEvent::FeedUpdated` if interactions or posts
 /// were removed, `AppEvent::DmSynced` for each conversation with imported or deleted
@@ -694,6 +695,15 @@ async fn after_sync(
     let mut feed_changed = stats.interactions_removed > 0;
     for pubkey in &stats.unfollowed {
         gossip.unfollow_user(pubkey).await;
+        // A block on the other device unfollowed them too, and keeps their content.
+        match storage.is_blocked(pubkey).await {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(e) => {
+                log::error!("[device-sync] block lookup failed: {e}");
+                continue;
+            }
+        }
         match storage.delete_author_content(pubkey).await {
             Ok(0) => {}
             Ok(_) => feed_changed = true,

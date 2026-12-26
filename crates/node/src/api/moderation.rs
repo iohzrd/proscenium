@@ -38,19 +38,22 @@ pub async fn get_muted_pubkeys(state: &Arc<AppState>) -> CmdResult<Vec<Pubkey>> 
 }
 
 /// Block a user. If the local user follows them, the follow is removed and the gossip
-/// subscription to their feed is closed first.
+/// subscription to their feed is closed. What this device stores of them is hidden and
+/// kept; `delete_blocked_user_content` deletes it.
 pub async fn block_user(state: &Arc<AppState>, pubkey: Pubkey) -> CmdResult<()> {
     let my_id = state.identity.read().await.master_pubkey.clone();
     if pubkey == my_id {
         return Err("cannot block yourself".into());
     }
+    // Before the unfollow: a sync that ends between the two would otherwise delete the
+    // user's content, as that of a user no longer followed.
+    state.storage.block_user(&pubkey).await?;
     let is_following = state.storage.is_following(&my_id, &pubkey).await?;
     if is_following {
         state.storage.unfollow(&my_id, &pubkey).await?;
         state.gossip().unfollow_user(&pubkey).await;
         crate::access::forget(state, &pubkey).await;
     }
-    state.storage.block_user(&pubkey).await?;
     // A blocked user loses an approval as follower, so it no longer receives Listed or
     // Private content after an unblock either, until it is approved again. The denial
     // ends with the unblock, so that it can request again then.

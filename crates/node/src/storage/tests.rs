@@ -5292,6 +5292,35 @@ async fn content_of_authors_no_longer_followed_or_viewed_is_pruned() {
     assert_eq!(s.prune_unkept_content(&me).await.unwrap(), 0);
 }
 
+/// A block keeps what is stored of the user, also after a sync that ran meanwhile and at
+/// the next start, and nothing more of them is stored until the unblock.
+#[tokio::test]
+async fn a_block_keeps_the_stored_content_and_refuses_more() {
+    let s = test_storage().await;
+    let (me, author) = (pk("me"), pk("blocked"));
+    let like = |name: &str| make_interaction(&id(name), &author, &id(name), &me, 1_000);
+    assert!(
+        s.insert_post(&make_post(&id("p1"), &author, 1_000))
+            .await
+            .unwrap()
+    );
+    assert!(s.save_interaction(&like("l1")).await.unwrap());
+    s.block_user(&author).await.unwrap();
+
+    assert_eq!(s.delete_content_unless_kept(&me, &author).await.unwrap(), 0);
+    assert_eq!(s.prune_unkept_content(&me).await.unwrap(), 0);
+    let late = make_post(&id("p2"), &author, 2_000);
+    assert!(!s.insert_post(&late).await.unwrap());
+    assert!(!s.save_interaction(&like("l2")).await.unwrap());
+    assert_eq!(s.count_posts_by_author(&author).await.unwrap(), 1);
+    assert_eq!(s.count_interactions_by_author(&author).await.unwrap(), 1);
+
+    s.unblock_user(&author).await.unwrap();
+    assert!(s.insert_post(&late).await.unwrap());
+    assert_eq!(s.prune_unkept_content(&me).await.unwrap(), 1);
+    assert_eq!(s.count_posts_by_author(&author).await.unwrap(), 0);
+}
+
 /// Two reposts of one post started at the same time store one.
 #[tokio::test]
 async fn a_post_is_reposted_once() {

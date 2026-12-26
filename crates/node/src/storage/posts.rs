@@ -56,12 +56,16 @@ impl Storage {
         rows.iter().map(Self::row_to_post).collect()
     }
 
-    /// Insert a post. Returns `false` if a row with the same `(author, id)` already exists.
+    /// Insert a post. Returns `false` if a row with the same `(author, id)` already exists
+    /// or its author is blocked: a sync that runs while the user blocks the author stores
+    /// nothing after the block.
     pub async fn insert_post(&self, post: &Post) -> Result<bool, AppError> {
         let media_json = serde_json::to_string(&post.media)?;
         let result = sqlx::query(
             "INSERT OR IGNORE INTO posts (id, author, content, timestamp, media_json, reply_to, reply_to_author, quote_of, quote_of_author, signature)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+             WHERE NOT EXISTS (SELECT 1 FROM moderation
+                 WHERE pubkey=?2 AND kind='block' AND state='active')",
         )
         .bind(&post.id)
         .bind(&post.author)

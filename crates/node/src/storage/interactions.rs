@@ -33,14 +33,17 @@ impl Storage {
     }
 
     /// Insert an interaction. Returns `false` if a row with the same `(author, id)` or the
-    /// same `(author, kind, target_post_id)` is already stored.
+    /// same `(author, kind, target_post_id)` is already stored, or its author is blocked,
+    /// as `insert_post` does.
     pub async fn save_interaction(&self, interaction: &Interaction) -> Result<bool, AppError> {
         let kind_str = match interaction.kind {
             InteractionKind::Like => "Like",
         };
         let result = sqlx::query(
             "INSERT OR IGNORE INTO interactions (id, author, kind, target_post_id, target_author, timestamp, signature)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+             WHERE NOT EXISTS (SELECT 1 FROM moderation
+                 WHERE pubkey=?2 AND kind='block' AND state='active')",
         )
         .bind(&interaction.id)
         .bind(&interaction.author)

@@ -131,8 +131,9 @@ impl Storage {
     }
 
     /// Delete the content of `author` as an unfollow does (`delete_author_content`),
-    /// unless `author` is `me`, followed by `me`, or recorded as viewed
-    /// (`record_viewed_author`). The check and the deletion are one write transaction, so
+    /// unless `author` is `me`, followed by `me`, recorded as viewed
+    /// (`record_viewed_author`), or blocked: a block hides what is stored of a user, and
+    /// only `delete_blocked_user_content` deletes it. The check and the deletion are one write transaction, so
     /// a follow or view recorded meanwhile keeps the content. Returns the number of
     /// posts deleted.
     pub async fn delete_content_unless_kept(
@@ -143,7 +144,9 @@ impl Storage {
         const KEPT: &str = "SELECT EXISTS (SELECT 1 FROM social_graph
                  WHERE follower=?1 AND followee=?2 AND state='active'
                    AND followed_at IS NOT NULL)
-             OR EXISTS (SELECT 1 FROM viewed_authors WHERE pubkey=?2)";
+             OR EXISTS (SELECT 1 FROM viewed_authors WHERE pubkey=?2)
+             OR EXISTS (SELECT 1 FROM moderation
+                 WHERE pubkey=?2 AND kind='block' AND state='active')";
         if author == me {
             return Ok(0);
         }
@@ -186,7 +189,9 @@ impl Storage {
              WHERE author != ?1
                AND author NOT IN (SELECT followee FROM social_graph
                      WHERE follower=?1 AND state='active' AND followed_at IS NOT NULL)
-               AND author NOT IN (SELECT pubkey FROM viewed_authors)",
+               AND author NOT IN (SELECT pubkey FROM viewed_authors)
+               AND author NOT IN (SELECT pubkey FROM moderation
+                     WHERE kind='block' AND state='active')",
         )
         .bind(me)
         .fetch_all(&self.pool)
