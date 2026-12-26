@@ -3,9 +3,11 @@ name: Release
 # A tag v<version>, where <version> is the client crate's, builds the client for Linux
 # (AppImage), macOS (universal disk image), Windows (installer and zip) and Android
 # (signed APK), and attaches them to a draft release of the tag. Run by hand
-# (workflow_dispatch), it builds them as the run's artifacts only.
+# (workflow_dispatch), it builds them as the run's artifacts only. The builds do not wait
+# for CI, which runs beside them; the release needs CI and every desktop build to pass.
 #
-# The APK is signed with the keystore in these repository secrets:
+# The APK is signed with the keystore in these repository secrets. Without them the
+# Android build is skipped, and the release has the desktop builds only:
 #   ANDROID_KEYSTORE_BASE64   the keystore file, base64-encoded
 #   ANDROID_KEYSTORE_PASSWORD its password
 #   ANDROID_KEY_ALIAS         the alias of the signing key
@@ -28,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      android: ${{ steps.android.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -41,8 +44,20 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # A job's `if` cannot read secrets.
+      - name: Check for the Android keystore
+        id: android
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::the ANDROID_KEYSTORE_BASE64 secret is not set: no APK is built"
+          fi
+
   linux:
-    needs: [ci, version]
+    needs: version
     # The oldest supported runner: the AppImage runs on systems with its glibc or newer.
     runs-on: ubuntu-22.04
     steps:
@@ -70,7 +85,7 @@ jobs:
           if-no-files-found: error
 
   macos:
-    needs: [ci, version]
+    needs: version
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,7 +115,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: [ci, version]
+    needs: version
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,7 +164,8 @@ jobs:
           if-no-files-found: error
 
   android:
-    needs: [ci, version]
+    needs: version
+    if: needs.version.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,10 +186,6 @@ jobs:
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$KEYSTORE" ]; then
-            echo "the ANDROID_KEYSTORE_BASE64 secret is not set" >&2
-            exit 1
-          fi
           echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
 
       - name: Build the APK
@@ -199,8 +211,13 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [version, linux, macos, windows, android]
-    if: github.ref_type == 'tag'
+    needs: [ci, version, linux, macos, windows, android]
+    # A skipped Android build does not hold back the release; a failed one does.
+    if: >-
+      !cancelled() && github.ref_type == 'tag'
+      && needs.ci.result == 'success' && needs.linux.result == 'success'
+      && needs.macos.result == 'success' && needs.windows.result == 'success'
+      && (needs.android.result == 'success' || needs.android.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write

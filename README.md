@@ -132,9 +132,9 @@ The AppImage bundles the client, its desktop entry and icon, and xkbcommon; it u
 
 ## Releases
 
-Pushing a tag `v<version>`, where `<version>` is the client's, runs CI, then builds the AppImage, the macOS disk image, a Windows installer and zip, and a signed Android APK (arm64-v8a and x86_64), and attaches them to a draft release of the tag. A tag that is not the client's version fails the run. Run by hand from the Actions tab, the workflow builds the same files as the run's artifacts, without a release.
+Pushing a tag `v<version>`, where `<version>` is the client's, runs CI and builds the AppImage, the macOS disk image, a Windows installer and zip, and a signed Android APK (arm64-v8a and x86_64), and attaches them to a draft release of the tag once CI and the builds have passed. A tag that is not the client's version fails the run. Run by hand from the Actions tab, the workflow builds the same files as the run's artifacts, without a release.
 
-The APK is signed with a keystore from the repository's secrets: `ANDROID_KEYSTORE_BASE64` (the keystore file, base64-encoded), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Keep the keystore: Android installs an update only if it is signed with the same key. The Tauri app's release builds were signed with an upload key, `proscenium-upload.jks` (alias `upload`); the secrets name that keystore, so that the client updates them. The macOS and Windows builds are not signed or notarized.
+The APK is signed with a keystore from the repository's secrets; without them the release has no APK: `ANDROID_KEYSTORE_BASE64` (the keystore file, base64-encoded), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Keep the keystore: Android installs an update only if it is signed with the same key. The Tauri app's release builds were signed with an upload key, `proscenium-upload.jks` (alias `upload`); the secrets name that keystore, so that the client updates them. The macOS and Windows builds are not signed or notarized.
 
 ## Versions
 
