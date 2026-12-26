@@ -2206,6 +2206,7 @@ pub mod tests {
         assert_eq!(opened(cx), Some(post.id.clone()));
 
         // In its thread the post, with the replies heading under it, spans the list.
+        wait_until(cx, |cx| shows(window, &format!("card-{}", post.id), cx));
         let (card, list) = cx
             .update_window(window, |_, window, cx| {
                 window.render_frame(cx);
