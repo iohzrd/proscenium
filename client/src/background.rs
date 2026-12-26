@@ -22,7 +22,7 @@
 //! is nothing to ask for and no setting.
 
 use crate::bridge::Node;
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Global, Task};
 use node::api;
 use protocol::Id;
 use std::cell::RefCell;
@@ -183,9 +183,13 @@ pub fn set_stage(speaking: bool, cx: &App) {
 /// once the node runs, while the app is on screen: Android allows the start only then.
 /// Called again, it shows the notification of the service again (`notifications::init`).
 pub fn init(cx: &mut App) {
-    if !supported(cx) {
-        return;
+    if supported(cx) {
+        keep_as_stored(cx).detach();
     }
+}
+
+/// Read the user's setting, and ask to keep running if it says so.
+fn keep_as_stored(cx: &mut App) -> Task<()> {
     let stored =
         Node::global(cx).call(|state| async move { api::get_run_in_background(&state).await });
     cx.spawn(async move |cx| match stored.await {
@@ -197,7 +201,6 @@ pub fn init(cx: &mut App) {
         Ok(false) => {}
         Err(e) => log::warn!("reading whether to keep running in the background: {e}"),
     })
-    .detach();
 }
 
 #[cfg(test)]
@@ -258,10 +261,9 @@ pub(crate) mod tests {
         let asked = record(cx);
         assert!(cx.update(|cx| supported(cx)));
         node.run(|state| async move { api::set_run_in_background(&state, false).await });
-        cx.update(init);
-        // The answer of this later call arrives after the one `init` waits for.
-        assert!(!node.run(|state| async move { api::get_run_in_background(&state).await }));
-        cx.run_until_parked();
+        // Done before the setting changes below, which it would otherwise read.
+        let asking = cx.update(keep_as_stored);
+        wait_until(cx, |_| asking.is_ready());
         assert!(asked.borrow().is_empty());
 
         node.run(|state| async move { api::set_run_in_background(&state, true).await });
