@@ -12,6 +12,12 @@ name: Release
 #   ANDROID_KEYSTORE_PASSWORD its password
 #   ANDROID_KEY_ALIAS         the alias of the signing key
 #   ANDROID_KEY_PASSWORD      the key's password
+# Android installs an update only if it is signed with the same key, so keep the keystore.
+# It is the Tauri app's upload keystore, proscenium-upload.jks (alias upload), so that the
+# client updates that app's release builds.
+#
+# The macOS and Windows builds are not signed or notarized. A tag that is not the client's
+# version fails the run.
 
 on:
   push:
