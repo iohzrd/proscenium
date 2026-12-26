@@ -1278,36 +1278,34 @@ impl Render for ProfileView {
             .gap_1()
             .children(ids.into_iter().map(|(key, label, id)| {
                 let copied = self.copied.as_deref() == Some(key.as_str());
+                // Buttons rather than links of the row's small text, which are too
+                // small to tap on a phone.
                 let qr = (key == "pubkey").then(|| {
                     let (pubkey, node_id) = qr_target.clone();
-                    div()
-                        .id("show-qr")
-                        .test_support()
+                    Button::new("show-qr")
+                        .label(tr!("QR"))
+                        .ghost()
+                        .small()
                         .flex_none()
-                        .cursor_pointer()
-                        .text_color(theme.link)
-                        .child(tr!("QR"))
                         .on_click(move |_, window, cx| {
                             crate::qr::open_profile_qr(&pubkey, node_id.as_ref(), window, cx)
                         })
                 });
                 let link = (key == "pubkey").then(|| {
-                    div()
-                        .id("copy-link")
-                        .test_support()
-                        .flex_none()
-                        .cursor_pointer()
-                        .text_color(theme.link)
-                        .child(match self.copied.as_deref() {
+                    Button::new("copy-link")
+                        .label(match self.copied.as_deref() {
                             _ if self.linking => tr!("Copying..."),
                             Some("link") => tr!("Link copied"),
                             Some("app-link") => tr!("App link copied"),
                             _ => tr!("Link"),
                         })
+                        .ghost()
+                        .small()
+                        .flex_none()
                         .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
                 });
                 h_flex()
-                    .gap_2()
+                    .gap_1()
                     .items_center()
                     .text_xs()
                     .child(
@@ -1319,13 +1317,11 @@ impl Render for ProfileView {
                     )
                     .child(div().flex_1().min_w_0().truncate().child(id.clone()))
                     .child(
-                        div()
-                            .id(SharedString::from(format!("copy-{key}")))
-                            .test_support()
+                        Button::new(SharedString::from(format!("copy-{key}")))
+                            .label(if copied { tr!("Copied") } else { tr!("Copy") })
+                            .ghost()
+                            .small()
                             .flex_none()
-                            .cursor_pointer()
-                            .text_color(theme.link)
-                            .child(if copied { tr!("Copied") } else { tr!("Copy") })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.copy(key.clone(), id.clone(), cx)
                             })),
