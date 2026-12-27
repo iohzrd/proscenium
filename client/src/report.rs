@@ -375,7 +375,7 @@ fn reason_label(reason: ReportReason) -> SharedString {
         ReportReason::ChildSafety => tr!("Sexual exploitation or endangerment of a child"),
         ReportReason::Harassment => tr!("Threats, harassment or bullying"),
         ReportReason::Hate => tr!("Violence, terrorism or hatred against a group"),
-        ReportReason::SexualContent => tr!("Sexual content without consent"),
+        ReportReason::SexualContent => tr!("Sexual content"),
         ReportReason::PrivateInformation => tr!("Private information of a person"),
         ReportReason::Impersonation => tr!("Impersonation"),
         ReportReason::Scam => tr!("Scam, phishing or fraud"),

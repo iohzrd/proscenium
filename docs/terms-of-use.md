@@ -1,6 +1,6 @@
 # Terms of Use
 
-Last updated: 2026-12-13
+Last updated: 2026-12-26
 
 These terms apply to your use of the Proscenium app and of the discovery server at discovery.identia.app. Proscenium is developed by an individual developer ("we", "us"). The app asks you to accept these terms before you use it, and again when they change. If you do not accept them, do not use the app.
 
@@ -27,7 +27,7 @@ You must not use Proscenium to publish, send or speak content, or to take action
 - sexually exploit or endanger children, including any child sexual abuse material;
 - threaten, harass, bully or intimidate a person;
 - promote violence, terrorism or hatred against people based on race, ethnicity, national origin, religion, disability, sex, gender identity, sexual orientation, age or another protected characteristic;
-- show sexual content of a person without that person's consent, or sexual content involving a minor;
+- contain, promote or ask for sexual content, such as pornography, sexual acts or sexually suggestive nudity, whether real, drawn or generated. This includes any sexual content of a person who did not consent to it;
 - reveal another person's private information, such as an address, phone number or identity documents, without their consent;
 - impersonate another person or organization in a misleading way;
 - deceive people, including scams, phishing and fraudulent offers;

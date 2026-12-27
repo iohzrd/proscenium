@@ -160,7 +160,7 @@ impl ReportReason {
             Self::ChildSafety => "Sexual exploitation or endangerment of a child",
             Self::Harassment => "Threats, harassment or bullying",
             Self::Hate => "Violence, terrorism or hatred against a group",
-            Self::SexualContent => "Sexual content without consent",
+            Self::SexualContent => "Sexual content",
             Self::PrivateInformation => "Private information of a person",
             Self::Impersonation => "Impersonation",
             Self::Scam => "Scam, phishing or fraud",
