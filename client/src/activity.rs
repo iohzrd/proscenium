@@ -567,6 +567,7 @@ impl ActivityView {
                     body_is_card = true;
                     post_card(
                         post,
+                        &[],
                         &self.cache,
                         CardActions {
                             reply: None,

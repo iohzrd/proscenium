@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 const PAGE_SIZE: usize = 30;
 /// Most posts one refresh reads again.
 const REFRESH_MAX: usize = 100;
+/// The feed loads older pages by itself until this many posts show: collapsed reposts can
+/// leave a page too short to scroll.
+const SHOWN_MIN: usize = 10;
 /// How often the feed asks for a sync of every followed user while the window is active.
 const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(600);
 /// How long after the last sync request activating the window asks for another.
@@ -57,7 +60,7 @@ pub struct FeedView {
 impl FeedView {
     pub fn new(cache: Entity<Cache>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| Composer::new(cache.clone(), None, window, cx));
-        let posts = PostList::new(cache.clone(), cx);
+        let posts = PostList::new(cache.clone(), cx).collapsing_reposts();
         let subscriptions = vec![
             cx.observe(&cache, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -152,6 +155,9 @@ impl FeedView {
                         this.exhausted = false;
                     }
                     load_related(&merge.added, &this.cache, cx);
+                    if this.posts.visible_len() < SHOWN_MIN {
+                        this.load_more(cx);
+                    }
                     cx.notify();
                 });
             }
@@ -270,8 +276,14 @@ impl FeedView {
                 match result {
                     Ok(posts) => {
                         this.exhausted = posts.len() < PAGE_SIZE;
+                        let shown = this.posts.visible_len();
                         let added = this.posts.append(posts);
                         load_related(added, &this.cache, cx);
+                        // Nothing to scroll to in a page of collapsed reposts.
+                        let now = this.posts.visible_len();
+                        if now < SHOWN_MIN || now <= shown {
+                            this.load_more(cx);
+                        }
                         cx.notify();
                     }
                     Err(e) => log::warn!("loading older posts: {e}"),
@@ -439,6 +451,31 @@ mod tests {
     };
     use node::api;
     use std::time::Duration;
+
+    #[gpui_kit::test]
+    fn a_repost_next_to_its_post_does_not_show(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let post =
+            node.run(
+                |state| async move { api::create_post(&state, api::NewPost::text("Hello")).await },
+            );
+        let (target, author) = (post.id.clone(), post.author.clone());
+        let repost =
+            node.run(move |state| async move { api::repost(&state, target, author).await });
+        let (window, app) = open(cx, node.take_events());
+        wait_until(cx, |cx| shows(window, &format!("text-{}", post.id), cx));
+        // Both are in the list, the repost first, and only the post shows.
+        cx.update(|cx| {
+            let feed = app.read(cx).feed().read(cx);
+            assert_eq!(feed.posts().len(), 2);
+            assert_eq!(feed.posts().visible_len(), 1);
+            assert!(feed.posts().is_at_top());
+        });
+        assert!(!shows(window, &format!("reposted-{}", repost.id), cx));
+        assert!(!shows(window, "scroll-top", cx));
+    }
 
     #[gpui_kit::test]
     fn a_post_kept_after_its_deletion_is_marked_and_can_be_removed(cx: &mut TestAppContext) {
@@ -676,6 +713,45 @@ mod tests {
         pan(window, "posts", &[20., 100., 100., 100.], cx);
         assert!(feed.read_with(cx, |feed, _| feed.last_sync_request.is_none()));
         assert!(feed.read_with(cx, |feed, _| feed.pull.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_feed_that_starts_with_a_collapsed_repost_scrolls_back_to_its_top(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.set_profile("Tess");
+        let mut last = None;
+        for n in 0..20 {
+            std::thread::sleep(Duration::from_millis(2));
+            last = Some(node.run(move |state| async move {
+                api::create_post(&state, api::NewPost::text(format!("Post {n}"))).await
+            }));
+        }
+        let last = last.expect("a post");
+        std::thread::sleep(Duration::from_millis(2));
+        node.run(move |state| async move { api::repost(&state, last.id, last.author).await });
+        let (window, app) = open(cx, node.take_events());
+        let feed = app.read_with(cx, |app, _| app.feed().clone());
+        wait_until(cx, |cx| {
+            feed.read_with(cx, |feed, _| feed.posts().len() == 21)
+        });
+        let scroll = |by: f32, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.scroll("posts", ScrollDelta::Pixels(point(px(0.), px(by))), cx)
+            })
+            .expect("app window");
+            cx.run_until_parked();
+        };
+        scroll(-1500., cx);
+        assert!(shows(window, "scroll-top", cx));
+        assert!(!feed.read_with(cx, |feed, _| feed.posts().is_at_top()));
+        scroll(5000., cx);
+        assert!(feed.read_with(cx, |feed, _| feed.posts().is_at_top()));
+        assert!(!shows(window, "scroll-top", cx));
+        // So a pull there refreshes.
+        pan(window, "feed-body", &[20., 60., 60., 60.], cx);
+        assert!(feed.read_with(cx, |feed, _| feed.last_sync_request.is_some()));
     }
 
     #[gpui_kit::test]

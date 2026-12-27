@@ -681,6 +681,8 @@
   "{minutes}m": "{minutes}m",
   "{name} (default)": "{name} (default)",
   "{name} (not connected)": "{name} (not connected)",
+  "{name} and {count} others reposted": "{name} and {count} others reposted",
+  "{name} and {other} reposted": "{name} and {other} reposted",
   "{name} is calling": "{name} is calling",
   "{name} is typing...": "{name} is typing...",
   "{name} mentioned you": "{name} mentioned you",

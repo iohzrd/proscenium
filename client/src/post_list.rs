@@ -11,7 +11,7 @@ use gpui_kit::{
     Window, div, list, prelude::*, px,
 };
 use protocol::{Id, Post, Pubkey};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A new page is wanted when the last visible post is this close to the end.
 const LOAD_MORE_THRESHOLD: usize = 5;
@@ -19,6 +19,9 @@ const LOAD_MORE_THRESHOLD: usize = 5;
 pub const SHOWN_POSTS: usize = 30;
 /// Posts before and after the shown ones counted as shown (`PostList::shown_ids`).
 pub const SHOWN_AROUND: usize = 5;
+/// A repost collapses into the post it reposts, or into a newer repost of it, when that
+/// is at most this many posts away in the list (`PostList::collapsing_reposts`).
+const COLLAPSE_WITHIN: usize = 50;
 
 /// A view that shows a `PostList`.
 pub trait PostListOwner: Sized + 'static {
@@ -46,6 +49,13 @@ pub struct PostList {
     /// Posts added or removed here, not by `merge_head`, counted: a refresh read before
     /// the last of them would undo it, so it is not merged (`finish_refresh`).
     changes: u64,
+    /// Whether a post and its reposts near each other show once.
+    collapse_reposts: bool,
+    /// The reposts not shown for that reason. They keep their rows, without a height, so
+    /// that rows and posts stay the same and pages follow the last post read.
+    collapsed: HashSet<Id>,
+    /// By the repost shown for them, who else reposted the same post.
+    also_reposted: HashMap<Id, Vec<Pubkey>>,
     /// Whether a refresh is being read.
     refreshing: bool,
     /// Whether another refresh was asked for while one was being read: it runs after it.
@@ -90,7 +100,8 @@ impl PostList {
             cx.defer(move |cx| {
                 let _ = view.update(cx, |this, cx| {
                     let list = this.posts_mut();
-                    let scrolled_away = list.list.logical_scroll_top().item_ix > 0;
+                    let top = list.list.logical_scroll_top().item_ix;
+                    let scrolled_away = list.visible_in(0, top) > 0;
                     if scrolled_away != list.scrolled_away {
                         list.scrolled_away = scrolled_away;
                         cx.notify();
@@ -99,7 +110,8 @@ impl PostList {
                     list.cache
                         .clone()
                         .update(cx, |cache, cx| cache.load_stale_engagement(shown, cx));
-                    if last_visible + LOAD_MORE_THRESHOLD >= this.posts().posts.len() {
+                    let list = this.posts();
+                    if list.visible_in(last_visible, list.len()) <= LOAD_MORE_THRESHOLD {
                         this.near_end(cx);
                     }
                 });
@@ -115,6 +127,9 @@ impl PostList {
             composing: None,
             reply_composer: None,
             changes: 0,
+            collapse_reposts: false,
+            collapsed: HashSet::new(),
+            also_reposted: HashMap::new(),
             refreshing: false,
             refresh_again: false,
         }
@@ -151,6 +166,76 @@ impl PostList {
     pub fn without_authors(mut self) -> Self {
         self.authors = false;
         self
+    }
+
+    /// Show a post and its reposts once where they are near each other: the post itself,
+    /// or else its newest repost, which names the others who reposted it.
+    pub fn collapsing_reposts(mut self) -> Self {
+        self.collapse_reposts = true;
+        self
+    }
+
+    /// Work out again which reposts collapse, after the posts or the open composer
+    /// changed. A repost with a composer open under it stays.
+    fn collapse(&mut self) {
+        if !self.collapse_reposts {
+            return;
+        }
+        let rows: HashMap<&Id, usize> = self
+            .posts
+            .iter()
+            .enumerate()
+            .map(|(ix, post)| (&post.id, ix))
+            .collect();
+        let composing = self.composing.as_ref().map(|inline| &inline.card);
+        let mut collapsed = HashSet::new();
+        let mut also_reposted: HashMap<Id, Vec<Pubkey>> = HashMap::new();
+        // By the post reposted, the row of its last repost that shows.
+        let mut shown: HashMap<&Id, usize> = HashMap::new();
+        for (ix, post) in self.posts.iter().enumerate() {
+            let Some(target) = post.quote_of.as_ref().filter(|_| is_repost(post)) else {
+                continue;
+            };
+            let near = |row: &&usize| ix.abs_diff(**row) <= COLLAPSE_WITHIN;
+            if composing == Some(&post.id) {
+                shown.insert(target, ix);
+            } else if rows.get(target).filter(near).is_some() {
+                collapsed.insert(post.id.clone());
+            } else if let Some(row) = shown.get(target).filter(near) {
+                collapsed.insert(post.id.clone());
+                let repost = &self.posts[*row];
+                let also = also_reposted.entry(repost.id.clone()).or_default();
+                if post.author != repost.author && !also.contains(&post.author) {
+                    also.push(post.author.clone());
+                }
+            } else {
+                shown.insert(target, ix);
+            }
+        }
+        for (ix, post) in self.posts.iter().enumerate() {
+            if collapsed.contains(&post.id) != self.collapsed.contains(&post.id)
+                || also_reposted.get(&post.id) != self.also_reposted.get(&post.id)
+            {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
+        self.collapsed = collapsed;
+        self.also_reposted = also_reposted;
+    }
+
+    /// How many of the posts from row `start` up to row `end` show.
+    fn visible_in(&self, start: usize, end: usize) -> usize {
+        self.posts
+            .get(start..end.min(self.posts.len()))
+            .unwrap_or_default()
+            .iter()
+            .filter(|post| !self.collapsed.contains(&post.id))
+            .count()
+    }
+
+    /// How many posts show: all but the collapsed reposts.
+    pub fn visible_len(&self) -> usize {
+        self.visible_in(0, self.posts.len())
     }
 
     /// Open a composer for `target` under the post `card`, or close it if that one is
@@ -194,6 +279,7 @@ impl PostList {
             composer,
             _events: events,
         });
+        list.collapse();
         list.remeasure_composer_row();
         cx.notify();
     }
@@ -213,6 +299,7 @@ impl PostList {
     fn close_composer(&mut self) {
         self.remeasure_composer_row();
         self.composing = None;
+        self.collapse();
     }
 
     fn remeasure_composer_row(&self) {
@@ -229,9 +316,11 @@ impl PostList {
         self.composing.as_ref().map(|inline| &inline.composer)
     }
 
-    /// Whether the list shows its very top.
+    /// Whether the list shows its very top. Scrolled back there, the list is at its first
+    /// row with a height, after any collapsed reposts.
     pub fn is_at_top(&self) -> bool {
-        self.list.logical_scroll_top() == ListOffset::default()
+        let top = self.list.logical_scroll_top();
+        top.offset_in_item == px(0.) && self.visible_in(0, top.item_ix) == 0
     }
 
     pub fn scroll_to_top(&mut self) {
@@ -244,13 +333,29 @@ impl PostList {
     pub fn shown_ids(&self) -> Vec<Id> {
         let top = self.list.logical_scroll_top().item_ix;
         let start = top.saturating_sub(SHOWN_AROUND);
-        let end = (top + SHOWN_POSTS + SHOWN_AROUND).min(self.posts.len());
+        let mut left = SHOWN_POSTS + SHOWN_AROUND;
+        let rows = self
+            .posts
+            .get(top..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|post| {
+                if self.collapsed.contains(&post.id) {
+                    return true;
+                }
+                let within = left > 0;
+                left = left.saturating_sub(1);
+                within
+            })
+            .count();
+        let end = (top + rows).min(self.posts.len());
         // A repost card shows the counts of the post it reposts, and a quote the quoted
         // post's.
         self.posts
             .get(start..end)
             .unwrap_or_default()
             .iter()
+            .filter(|post| !self.collapsed.contains(&post.id))
             .flat_map(|post| std::iter::once(post.id.clone()).chain(post.quote_of.clone()))
             .collect()
     }
@@ -281,6 +386,8 @@ impl PostList {
         self.scrolled_away = false;
         self.composing = None;
         self.reply_composer = None;
+        self.collapsed.clear();
+        self.also_reposted.clear();
         self.list.reset(0);
     }
 
@@ -301,12 +408,13 @@ impl PostList {
         sort(&mut fresh, false);
         let count = fresh.len();
         // The list keeps the post at its top in place; at the very top the new posts show.
-        let at_top = self.list.logical_scroll_top() == ListOffset::default();
+        let at_top = self.is_at_top();
         if count > 0 {
             self.changes += 1;
         }
         self.posts.splice(0..0, fresh);
         self.list.splice(0..0, count);
+        self.collapse();
         if at_top {
             self.list.scroll_to(ListOffset::default());
         }
@@ -318,6 +426,7 @@ impl PostList {
         let removed = self.take_out(id);
         if removed {
             self.changes += 1;
+            self.collapse();
         }
         removed
     }
@@ -399,7 +508,7 @@ impl PostList {
             })
             .map(|p| p.id.clone())
             .collect();
-        let at_top = self.list.logical_scroll_top() == ListOffset::default();
+        let at_top = self.is_at_top();
         for id in &gone {
             self.take_out(id);
         }
@@ -419,6 +528,7 @@ impl PostList {
             self.list.splice(ix..ix, 1);
             added.push(post);
         }
+        self.collapse();
         if at_top && !(gone.is_empty() && added.is_empty()) {
             self.list.scroll_to(ListOffset::default());
         }
@@ -438,6 +548,7 @@ impl PostList {
         let count = older.len();
         self.posts.extend(older);
         self.list.splice(start..start, count);
+        self.collapse();
         &self.posts[start..]
     }
 
@@ -455,10 +566,22 @@ impl PostList {
                     cx.processor(move |this: &mut V, ix: usize, _, cx| {
                         let list = this.posts();
                         let post = &list.posts[ix];
+                        if list.collapsed.contains(&post.id) {
+                            return div().into_any_element();
+                        }
                         let thread_post = list.thread.as_ref() == Some(&post.id);
                         let actions = card_actions(post, thread_post, cx);
                         let context = list.thread.is_none() || post.reply_to != list.thread;
-                        let card = post_card(post, &list.cache, actions, context, list.authors, cx);
+                        let also = list.also_reposted.get(&post.id);
+                        let card = post_card(
+                            post,
+                            also.map_or(&[], Vec::as_slice),
+                            &list.cache,
+                            actions,
+                            context,
+                            list.authors,
+                            cx,
+                        );
                         let composer = list
                             .composing
                             .as_ref()
@@ -681,6 +804,90 @@ mod tests {
             list.clear();
             assert!(list.is_empty());
             assert_eq!(list.list.item_count(), 0);
+        });
+    }
+
+    /// A repost of the post `target`, by `author`.
+    fn repost(name: &str, timestamp: u64, author: &str, target: &str) -> Post {
+        Post {
+            author: pk(author),
+            quote_of: Some(id(target)),
+            quote_of_author: Some(pk("author")),
+            ..post(name, timestamp)
+        }
+    }
+
+    /// The names of the posts that show.
+    fn visible(list: &PostList) -> Vec<String> {
+        let shown = list
+            .posts
+            .iter()
+            .filter(|p| !list.collapsed.contains(&p.id));
+        shown.map(name).collect()
+    }
+
+    #[gpui_kit::test]
+    fn a_post_and_its_reposts_nearby_show_once(cx: &mut TestAppContext) {
+        let holder = cx.new(|cx| Holder {
+            posts: PostList::new(cx.new(Cache::new), cx).collapsing_reposts(),
+        });
+        holder.update(cx, |holder, _| {
+            let list = &mut holder.posts;
+            // The post is in the list: its repost does not show, a quote does.
+            let quote = Post {
+                content: "Look".into(),
+                ..repost("quote", 203, "bea", "a")
+            };
+            list.append(vec![quote, repost("r", 202, "bea", "a"), post("a", 201)]);
+            assert_eq!(visible(list), ["quote", "a"]);
+            assert_eq!(list.visible_len(), 2);
+            // Rows and posts stay the same.
+            assert_eq!(list.list.item_count(), 3);
+            assert_eq!(list.shown_ids(), [id("quote"), id("a"), id("a")]);
+            // The post is deleted: the repost shows.
+            list.remove(&id("a"));
+            assert_eq!(visible(list), ["quote", "r"]);
+            list.clear();
+
+            // The post is not in the list: its newest repost shows and names the others,
+            // each once.
+            list.append(vec![
+                repost("r4", 204, "tess", "old"),
+                repost("r3", 203, "bea", "old"),
+                repost("r2", 202, "cara", "old"),
+                repost("r1", 201, "bea", "old"),
+            ]);
+            assert_eq!(visible(list), ["r4"]);
+            assert_eq!(list.also_reposted[&id("r4")], [pk("bea"), pk("cara")]);
+            assert!(list.is_at_top());
+            // The newest is undone: the next one takes its place.
+            assert!(list.drop_reposts(&pk("tess"), &id("old")));
+            assert_eq!(visible(list), ["r3"]);
+            assert_eq!(list.also_reposted[&id("r3")], [pk("cara")]);
+            list.clear();
+
+            // A post too far down does not hide its repost.
+            list.append(vec![repost("r", 200, "bea", "a")]);
+            let between = 0..COLLAPSE_WITHIN as u64;
+            list.append(between.map(|n| post(&format!("p{n}"), 199 - n)).collect());
+            list.append(vec![post("a", 100)]);
+            assert_eq!(list.visible_len(), COLLAPSE_WITHIN + 2);
+            // One post fewer between them, and it does.
+            list.remove(&id("p0"));
+            assert_eq!(list.visible_len(), COLLAPSE_WITHIN);
+            assert!(list.collapsed.contains(&id("r")));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn only_the_feed_collapses_reposts(cx: &mut TestAppContext) {
+        let holder = cx.new(|cx| Holder {
+            posts: PostList::new(cx.new(Cache::new), cx),
+        });
+        holder.update(cx, |holder, _| {
+            let list = &mut holder.posts;
+            list.append(vec![repost("r", 2, "author", "a"), post("a", 1)]);
+            assert_eq!(visible(list), ["r", "a"]);
         });
     }
 

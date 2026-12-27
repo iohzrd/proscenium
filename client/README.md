@@ -186,7 +186,13 @@ plays through a fakesink.
   under the row,
   with counts read from storage again after each action and interaction event. Reply and
   Quote open a composer inside the post's list row; `ListState::remeasure_items` makes the
-  list measure that row again. A quote without text is a repost. Views that own a list
+  list measure that row again. A quote without text is a repost. In the feed, a post and
+  its reposts at most 50 posts apart show once (`PostList::collapsing_reposts`): the post
+  itself, or, where it is further down or not in the feed, its newest repost, which names
+  who else reposted it ("Tess and 2 others reposted"). The others keep their rows without a
+  height, so that rows and posts stay the same and the next page follows the last post
+  read; what depends on the scroll position (the Top button, the pull, the next page)
+  counts only the rows that show. Profiles list every repost. Views that own a list
   implement `PostListOwner`. A repost card shows the post reposted, a quote shows the
   start of the quoted post, and a reply starts with the author and the start of the post
   it replies to, all loaded from storage (`api::get_post`) into the cache, which remembers

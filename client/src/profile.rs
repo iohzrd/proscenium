@@ -1593,11 +1593,12 @@ mod tests {
         let (window, _app) = app::tests::open(cx, node.take_events());
         let card = |what: &str, post: &Post| format!("{what}-{}", post.id);
 
-        // The feed names every author.
-        wait_until(cx, |cx| shows(window, &card("author", &repost), cx));
+        // The feed names every author, and shows the reposted post without its repost.
+        wait_until(cx, |cx| shows(window, &card("author", &theirs), cx));
         assert!(shows(window, &card("author", &own), cx));
+        assert!(!shows(window, &card("author", &repost), cx));
 
-        // The own profile leaves out its owner but names Bea on the repost.
+        // The own profile leaves out its owner but shows the repost, and names Bea on it.
         cx.update(|cx| app::open_profile(node.pubkey(), cx));
         wait_until(cx, |cx| shows(window, &card("time", &own), cx));
         wait_until(cx, |cx| shows(window, &card("author", &repost), cx));

@@ -94,6 +94,24 @@ pub fn is_repost(post: &Post) -> bool {
     post.quote_of.is_some() && post.content.is_empty() && post.media.is_empty()
 }
 
+/// The line above a repost: who reposted the post below it.
+fn reposted_by(author: &Pubkey, others: &[Pubkey], cache: &Cache) -> SharedString {
+    let name = cache.display_name(author);
+    match others {
+        [] => tr!("{name} reposted", name = name),
+        [other] => tr!(
+            "{name} and {other} reposted",
+            name = name,
+            other = cache.display_name(other)
+        ),
+        others => tr!(
+            "{name} and {count} others reposted",
+            name = name,
+            count = others.len()
+        ),
+    }
+}
+
 /// The flex shrink factor of the key in a post's header. Taffy shrinks items in proportion
 /// to factor times width, so in a narrow header the name shrinks by under 0.001 px until
 /// the key is 0 px wide, and is not truncated before then.
@@ -101,9 +119,11 @@ const SHORT_ID_SHRINK: f32 = 1e6;
 
 /// A post in a list. A repost shows the post it reposts once that is loaded, and a quote
 /// shows the quoted post below its own text. With `reply_context`, a reply starts with the
-/// post it replies to. Element ids name `post`, the list entry.
+/// post it replies to. A repost also names `also_reposted`, who reposted the same post.
+/// Element ids name `post`, the list entry.
 pub fn post_card(
     post: &Post,
+    also_reposted: &[Pubkey],
     cache: &Entity<Cache>,
     actions: CardActions,
     reply_context: bool,
@@ -169,7 +189,7 @@ pub fn post_card(
         .border_color(theme.border);
     if repost {
         let line = if quoted.is_some() {
-            tr!("{name} reposted", name = data.display_name(&post.author))
+            reposted_by(&post.author, also_reposted, data)
         } else {
             match &post.quote_of_author {
                 Some(author) => tr!("Reposted {name}", name = data.display_name(author)),
@@ -178,6 +198,8 @@ pub fn post_card(
         };
         card = card.child(
             div()
+                .id(SharedString::from(format!("reposted-{}", post.id)))
+                .test_support()
                 .text_sm()
                 .text_color(theme.muted_foreground)
                 .child(line),
@@ -1079,6 +1101,25 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_repost_names_who_reposted(cx: &mut TestAppContext) {
+        use protocol::test_util::pk;
+        let cache = cx.new(Cache::new);
+        cache.read_with(cx, |cache, _| {
+            let names = |others: &[Pubkey]| reposted_by(&pk("a"), others, cache).to_string();
+            let name = |key: &str| cache.display_name(&pk(key));
+            assert_eq!(names(&[]), format!("{} reposted", name("a")));
+            assert_eq!(
+                names(&[pk("b")]),
+                format!("{} and {} reposted", name("a"), name("b"))
+            );
+            assert_eq!(
+                names(&[pk("b"), pk("c")]),
+                format!("{} and 2 others reposted", name("a"))
+            );
+        });
+    }
+
+    #[gpui_kit::test]
     fn dragging_over_a_body_selects_text_that_copies(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let opening = cx.update(|cx| {
@@ -1388,7 +1429,15 @@ mod tests {
                 .id("card")
                 .test_support()
                 .w(self.width)
-                .child(post_card(&self.post, &self.cache, actions, false, true, cx))
+                .child(post_card(
+                    &self.post,
+                    &[],
+                    &self.cache,
+                    actions,
+                    false,
+                    true,
+                    cx,
+                ))
         }
     }
 

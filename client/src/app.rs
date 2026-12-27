@@ -1992,7 +1992,8 @@ pub mod tests {
         };
         wait_until(cx, |_| peer_likes(&peer) == 1);
 
-        // The repost shows in the feed as the user's own post until it is undone.
+        // The repost is in the feed until it is undone, next to its post, which shows for
+        // both.
         click(window, &repost, cx);
         wait_until(cx, |cx| state(cx) == Some((1, 1, true, false)));
         let (own, target) = (node.pubkey(), post.id.clone());
@@ -2003,11 +2004,19 @@ pub mod tests {
                 .filter(|p| p.author == own && p.quote_of.as_ref() == Some(&target))
                 .collect::<Vec<_>>())
         });
-        let shown_repost = format!("author-{}", reposts[0].id);
-        wait_until(cx, |cx| shows(window, &shown_repost, cx));
+        let feed = app.read_with(cx, |app, _| app.feed.clone());
+        let in_feed = |cx: &mut TestAppContext| {
+            feed.read_with(cx, |feed, _| {
+                let posts = crate::post_list::PostListOwner::posts(feed);
+                (posts.len(), posts.visible_len())
+            })
+        };
+        wait_until(cx, |cx| in_feed(cx) == (2, 1));
+        assert!(!shows(window, &format!("author-{}", reposts[0].id), cx));
+        assert!(shows(window, &repost, cx));
         click(window, &repost, cx);
         wait_until(cx, |cx| state(cx) == Some((1, 0, false, false)));
-        assert!(!shows(window, &shown_repost, cx));
+        wait_until(cx, |cx| in_feed(cx) == (1, 1));
 
         click(window, &bookmark, cx);
         wait_until(cx, |cx| state(cx) == Some((1, 0, false, true)));
@@ -2112,7 +2121,8 @@ pub mod tests {
             shows(window, &format!("quoted-{}", quoting.id), cx)
         });
 
-        // A quote without text is a repost, which shows the post reposted.
+        // A quote without text is a repost, which shows the post reposted; the feed shows
+        // that post itself, so the repost is on the profile.
         open_menu(window, &post.id, cx);
         click(window, &quote, cx);
         cx.run_until_parked();
@@ -2122,6 +2132,7 @@ pub mod tests {
             .into_iter()
             .find(|p| p.quote_of.is_some() && p.content.is_empty())
             .expect("the repost");
+        cx.update(|cx| open_profile(node.pubkey(), cx));
         wait_until(cx, |cx| shows(window, &format!("text-{}", repost.id), cx));
         assert!(!shows(window, &format!("quoted-{}", repost.id), cx));
     }
