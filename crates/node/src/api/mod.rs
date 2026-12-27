@@ -18,6 +18,7 @@ pub(crate) mod servers;
 mod social;
 mod stage;
 pub(crate) mod sync;
+mod updates;
 
 pub use blobs::*;
 pub use calls::*;
@@ -38,6 +39,7 @@ pub use servers::*;
 pub use social::*;
 pub use stage::*;
 pub use sync::{get_sync_status, sync_all_peers, sync_posts};
+pub use updates::*;
 
 pub use crate::audio::AudioDevice;
 pub use crate::audio::android::CommAudioDevice;

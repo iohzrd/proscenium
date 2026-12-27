@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-21
+Last updated: 2026-12-26
 
 This policy describes the data the Proscenium app processes, where that data is sent, and the choices you have. Proscenium is developed by an individual developer ("we", "us"). Contact: [CONTACT EMAIL].
 
@@ -58,6 +58,7 @@ To connect devices, the app uses these services:
 - Address lookup operated by number 0. The app publishes a signed record with your device's network identifier and relay server address to number 0's DNS server, and queries that server to find other devices.
 - Mainline DHT, off by default. When you turn it on in Preferences, the app also publishes that record to the public BitTorrent DHT, where anyone can read it.
 - Local network discovery, off by default. When you turn it on in Preferences, the app announces your device's network identifier to other devices on your local network (mDNS).
+- Update check, in the desktop app only. Shortly after it starts and then once a day, the app asks GitHub (api.github.com) for the version of the latest release, to tell you when a newer one is out. GitHub receives your IP address and the name of the app, and nothing about your identity. You can turn this off in Preferences ("Check for updates"). The Android app does not do this; Google Play updates it.
 - Router port mapping. The app asks your router (UPnP, NAT-PMP or PCP) to forward a port to your device, so that other devices can connect directly.
 
 Every device your device connects to receives your IP address.

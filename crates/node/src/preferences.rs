@@ -27,6 +27,11 @@ pub const KEEP_DELETED_POSTS: &str = "keep_deleted_posts";
 /// "0" lets the node stop when the app leaves the screen; otherwise, also when absent,
 /// the client keeps it running where the system needs to be asked for that (Android).
 pub const RUN_IN_BACKGROUND: &str = "run_in_background";
+/// "0" stops the client asking whether a newer version is out; it asks otherwise, also
+/// when absent (`api::latest_release`).
+pub const CHECK_FOR_UPDATES: &str = "check_for_updates";
+/// The version whose update notice the user put off.
+pub const DISMISSED_UPDATE: &str = "dismissed_update";
 /// The URL of the discovery server whose pages the copied links name first
 /// (`api::web_link_to_post`); empty or absent for none.
 pub const LINK_SERVER: &str = "link_server";

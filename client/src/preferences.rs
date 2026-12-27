@@ -1,7 +1,7 @@
 //! The Preferences page: the identity, the discovery servers, the audio devices, the
 //! accent color, the interface size, the privacy settings, how long downloaded media is
 //! kept, the recovery phrase, running in the background where that is a choice (Android),
-//! quitting and deleting all data.
+//! checking for updates where the app does that (desktops), quitting and deleting all data.
 //!
 //! This file holds the page, its state and what the sections share. The state, the
 //! actions, the drawing and the tests of each section are in a file of `preferences/`.
@@ -73,6 +73,9 @@ pub struct PreferencesView {
 
 impl PreferencesView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if let Some(updates) = crate::updates::shared(cx) {
+            cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        }
         Self {
             node_id: None,
             servers: Vec::new(),
@@ -126,6 +129,9 @@ impl PreferencesView {
         self.load_security(cx);
         self.load_media(cx);
         self.load_background(cx);
+        if let Some(updates) = crate::updates::shared(cx) {
+            updates.update(cx, |updates, cx| updates.load(cx));
+        }
         self.load_privacy(cx);
     }
 

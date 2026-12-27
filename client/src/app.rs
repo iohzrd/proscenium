@@ -410,6 +410,9 @@ impl AppView {
                 }
             }
         });
+        if let Some(updates) = crate::updates::shared(cx) {
+            cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        }
         let navigator = Navigator(cx.weak_entity());
         cx.set_global(navigator);
         let node = Node::global(cx).clone();
@@ -1139,7 +1142,7 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The current page under the relay banner and the stage indicator.
+    /// The current page under the relay banner, the update notice and the stage indicator.
     fn page_area(&self, cx: &mut Context<Self>) -> Div {
         // The welcome page protects its phrase steps while it is drawn, which it is only
         // in place of the feed: on another page, or once it is gone, it holds nothing.
@@ -1200,6 +1203,7 @@ impl AppView {
         v_flex()
             .size_full()
             .children(banner)
+            .children(crate::updates::notice(cx))
             .children(indicator)
             .child(div().flex_1().w_full().min_h_0().child(page))
     }

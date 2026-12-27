@@ -125,7 +125,7 @@ async fn describe_failure(mut resp: reqwest::Response) -> String {
 }
 
 /// Send a GET request and parse the JSON body. `what` names the request in error strings.
-async fn get_json<T: DeserializeOwned>(
+pub(super) async fn get_json<T: DeserializeOwned>(
     http_client: &reqwest::Client,
     url: String,
     what: &str,

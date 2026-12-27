@@ -1,10 +1,12 @@
 //! The Application section and the Danger Zone of the Preferences page: running in the
-//! background where that is a choice (Android), quitting, and deleting all data.
+//! background where that is a choice (Android), checking for updates where the app does
+//! that (desktops), quitting, and deleting all data.
 
 use super::PreferencesView;
 use crate::background;
 use crate::bridge::Node;
 use crate::translate::tr;
+use crate::updates;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
@@ -130,6 +132,15 @@ impl PreferencesView {
             )))
         };
         section
+            .children(self.updates(cx))
+            .child(
+                div()
+                    .id("app-version")
+                    .test_support()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(tr!("Version {version}", version = updates::CURRENT)),
+            )
             .child(
                 Button::new("quit-app")
                     .label(tr!("Quit Proscenium"))
@@ -138,6 +149,59 @@ impl PreferencesView {
                     .on_click(|_, _, cx| cx.quit()),
             )
             .into_any_element()
+    }
+
+    /// The switch of the check for newer versions, where the app makes one.
+    fn updates(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let shared = updates::shared(cx)?;
+        let updates = shared.read(cx);
+        let theme = cx.theme();
+        let switch = Switch::new("check-for-updates")
+            .checked(updates.enabled())
+            .disabled(updates.changeable().is_none())
+            .on_click({
+                let shared = shared.clone();
+                move |_, _, cx| shared.update(cx, |updates, cx| updates.flip(cx))
+            });
+        let row = h_flex()
+            .gap_3()
+            .items_center()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr!("Check for updates")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(tr!(
+                                "Once a day, Proscenium asks GitHub whether a newer version is \
+                                 out, and tells you if there is one. GitHub receives your IP \
+                                 address, and nothing about your identity."
+                            )),
+                    ),
+            )
+            .child(switch);
+        let error = updates.error().map(|error| {
+            div()
+                .id("check-for-updates-error")
+                .test_support()
+                .text_sm()
+                .text_color(theme.danger)
+                .child(error)
+        });
+        Some(
+            v_flex()
+                .gap_2()
+                .child(row)
+                .children(error)
+                .into_any_element(),
+        )
     }
 
     /// Delete all data on this device once the user confirms the node's question; the

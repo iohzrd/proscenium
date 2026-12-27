@@ -60,6 +60,7 @@ mod test_node;
 mod test_server;
 mod thread;
 mod translate;
+mod updates;
 mod util;
 mod welcome;
 #[cfg(windows)]
@@ -245,6 +246,7 @@ fn install_node(
     cx.set_global(node);
     notifications::init(cx);
     background::init(cx);
+    updates::init(cx);
     // A picked file larger than a blob may be is refused before it is copied.
     #[cfg(target_os = "android")]
     gpui_mobile::android::document_picker::set_max_file_size(protocol::MAX_BLOB_SIZE as u64);

@@ -382,6 +382,15 @@ plays through a fakesink.
   Android it asks for `POST_NOTIFICATIONS` at startup, and once that is answered has the
   background service show its notification again, which Android dropped if it was posted
   before the user allowed notifications.
+- `updates.rs`: the notice that a newer version is out, in a desktop build. The app asks
+  GitHub for the project's latest release (`api::latest_release`) 15 seconds after its
+  start and then once a day, or an hour after a check that failed. A newer version than
+  `client/Cargo.toml`'s shows as a bar above every page: Download opens the release's page
+  in the browser, and Later hides the bar until the version after that one
+  (`api::set_dismissed_update`). It installs nothing itself, as the macOS and Windows
+  builds are not signed. "Check for updates" in Preferences turns the check off, and the
+  version of the app shows beside it. Google Play updates the Android app, so only a
+  desktop build sets the `Global` that checks; the tests set one that asks a local server.
 - `background.rs`: receiving while the app is not on screen. Android freezes an app's
   process seconds after it left the screen, and messages, mentions and posts reach this
   device only while its node runs. The Android app therefore starts the fork's foreground
