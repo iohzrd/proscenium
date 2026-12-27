@@ -854,7 +854,13 @@ impl FollowsView {
             .gap_2()
             .px_4()
             .py_2()
-            .child(div().flex_1().child(Input::new(&self.input)))
+            .child(
+                div()
+                    .id("follow-input")
+                    .test_support()
+                    .flex_1()
+                    .child(Input::new(&self.input)),
+            )
             .when(scanner::available(cx), |row| {
                 row.child(
                     Button::new("scan-node")
@@ -1078,7 +1084,11 @@ impl Render for FollowsView {
                 .child(
                     list(
                         self.list.clone(),
-                        cx.processor(|this, ix, _, cx| this.row(ix, cx)),
+                        cx.processor(|this, ix, _, cx| {
+                            // The list lays out a row at the width of its content unless
+                            // the row sets one.
+                            div().w_full().child(this.row(ix, cx)).into_any_element()
+                        }),
                     )
                     .size_full(),
                 )
@@ -1149,6 +1159,16 @@ mod tests {
         click(window, "nav-follows", cx);
         cx.run_until_parked();
         assert!(!shows(window, &format!("following-{bea}"), cx));
+        let width = |id: &str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(id.to_string()).bounds().size.width
+            })
+            .expect("app window")
+        };
+        // The field takes the room beside its buttons.
+        let list = width("follows-list", cx);
+        assert!(width("follow-input", cx) > list / 2., "of {list:?}");
 
         click(window, "follow-node", cx);
         cx.run_until_parked();
@@ -1173,6 +1193,7 @@ mod tests {
         click(window, "follow-node", cx);
         wait_until(cx, |cx| shows(window, &format!("following-{bea}"), cx));
         assert_eq!(notice(&view, cx), "Followed");
+        assert_eq!(width(&format!("following-{bea}"), cx), list);
         assert!(input.read_with(cx, |input, _| input.value().is_empty()));
 
         click(window, &format!("following-copy-{bea}"), cx);

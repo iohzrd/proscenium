@@ -15,10 +15,10 @@ use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerStat
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Size, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, ExternalPaths, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, PromptLevel, Rems, Render, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt,
-    TextInputAction, UniformListScrollHandle, Window, div, prelude::*, rems, uniform_list,
+    AnyElement, App, AppContext, Context, Entity, ExternalPaths, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, PromptLevel, Rems, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, TextInputAction,
+    UniformListScrollHandle, Window, div, prelude::*, rems, uniform_list,
 };
 use jiff::tz::TimeZone;
 use node::api;
@@ -861,7 +861,7 @@ impl MessagesView {
     }
 
     /// The conversations in `range`, which the list draws; their users' profiles load.
-    fn conversation_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+    fn conversation_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let shown = self.conversations.get(range.clone()).unwrap_or_default();
         let peers: Vec<Pubkey> = shown.iter().map(|c| c.peer_pubkey.clone()).collect();
         self.cache
@@ -873,6 +873,8 @@ impl MessagesView {
             let active = self.active.as_ref() == Some(&peer);
             h_flex()
                 .id(("conversation", ix))
+                .test_support()
+                .w_full()
                 .gap_2()
                 .px_3()
                 .py_2()
@@ -933,6 +935,7 @@ impl MessagesView {
                     )
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.open(peer.clone(), cx)))
+                .into_any_element()
         });
         rows.collect()
     }
@@ -966,6 +969,8 @@ impl MessagesView {
             })
             .child(
                 div()
+                    .id("conversation-list")
+                    .test_support()
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -1444,6 +1449,18 @@ mod tests {
         wait_until(cx, |cx| {
             view.read_with(cx, |view, _| view.conversations.len() == 1)
         });
+        // Its row is as wide as the list, so its time is at the right edge.
+        let width = |id: gpui_kit::ElementId, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(id).bounds().size.width
+            })
+            .expect("app window")
+        };
+        assert_eq!(
+            width(("conversation", 0usize).into(), cx),
+            width("conversation-list".into(), cx)
+        );
 
         // Cancel keeps it.
         click(window, "dm-delete", cx);
