@@ -13,7 +13,7 @@ val crateVersionCode: Int = crateVersion.split(".").map(String::toInt)
     .let { (major, minor, patch) -> major * 1000000 + minor * 1000 + patch }
 
 // A release build is signed with the keystore named by these variables, when they are
-// set (the release workflow sets them from its secrets); otherwise it is left unsigned.
+// set; otherwise it is left unsigned.
 val keystore: String? = System.getenv("PROSCENIUM_KEYSTORE")
 
 android {

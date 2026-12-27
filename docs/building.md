@@ -62,10 +62,11 @@ The AppImage bundles the client, its desktop entry and icon, and xkbcommon; it u
 ```bash
 client/android/build.sh                     # debug APK for arm64-v8a and x86_64
 client/android/build.sh release arm64-v8a   # release APK for arm64-v8a
+client/android/build.sh bundle              # release app bundle for Google Play
 adb install client/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-A release APK is signed when `PROSCENIUM_KEYSTORE` names a keystore, with `PROSCENIUM_KEYSTORE_PASSWORD`, `PROSCENIUM_KEY_ALIAS` and `PROSCENIUM_KEY_PASSWORD`; without them it is unsigned (`app-release-unsigned.apk`).
+A release APK is signed when `PROSCENIUM_KEYSTORE` names a keystore, with `PROSCENIUM_KEYSTORE_PASSWORD`, `PROSCENIUM_KEY_ALIAS` and `PROSCENIUM_KEY_PASSWORD`; without them it is unsigned (`app-release-unsigned.apk`). An app bundle is signed the same way, and written to `client/android/app/build/outputs/bundle/release/app-release.aab`. Google Play takes it only if it is signed with the app's upload key, `proscenium-upload.jks` (alias `upload`), and its version is higher than that of every earlier upload; keep that keystore.
 
 To view logs:
 
