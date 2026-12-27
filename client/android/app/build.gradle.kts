@@ -21,7 +21,9 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.proscenium.app"
+        // The name on Google Play, where com.proscenium.app is taken. It is permanent. The
+        // desktop builds keep com.proscenium.app, which names their data directory.
+        applicationId = "app.identia.proscenium"
         // Vulkan 1.0 is available from API 26.
         minSdk = 26
         targetSdk = 36

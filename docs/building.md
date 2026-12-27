@@ -80,11 +80,11 @@ adb logcat -s proscenium
 - QR code scanning reads camera frames (Camera2); the CAMERA permission is asked on the first scan, and without a camera a link code can still be pasted
 - Deep links use the `proscenium://` scheme: `profile/<pubkey>` and `post/<author>/<id>`
 - App data, which holds the master and transport keys, is excluded from cloud backup and device-to-device transfer (`android:allowBackup="false"` and `res/xml/data_extraction_rules.xml`)
-- The application ID is `com.proscenium.app`
+- The application ID is `app.identia.proscenium`; on Google Play, `com.proscenium.app` is taken. Earlier builds used `com.proscenium.app`, so this one installs beside them as a separate app, without their data
 
 ## Versions
 
-- The client's version is `version` in `client/Cargo.toml`. The Android build reads it: `versionName` is the version and `versionCode` is `major * 1000000 + minor * 1000 + patch`, as for the Tauri app's builds, so a new version installs over them. The Tauri app's releases went up to 0.2.52; the client continues from 0.3.0.
+- The client's version is `version` in `client/Cargo.toml`. The Android build reads it: `versionName` is the version and `versionCode` is `major * 1000000 + minor * 1000 + patch`, as for the Tauri app's builds. The Tauri app's releases went up to 0.2.52; the client continues from 0.3.0.
 - The discovery server reports the date (UTC) and short hash of the commit it was built from, for example `2026.12.06+abc1234` (`.modified` when `server/`, `crates/protocol/`, `Cargo.toml` or `Cargo.lock` differed from that commit), at `/api/v1/info`. `scripts/server-version.sh` prints it, and `deploy-server.sh` and `provision-server.sh` build with it. A build without it reports `dev`.
 - The library crates and the server take their version from `[workspace.package]` in `Cargo.toml`, which stays `0.0.0`: nothing reads it, and a version that never changes leaves the lockfile and build caches unchanged between commits.
 

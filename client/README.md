@@ -55,8 +55,8 @@ ABI with the NDK's clang, strips it into `android/app/src/main/jniLibs`, and run
 wrapper (`android/gradlew`, Gradle 9.9.4) on `android/`, which packages it with the Java half of `vendor/gpui-mobile`. It needs the
 Android SDK with an NDK (`$ANDROID_HOME`, else `~/Android/Sdk`), the Rust targets and
 a JDK. The first build downloads Noto Color Emoji 2.051 (checked by SHA-256) into the
-APK's assets. The app id is `com.proscenium.app` and the node's data lives in the app's
-internal storage.
+APK's assets. The app id is `app.identia.proscenium` and the node's data lives in
+the app's internal storage.
 
 ### Demo peer
 
