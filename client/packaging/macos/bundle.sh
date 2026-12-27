@@ -2,9 +2,11 @@
 # Builds the macOS app of the client, a universal binary for Apple silicon and Intel, as
 # a disk image:
 #
-#   client/packaging/macos/bundle.sh
+#   client/packaging/macos/bundle.sh                  # both builds, then the disk image
+#   client/packaging/macos/bundle.sh build <target>   # the build for one Rust target
+#   client/packaging/macos/bundle.sh package          # the disk image, from both builds
 #
-# Runs on macOS with the Rust targets aarch64-apple-darwin and x86_64-apple-darwin. Writes
+# The release workflow makes the two builds on two machines at once. Runs on macOS with the Rust targets aarch64-apple-darwin and x86_64-apple-darwin. Writes
 # target/packaging/Proscenium-<version>-macos.dmg. The app is signed ad hoc only, so
 # Gatekeeper asks before its first start.
 set -euo pipefail
@@ -16,10 +18,19 @@ out=$root/target/packaging
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$client/Cargo.toml" | head -n 1)
 
 targets=(aarch64-apple-darwin x86_64-apple-darwin)
-for target in "${targets[@]}"; do
+package=true
+case ${1:-} in
+    '') ;;
+    build) targets=("${2:?the Rust target to build}") package=false ;;
+    package) targets=() ;;
+    *) echo "unknown step: $1" >&2; exit 1 ;;
+esac
+# macOS has bash 3.2, where expanding an empty array is an error under `set -u`.
+for target in ${targets[@]+"${targets[@]}"}; do
     cargo build --release --locked --manifest-path "$client/Cargo.toml" --bin proscenium \
         --target "$target"
 done
+[ "$package" = true ] || exit 0
 
 app=$out/Proscenium.app
 rm -rf "$app"
