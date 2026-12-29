@@ -199,20 +199,43 @@ impl ServersView {
         }
         self.adding = true;
         self.notice = None;
-        let add =
-            Node::global(cx).call(move |state| async move { api::add_server(&state, url).await });
+        // Adding the server also registers with it, with the profile's visibility, unless
+        // the profile is Private. A failed registration keeps the server in the list.
+        let add = Node::global(cx).call(move |state| async move {
+            let entry = api::add_server(&state, url).await?;
+            let registered = api::register_with_profile_visibility(&state, entry.url.clone()).await;
+            Ok((entry, registered))
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = add.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.adding = false;
                 match result {
-                    Ok(entry) => {
+                    Ok((entry, registered)) => {
                         let name = if entry.name.is_empty() {
                             entry.url
                         } else {
                             entry.name
                         };
-                        this.show(tr!("Added {name}", name = name), false);
+                        match registered {
+                            Ok(None) => this.show(tr!("Added {name}", name = name), false),
+                            Ok(Some(visibility)) => this.show(
+                                tr!(
+                                    "Added {name} and registered ({visibility})",
+                                    name = name,
+                                    visibility = visibility_text(&visibility.to_string())
+                                ),
+                                false,
+                            ),
+                            Err(e) => this.show(
+                                tr!(
+                                    "Added {name}, but registering failed: {error}",
+                                    name = name,
+                                    error = e
+                                ),
+                                true,
+                            ),
+                        }
                         this.input
                             .update(cx, |input, cx| input.set_value("", window, cx));
                         this.load_servers(cx);
@@ -497,6 +520,17 @@ impl ServersView {
                                                     visibility =
                                                         visibility_text(&server.visibility)
                                                 )),
+                                        )
+                                    })
+                                    .when(server.registered_at.is_none(), |this| {
+                                        this.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "server-unregistered-{ix}"
+                                                )))
+                                                .test_support()
+                                                .text_color(muted)
+                                                .child(tr!("Not registered")),
                                         )
                                     })
                                     .when(used_for_links(server), |this| {
@@ -965,7 +999,20 @@ mod tests {
         assert!(shows(window, "unencrypted-warning", cx));
         click(window, "add-server", cx);
         wait_until(cx, |cx| shows(window, "server-open-0", cx));
-        assert_eq!(notice(cx).as_deref(), Some("Added Commons"));
+        // Adding the server registers with it with the Public visibility of the profile.
+        assert_eq!(
+            notice(cx).as_deref(),
+            Some("Added Commons and registered (public)")
+        );
+        assert!(shows(window, "server-registered-0", cx));
+        assert!(!shows(window, "server-unregistered-0", cx));
+        let requests = server.requests();
+        assert!(requests.iter().any(|r| r == "POST /api/v1/register"));
+        assert!(requests.iter().any(|r| r == "PUT /api/v1/register"));
+        let visibility = |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, _| view.servers()[0].visibility.clone())
+        };
+        assert_eq!(visibility(cx), "public");
 
         click(window, "server-open-0", cx);
         wait_until(cx, |cx| shows(window, "server-stats", cx));
@@ -973,15 +1020,6 @@ mod tests {
             shows(window, &format!("server-post-{}", post.id), cx)
         });
         assert!(shows(window, "server-trending", cx));
-
-        click(window, "register-listed", cx);
-        wait_until(cx, |cx| shows(window, "registered-status", cx));
-        assert_eq!(notice(cx).as_deref(), Some("Registered"));
-        let requests = server.requests();
-        assert!(requests.iter().any(|r| r == "POST /api/v1/register"));
-        assert!(requests.iter().any(|r| r == "PUT /api/v1/register"));
-        let visibility = view.read_with(cx, |view, _| view.servers()[0].visibility.clone());
-        assert_eq!(visibility, "listed");
 
         click(window, "unregister", cx);
         wait_until(cx, |cx| shows(window, "register-public", cx));
@@ -992,12 +1030,21 @@ mod tests {
                 .any(|r| r == "DELETE /api/v1/register")
         );
 
+        click(window, "register-listed", cx);
+        wait_until(cx, |cx| shows(window, "registered-status", cx));
+        assert_eq!(notice(cx).as_deref(), Some("Registered"));
+        assert_eq!(visibility(cx), "listed");
+
+        click(window, "unregister", cx);
+        wait_until(cx, |cx| shows(window, "register-public", cx));
+
         click(window, &format!("server-author-{}", post.id), cx);
         wait_until(cx, |cx| shows(window, "profile-name", cx));
         cx.update(crate::app::go_back);
         cx.run_until_parked();
         click(window, "server-back", cx);
         assert!(shows(window, "server-remove-0", cx));
+        assert!(shows(window, "server-unregistered-0", cx));
 
         click(window, "server-remove-0", cx);
         cx.run_until_parked();
@@ -1005,6 +1052,49 @@ mod tests {
         wait_until(cx, |cx| !shows(window, "server-open-0", cx));
         let stored = node.run(|state| async move { api::list_servers(&state).await });
         assert!(stored.is_empty());
+    }
+
+    /// Adding a server while the profile is Private does not register with it.
+    #[gpui_kit::test]
+    fn a_server_added_with_a_private_profile_is_not_registered_with(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut node = TestNode::start(cx);
+        node.run(|state| async move {
+            api::save_my_profile(
+                &state,
+                "Tess".into(),
+                String::new(),
+                None,
+                None,
+                "private".into(),
+            )
+            .await
+        });
+        let server = discovery("Commons", Vec::new(), Vec::new());
+        let (window, app) = open(cx, node.take_events());
+        let view = app.read_with(cx, |app, _| app.servers().clone());
+        click(window, "nav-discover", cx);
+        wait_until(cx, |cx| shows(window, "open-servers", cx));
+        click(window, "open-servers", cx);
+        cx.run_until_parked();
+        let input = view.read_with(cx, |view, _| view.input.clone());
+        let url = server.url().to_string();
+        act(window, cx, |window, cx| {
+            input.update(cx, |input, cx| input.set_value(url, window, cx))
+        });
+        click(window, "add-server", cx);
+        wait_until(cx, |cx| shows(window, "server-open-0", cx));
+        let notice = view.read_with(cx, |view, _| {
+            view.notice.as_ref().map(|n| n.text.to_string())
+        });
+        assert_eq!(notice.as_deref(), Some("Added Commons"));
+        assert!(shows(window, "server-unregistered-0", cx));
+        assert!(
+            !server
+                .requests()
+                .iter()
+                .any(|r| r.ends_with("/api/v1/register"))
+        );
     }
 
     /// With two servers that show a post, the link to it names the one chosen for links,

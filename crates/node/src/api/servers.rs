@@ -498,6 +498,31 @@ pub async fn register_with_server(
     Ok(())
 }
 
+/// Register with the server `url` with the visibility of the user's profile, as
+/// `register_with_server` does. Nothing is sent if the profile is Private, if there is no
+/// profile, or if the user is already registered with the server. Returns the visibility
+/// registered with, or `None` if nothing was sent.
+pub async fn register_with_profile_visibility(
+    state: &Arc<AppState>,
+    url: String,
+) -> CmdResult<Option<Visibility>> {
+    let url = stored_server_url(&state.storage, &url).await?;
+    if state
+        .storage
+        .get_server(&url)
+        .await?
+        .is_some_and(|server| server.registered_at.is_some())
+    {
+        return Ok(None);
+    }
+    let visibility = match crate::api::get_my_profile(state).await? {
+        Some(profile) if profile.visibility != Visibility::Private => profile.visibility,
+        _ => return Ok(None),
+    };
+    register_with_server(state, url, visibility.to_string()).await?;
+    Ok(Some(visibility))
+}
+
 pub async fn unregister_from_server(state: &Arc<AppState>, url: String) -> CmdResult<()> {
     let url = stored_server_url(&state.storage, &url).await?;
     let request = build_registration_request(
